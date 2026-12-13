@@ -1,0 +1,33 @@
+# Runs the test suite (small synthetic map, no project data needed) on Windows, macOS and Linux.
+name: tests
+
+on:
+  push:
+    paths-ignore: ["**.md"]
+  pull_request:
+    paths-ignore: ["**.md"]
+  workflow_dispatch:                  # "Run workflow" button on the Actions page
+
+permissions:
+  contents: read
+
+concurrency:                          # a newer push to the same branch stops the older run
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    strategy:
+      fail-fast: false                # one system failing doesn't stop the others
+      matrix:
+        os: [windows-latest, macos-15, ubuntu-latest]       # macOS 15 is the oldest one rasterio has a build for
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+      - run: python -m pytest -v --durations=10
