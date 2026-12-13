@@ -16,7 +16,8 @@ VERBOSE = false
 
 # ---------------------------------------------------------------- stage 1: land mask
 # Source polygons -> reprojected, repaired, dissolved, clipped to the ocean border (+ pad), small islands dropped, small holes filled.
-# Output: interim/land_mask.gpkg (one feature per polygon, with area_km2), interim/land_mask_debug.gpkg (dropped islands, filled holes).
+# Output: interim/land_mask.gpkg (one feature per polygon, with area_km2), interim/land_mask_debug.gpkg (land clipped away,
+# dropped islands, filled holes).
 [land_mask]
 LAND_SOURCE = "sources/Alaska_excluding_small_islands/Alaska_excluding_small_islands.shp"   # Alaska DNR coastline, 1:63,360
 # LAND_SOURCE_LAYER = ""           # layer name inside a multi-layer gpkg; omit = first layer

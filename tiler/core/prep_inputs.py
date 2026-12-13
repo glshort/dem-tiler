@@ -252,7 +252,7 @@ def ocean_border(C):
 
 
 # ---------------------------------------------------------------- stage 1: land mask
-LAND_VERSION = "land-mask-v1"
+LAND_VERSION = "land-mask-v2"
 
 
 def stage_land_mask(C, force):
@@ -269,6 +269,7 @@ def stage_land_mask(C, force):
         land, n_src = read_union(C["LAND_SOURCE"], crs, C["LAND_SOURCE_LAYER"])
     with step("Clipping to the ocean border"):
         aoi = ocean_border(C).buffer(C["LAND_CLIP_PAD_KM"] * 1000.0, join_style=2)
+        clipped = [p for p in shapely.get_parts(polys_only(shapely.difference(land, aoi))) if not p.is_empty]
         land = polys_only(shapely.intersection(land, aoi))
     parts = [p for p in shapely.get_parts(land) if not p.is_empty]
 
@@ -293,11 +294,15 @@ def stage_land_mask(C, force):
 
     with step(f"Writing {out.name}"):
         write_layers(out, {"land_mask": parts_gdf(kept, crs)}, crs)
-        write_layers(dbg, {"dropped_islands": parts_gdf(dropped, crs), "filled_holes": parts_gdf(filled, crs)}, crs)
+        write_layers(dbg, {"clipped_away": parts_gdf(clipped, crs), "dropped_islands": parts_gdf(dropped, crs),
+                           "filled_holes": parts_gdf(filled, crs)}, crs)
     total = sum(p.area for p in kept) / 1e6
     info(f"  {n_src:,} source features -> {len(kept):,} polygons, {total:,.0f} km2 of land"
          + (f"; dropped {len(dropped):,} islands < {C['LAND_MIN_ISLAND_KM2']:g} km2" if dropped else "")
          + (f"; filled {len(filled):,} holes < {C['LAND_FILL_HOLES_KM2']:g} km2" if filled else ""))
+    if clipped:
+        info(f"  left out {len(clipped):,} pieces of land ({sum(p.area for p in clipped) / 1e6:,.0f} km2) more than "
+             f"{C['LAND_CLIP_PAD_KM']:g} km outside the ocean border (clipped_away layer in {dbg.name})")
     stage_done(C, "land_mask", sig)
 
 
