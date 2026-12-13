@@ -216,9 +216,10 @@ def chunk_progress(i, n, label):
 
 
 # ---------------------------------------------------------------- stage bookkeeping
-def _file_stamp(p):
+def _file_stamp(p, exact=False):
     """(name, size, mtime) of a file (no folder, so a project can be moved); a shapefile also counts its sidecar files (.dbf, .prj, ...),
-    an ERDAS .img the .ige that holds its pixels, a gpkg the changes still in its -wal."""
+    an ERDAS .img the .ige that holds its pixels, a gpkg the changes still in its -wal.
+    Times are in whole seconds, because copying a project may round them; exact: as fine as the system keeps them."""
     p = Path(p)
     files = sorted(p.parent.glob(p.stem + ".*"), key=lambda f: f.name) if p.suffix.lower() == ".shp" else [p]
     wal = Path(str(p) + "-wal")
@@ -231,13 +232,15 @@ def _file_stamp(p):
         if not f.exists():
             raise SystemExit(f"input not found: {f}")
         st = f.stat()
-        out.append((f.name, st.st_size, int(st.st_mtime)))
+        out.append((f.name, st.st_size, st.st_mtime_ns if exact else int(st.st_mtime)))
     return out
 
 
-def stage_signature(name, version, params, inputs):
-    blob = json.dumps({"stage": name, "version": version, "params": params,
-                       "inputs": [s for p in inputs for s in _file_stamp(p)]}, sort_keys=True, default=str)
+def stage_signature(name, version, params, sources, made=()):
+    """Fingerprint of everything a stage depends on. sources: raw files (can be huge: name, size and time have to do); made: results of
+    earlier stages, compared by content, since a quick rerun can leave a different file with the same size and time."""
+    blob = json.dumps({"stage": name, "version": version, "params": params, "inputs": [s for p in sources for s in _file_stamp(p)],
+                       "made": [(Path(p).name, content_id(p)) for p in made]}, sort_keys=True, default=str)
     return hashlib.sha256(blob.encode()).hexdigest()
 
 
@@ -267,7 +270,7 @@ def stage_is_current(C, name, label, sig, results, others, force):
     edited = []
     for p in results:
         made = rec.get("results", {}).get(Path(p).name)
-        if made and Path(p).exists() and made["stamp"] != [list(s[1:]) for s in _file_stamp(p)] and made["content"] != content_id(p):
+        if made and Path(p).exists() and made["stamp"] != [list(s[1:]) for s in _file_stamp(p, exact=True)] and made["content"] != content_id(p):
             edited.append(Path(p).name)
     current = rec.get("sig") == sig and all(Path(p).exists() for p in [*results, *others])
     if current and not force and not (edited and C["OVERWRITE_EDITS"]):
@@ -285,7 +288,7 @@ def stage_is_current(C, name, label, sig, results, others, force):
 
 
 def stage_done(C, name, sig, results):
-    made = {Path(p).name: {"stamp": [s[1:] for s in _file_stamp(p)], "content": content_id(p)} for p in results}
+    made = {Path(p).name: {"stamp": [s[1:] for s in _file_stamp(p, exact=True)], "content": content_id(p)} for p in results}
     (Path(C["INTERIM_FOLDER"]) / f"{name}.sig.json").write_text(json.dumps({"sig": sig, "time": time.ctime(), "results": made}), encoding="utf-8")
 
 
@@ -465,7 +468,7 @@ def stage_unmapped(C, force):
         raise SystemExit("unmapped stage needs interim/land_mask.gpkg: run the land_mask stage first")
     params = {k: C[k] for k in ("UNMAPPED_SOURCE_LAYER", "UNMAPPED_WHERE", "UNMAPPED_MIN_ISLAND_KM2", "UNMAPPED_EASE_RATIO", "UNMAPPED_EASE_MAX_M", "CRS_WKT")}
     params["edits"] = edits_id(C, "UNMAPPED_EDITS")
-    sig = stage_signature("unmapped", UNMAPPED_VERSION, params, [C["UNMAPPED_SOURCE"], C["OCEAN_PATH"], str(land_path)])
+    sig = stage_signature("unmapped", UNMAPPED_VERSION, params, [C["UNMAPPED_SOURCE"], C["OCEAN_PATH"]], [land_path])
     if stage_is_current(C, "unmapped", "Unmapped land", sig, [out], [dbg], force):
         return
     info(f"Unmapped land from {os.path.basename(C['UNMAPPED_SOURCE'])}")
@@ -570,7 +573,7 @@ def stage_dem(C, force):
         raise SystemExit("DEM stage needs interim/unmapped_mask.gpkg: run the unmapped stage first")
     params = {k: C[k] for k in ("DEM_RES_M", "DEM_RESAMPLING", "DEM_FILL_MAX_DIST_KM", "DEM_FILL_SMOOTHING", "CRS_WKT", "NODATA")}
     sig = stage_signature("dem", DEM_VERSION, params,       # the sources in priority order: that order matters too
-                          C["DEM_SOURCES"] + masks + [C["OCEAN_PATH"]])
+                          C["DEM_SOURCES"] + [C["OCEAN_PATH"]], masks)
     if stage_is_current(C, "dem", "DEM", sig, [out], [mosaic_path, dbg], force):
         return
     crs, nd = C["CRS"], np.float32(C["NODATA"])
@@ -771,7 +774,7 @@ def _stage_cover(C, force, name, pre, label):
         raise SystemExit(f"{name} stage needs interim/land_mask.gpkg: run the land_mask stage first")
     params = {k: C[f"{pre}_{k}"] for k in _COVER_KEYS[1:]}
     params.update(CRS_WKT=C["CRS_WKT"], cover=COVER_VERSION, edits=edits_id(C, f"{pre}_EDITS"))
-    sig = stage_signature(name, VEG_VERSION, params, [C[f"{pre}_SOURCE"], C["OCEAN_PATH"], str(land_path)])
+    sig = stage_signature(name, VEG_VERSION, params, [C[f"{pre}_SOURCE"], C["OCEAN_PATH"]], [land_path])
     if stage_is_current(C, name, label, sig, [out], [dbg, cover_path], force):
         return
     res, close, grow = float(params["RES_M"]), params["CLOSE_GAPS_M"], params["GROW_M"]
@@ -843,7 +846,7 @@ def stage_ice(C, force):
         raise SystemExit("ice stage needs interim/land_mask.gpkg: run the land_mask stage first")
     params = {k: C[k] for k in ("ICE_SOURCE_LAYER", "ICE_MIN_AREA_KM2", "CRS_WKT")}
     params["edits"] = edits_id(C, "ICE_EDITS")
-    sig = stage_signature("ice", ICE_VERSION, params, [C["ICE_SOURCE"], C["OCEAN_PATH"], str(land_path)])
+    sig = stage_signature("ice", ICE_VERSION, params, [C["ICE_SOURCE"], C["OCEAN_PATH"]], [land_path])
     if stage_is_current(C, "ice", "Glaciers", sig, [out], [dbg], force):
         return
     info(f"Glaciers from {os.path.basename(C['ICE_SOURCE'])}")
@@ -894,7 +897,7 @@ def stage_water(C, force):
             raise SystemExit(f"config: {k} must be a number, 0 or more")
     params = {k: C[k] for k in (*numbers, "WATER_SOURCE_LAYER", "WATER_WHERE", "CRS_WKT")}
     params["edits"] = edits_id(C, "WATER_EDITS")
-    sig = stage_signature("water", WATER_VERSION, params, [C["WATER_SOURCE"], C["OCEAN_PATH"], str(land_path)])
+    sig = stage_signature("water", WATER_VERSION, params, [C["WATER_SOURCE"], C["OCEAN_PATH"]], [land_path])
     if stage_is_current(C, "water", "Surface water", sig, [out], [dbg], force):
         return
     info(f"Surface water from {os.path.basename(C['WATER_SOURCE'])}")

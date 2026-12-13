@@ -139,6 +139,22 @@ def test_hand_edits(tmp_path):
     assert gpd.read_file(mask).union_all().contains(islet.centroid) and gpd.read_file(mask).area.sum() > land.area.sum()
 
 
+def test_quick_changes_are_noticed(tmp_path):
+    """A result changed within the same second, to the same size, still makes the later stages run again (seen on a fast computer)."""
+    _, prep = project(tmp_path)
+    mask = tmp_path / "interim" / "land_mask.gpkg"
+    before, land = mask.stat(), gpd.read_file(mask)
+    land.geometry = land.translate(1_000)
+    land.to_file(mask, layer="land_mask", driver="GPKG")
+    second = before.st_mtime_ns // 10**9 * 10**9
+    os.utime(mask, ns=(second, second if before.st_mtime_ns != second else second + 10**6))
+    assert (mask.stat().st_size, int(mask.stat().st_mtime)) == (before.st_size, int(before.st_mtime))
+    out = run("tiler.core.prep_inputs", prep)
+    assert "hand-edited land_mask.gpkg" in out and "DEM: up to date" not in out
+    os.utime(mask)                                                    # only a new time: nothing to do
+    assert "DEM: up to date" in run("tiler.core.prep_inputs", prep)
+
+
 def test_vegetation(tmp_path):
     """Land cover becomes two outlines: gaps closed, small holes filled, specks dropped, clipped to the land, hand edits applied."""
     cfg, prep = project(tmp_path, variant="veg")
