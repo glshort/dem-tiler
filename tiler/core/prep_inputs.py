@@ -524,7 +524,7 @@ def edits_note(added, removed):
 
 
 # ---------------------------------------------------------------- stage 0: ocean border
-OCEAN_VERSION = "ocean-v1"
+OCEAN_VERSION = "ocean-v2"
 
 
 def ocean_input(C):

@@ -37,6 +37,21 @@ def test_outline_follows_a_straight_border(turn):
     assert report["straight"] == [] and shapely.affinity.rotate(rounded, -turn, origin=(0, 0)).distance(Point(840_000, 930_000)) > 5_000
 
 
+@pytest.mark.parametrize("turn", [0, 11, 20, 65, 90, 155, 200])
+def test_no_notch_where_a_straight_border_ends(turn):
+    """Other land joins at one end of the border, like the Alaskan panhandle: the exact line goes over into the smooth one without a dent."""
+    land = shapely.affinity.rotate(shapely.union(country(), box(700_000, -60_000, 1_500_000, 90_000)), turn, origin=(0, 0))
+    line, report = map_outline(land, min_straight=110_000, **SIZES)
+    assert any(g.length > 600_000 for g in report["straight"]) and line.geom_type == "Polygon" and line.is_valid
+    assert line.boundary.distance(land) > 0.75 * SIZES["margin"]
+    c = shapely.get_coordinates(shapely.affinity.rotate(line, -turn, origin=(0, 0)).exterior)
+    c = c[(c[:, 0] > 830_000) & (c[:, 0] < 900_000) & (c[:, 1] > 130_000) & (c[:, 1] < 800_000)]
+    assert (np.diff(c[:, 0]) * np.sign(c[-1, 0] - c[0, 0]) >= -100).all()         # only ever outwards
+    d = np.diff(c, axis=0)
+    turns = np.abs((np.diff(np.degrees(np.arctan2(d[:, 1], d[:, 0]))) + 180) % 360 - 180)
+    assert len(c) > 10 and turns.max() < 10                          # and no kink
+
+
 def test_outline_bridges_bays_and_leaves_out_far_islands():
     land = country().difference(box(300_000, -50_000, 400_000, 400_000)).union(Point(-600_000, 400_000).buffer(20_000)).union(
         Point(-60_000, 400_000).buffer(8_000))

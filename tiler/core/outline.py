@@ -58,6 +58,15 @@ def _side(line, dist):
     return shapely.buffer(line, -dist, single_sided=True, join_style="mitre", cap_style="flat")
 
 
+def _parallel(line, dist):
+    """The edge of _side: a nearly straight line moved to the right, in one piece (offset_curve sometimes returns several)."""
+    c = shapely.get_coordinates(shapely.remove_repeated_points(line, 0.01))
+    d = np.diff(c, axis=0)
+    right = np.column_stack([d[:, 1], -d[:, 0]]) / np.hypot(*d.T)[:, None]
+    both = np.vstack([right[:1], right]) + np.vstack([right, right[-1:]])          # at a bend: half way between its two sides, a bit further out
+    return LineString(c + both * (2 * dist / (both ** 2).sum(axis=1))[:, None])
+
+
 def _extend(line, start, end):
     """The line made longer, straight on, at its start and end."""
     c = shapely.get_coordinates(line)
@@ -95,9 +104,30 @@ def _free_part(line, plain, margin, tol, reach):
     return 0.0 if best[0] < tol else best[0], line.length if best[1] > line.length - tol else best[1]
 
 
-def _smooth_outline(poly, pinned, simplify, passes):
-    """Simplify and round the outline, except where it runs along the pinned lines."""
-    c = shapely.get_coordinates(poly.exterior)[:-1]
+def _with_points(ring, points):
+    """The ring's coordinates (not closed), with a point added wherever one of `points` lies on it."""
+    c = shapely.get_coordinates(ring)
+    at = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(c, axis=0).T))])
+    new = [(ring.project(p), p) for p in points if ring.distance(p) < 1.0]
+    new = [(d, p) for d, p in new if np.abs(at - d).min() > 1.0]
+    c, at = np.vstack([c[:-1], *([p.x, p.y] for _, p in new)]), np.concatenate([at[:-1], [d for d, _ in new]])
+    return c[np.argsort(at, kind="stable")]
+
+
+def _smooth_piece(piece, guides, simplify, passes):
+    """A stretch between pinned ones, simplified and rounded. Where it begins or ends along a guide (the straight line going on), that bit stays
+    straight before the rounding, so the curve leaves the pinned stretch in its direction."""
+    on = shapely.distance(guides, shapely.points(piece)) < 1.0
+    a = int(np.argmin(on)) - 1 if not on.all() else 0              # last point of the first bit, first point of the last one
+    b = len(piece) - int(np.argmin(on[::-1])) if not on.all() else len(piece) - 1
+    a, b = max(a, 0), min(b, len(piece) - 1)
+    middle = shapely.get_coordinates(LineString(piece[a:b + 1]).simplify(simplify))
+    return smooth_line(np.vstack([piece[:1] if a else piece[:0], middle, piece[-1:] if b < len(piece) - 1 else piece[:0]]), passes)
+
+
+def _smooth_outline(poly, pinned, guides, simplify, passes):
+    """Simplify and round the outline, except where it runs along the pinned lines; guides: the same lines in full length."""
+    c = _with_points(poly.exterior, [Point(p) for line in pinned for p in (line.coords[0], line.coords[-1])])
     n = len(c)
     if not pinned:
         fixed = np.zeros(n, dtype=bool)
@@ -128,7 +158,7 @@ def _smooth_outline(poly, pinned, simplify, passes):
             j += 1
         piece = c[i:j + 1]
         if not fixed[i] and len(piece) > 2:
-            piece = smooth_line(shapely.get_coordinates(LineString(piece).simplify(simplify)), passes)
+            piece = _smooth_piece(piece, shapely.union_all(guides), simplify, passes)
         out.append(piece[:-1])
         i = j
     return Polygon(np.vstack(out))
@@ -155,7 +185,7 @@ def map_outline(land, margin, close, simplify, passes, min_straight, tol, min_pa
         plain = grown(land)
 
     report = {"dropped": dropped, "straight": []}
-    strips, cuts, bands, pinned = [], [], [], []
+    strips, cuts, bands, pinned, guides = [], [], [], [], []
     width = 2.5 * margin                                  # how far the land is continued past a straight border
     for line in straight_lines(land, min_straight) if min_straight > 0 else []:
         at = _corner(line, plain, margin)
@@ -179,9 +209,16 @@ def map_outline(land, margin, close, simplify, passes, min_straight, tol, min_pa
             strips.append(_side(substring(line, *strip), width))
         used = substring(line, a, b)
         longer = _extend(used, 1.5 * margin if sharp and s0 is not None else 0, 1.5 * margin if sharp and s1 is not None else 0)
-        cuts.append(_side(longer, width + 1.2 * margin).difference(_side(longer, margin)))
+        # shrunk and grown again by 1 m: the two strips end on the same line, and rounding can leave a hairline along it, all the way to the land
+        cut = _side(longer, width + 1.2 * margin).difference(_side(longer, margin))
+        cuts.append(shapely.buffer(shapely.buffer(cut, -1, join_style="mitre"), 1, join_style="mitre"))
         bands.append(_side(used, margin))
-        pinned.append(shapely.offset_curve(longer, -margin, join_style="mitre"))
+        # where it doesn't end in a sharp corner, the last bit is left to the smoothing, which then goes over into the curve without a kink
+        ends = sharp and s0 is not None, sharp and s1 is not None
+        exact = substring(longer, 0 if ends[0] else 2 * simplify, longer.length - (0 if ends[1] else 2 * simplify))
+        if exact.length > margin:
+            pinned.append(_parallel(exact, margin))
+            guides.append(_parallel(longer, margin))
     raw = grown(shapely.union_all([land, *strips])) if strips else plain
     if cuts:
         raw = shapely.union_all([raw, *bands]).difference(shapely.union_all(cuts))
@@ -189,7 +226,7 @@ def map_outline(land, margin, close, simplify, passes, min_straight, tol, min_pa
         raw = shapely.union_all([p for p in polygons(raw) if p.intersects(land)])
     outline = []
     for p in polygons(raw):
-        s = _smooth_outline(Polygon(p.exterior), pinned, simplify, passes)
+        s = _smooth_outline(Polygon(p.exterior), pinned, guides, simplify, passes)
         outline += [Polygon(q.exterior) for q in polygons(s if s.is_valid else shapely.make_valid(s)) if q.intersects(land)]
     outline = shapely.remove_repeated_points(shapely.union_all(outline), 0.01)
     edge = outline.boundary
