@@ -228,6 +228,8 @@ __marimo__/
 *.gpkg
 *.gpkg-shm
 *.gpkg-wal
+# hand-drawn changes can't be rebuilt from the sources: keep them
+!/projects/*/*_edits.gpkg
 *.tif
 *.tiff
 *.tif.aux.xml

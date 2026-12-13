@@ -5,6 +5,8 @@
 #   set in one place only. The DEM cell size follows from them: CELL_NOZZLE_RATIO x NOZZLE_MM on the print.
 # - Every stage writes its result to INTERIM_FOLDER, plus a *_debug.gpkg with what it changed, so you can inspect it in QGIS.
 #   A stage is skipped when its inputs and settings are unchanged since its last run (--force to redo all).
+# - Results you edit by hand in INTERIM_FOLDER are used as they are, and a stage that would have to overwrite them stops. To make changes
+#   that survive every run, draw them in the edits files instead (LAND_EDITS, UNMAPPED_EDITS).
 # - Point the tiler at the results in project.toml, e.g.  LAND_MASK_PATH = "interim/land_mask.gpkg",
 #   UNMAPPED_PATH = "interim/unmapped_mask.gpkg",  DEM_PATH = "interim/dem.tif"
 
@@ -25,6 +27,8 @@ LAND_SOURCE = "sources/Alaska_excluding_small_islands/Alaska_excluding_small_isl
 LAND_MIN_ISLAND_KM2 = 0.0          # drop land polygons smaller than this (km2); 0 = keep all
 LAND_FILL_HOLES_KM2 = 0.0          # fill holes (lagoons, lakes cut out of the coastline) smaller than this (km2); 0 = keep all holes
 LAND_CLIP_PAD_KM = 20.0            # clip to the ocean border grown by this much (the tiler never looks further out)
+LAND_EDITS = "land_mask_edits.gpkg"   # your own changes, applied on every run: polygons in its "add" and "remove" layers ("remove" wins);
+                                   # created empty if it doesn't exist; omit = none
 
 
 # ---------------------------------------------------------------- stage 2: unmapped land (neighbouring land, e.g. Canada)
@@ -37,6 +41,7 @@ UNMAPPED_SOURCE = "sources/lpr_000b21a_e/lpr_000b21a_e.shp"   # Statistics Canad
 # UNMAPPED_SOURCE_LAYER = ""       # layer name inside a multi-layer gpkg; omit = first layer
 UNMAPPED_WHERE = "PRUID IN ('59', '60')"   # SQL filter: British Columbia, Yukon; omit = every feature that reaches the map
 UNMAPPED_MIN_ISLAND_KM2 = 3.0      # drop islands smaller than this (km2); 0 = keep all
+UNMAPPED_EDITS = "unmapped_edits.gpkg"   # your own changes, like LAND_EDITS. The land mask still wins: to give it less land, edit that
 
 
 # ---------------------------------------------------------------- stage 3: DEM

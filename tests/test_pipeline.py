@@ -1,4 +1,5 @@
 """End-to-end runs on the synthetic map: prep stages, then the tiler."""
+import os
 import subprocess
 import sys
 import zipfile
@@ -8,7 +9,7 @@ import numpy as np
 import pytest
 import rasterio
 import rasterio.features
-from shapely.geometry import Point
+from shapely.geometry import MultiPolygon, Point, box
 
 from synthetic import CENTRE, H_M, NODATA, ROOT, make_project
 from tiler.core.build_tiles import build
@@ -77,6 +78,38 @@ def test_unmapped_land(tmp_path):
         assert (src.read(1)[~on_land & (src.read(1) != NODATA)] == 0).all()
     again = run("tiler.core.prep_inputs", prep)
     assert "Unmapped land: up to date" in again and "DEM: up to date" in again
+
+
+def test_hand_edits(tmp_path):
+    """The edits file changes the land mask on every run; a result edited by hand is used, but never overwritten unasked."""
+    _, prep = make_project(tmp_path)
+    with open(prep, encoding="utf-8") as fh:
+        text = fh.read().replace("[land_mask]", '[land_mask]\nLAND_EDITS = "land_edits.gpkg"')
+    prep.write_text(text, encoding="utf-8")
+    mask, edits = tmp_path / "interim" / "land_mask.gpkg", tmp_path / "land_edits.gpkg"
+    cx, cy = CENTRE
+    islet, bite = box(2_000, 2_000, 4_000, 4_000), box(cx - 1_000, cy - 1_000, cx + 1_000, cy + 1_000)
+
+    assert "Created" in run("tiler.core.prep_inputs", prep)           # empty: no effect
+    before = gpd.read_file(mask)
+    assert set(gpd.list_layers(edits).name) == {"add", "remove"}
+    for layer, shape in (("add", islet), ("remove", bite)):
+        gpd.GeoDataFrame({"note": ["x"]}, geometry=[MultiPolygon([shape])], crs=before.crs).to_file(edits, layer=layer, driver="GPKG", mode="a")
+    out = run("tiler.core.prep_inputs", prep)
+    assert "hand edits added 4.000 km2 and removed 4.000 km2" in out and "DEM: up to date" not in out
+    land = gpd.read_file(mask)
+    assert land.union_all().contains(islet.centroid) and not land.union_all().intersects(bite.centroid)
+
+    os.utime(mask, (1, 1))                                            # touched (as by opening it in QGIS) is not edited
+    assert "hand-edited" not in run("tiler.core.prep_inputs", prep)
+    land.geometry = land.buffer(-100)
+    land.to_file(mask, layer="land_mask", driver="GPKG")              # edited: used, but not overwritten
+    assert "hand-edited land_mask.gpkg" in run("tiler.core.prep_inputs", prep)
+    r = subprocess.run([sys.executable, "-m", "tiler.core.prep_inputs", str(prep), "--force"], cwd=ROOT, capture_output=True, text=True)
+    assert r.returncode != 0 and "--overwrite-edits" in r.stderr
+    assert gpd.read_file(mask).area.sum() == pytest.approx(land.area.sum())
+    run("tiler.core.prep_inputs", prep, "--overwrite-edits")
+    assert gpd.read_file(mask).union_all().contains(islet.centroid) and gpd.read_file(mask).area.sum() > land.area.sum()
 
 
 def test_command_line_with_workers(tmp_path):
