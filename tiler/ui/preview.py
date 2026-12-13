@@ -22,7 +22,9 @@ from rasterio.vrt import WarpedVRT
 
 from tiler.core.common import parse_crs, tile_id_column, tile_label
 
-DETAIL = 5000                      # a layer is simplified to this many steps along its longer side
+# Every layer is simplified on its own, so shared edges only meet as well as this allows. Layers with few points are drawn exactly; others in the
+# finest of these steps (parts of the layer's longer side) that leaves few enough points to draw quickly
+EXACT_POINTS, MAX_POINTS, DETAIL = 150_000, 400_000, (200_000, 50_000, 5_000)
 RASTER_PIXELS = 1600
 
 
@@ -60,6 +62,20 @@ def _path(polygons):
     return out
 
 
+def _simplified(shapes, size):
+    def parts(g):
+        p = shapely.get_parts(g)
+        return p[(shapely.get_type_id(p) == 3) & ~shapely.is_empty(p)]
+    points = shapely.get_num_coordinates(shapes).sum()
+    if points <= EXACT_POINTS:
+        return parts(shapes)
+    for steps in DETAIL[int(points > 5 * MAX_POINTS):]:                  # a big layer never gets away with the finest one, and trying takes seconds
+        out = parts(shapely.simplify(shapes, size / steps, preserve_topology=False))
+        if shapely.get_num_coordinates(out).sum() <= MAX_POINTS:
+            break
+    return out
+
+
 def read_vector(path, crs, id_field=None, labels=False):
     """(painter path, [(x, y, text)]) of a polygon file."""
     gdf = gpd.read_file(path)
@@ -70,9 +86,7 @@ def read_vector(path, crs, id_field=None, labels=False):
     if good.empty:
         return QPainterPath(), []
     x0, y0, x1, y1 = good.total_bounds
-    shapes = shapely.simplify(good.geometry.values, max(x1 - x0, y1 - y0) / DETAIL, preserve_topology=False)
-    parts = shapely.get_parts(shapes)
-    parts = parts[(shapely.get_type_id(parts) == 3) & ~shapely.is_empty(parts)]
+    parts = _simplified(np.asarray(good.geometry.values), max(x1 - x0, y1 - y0))
     texts = []
     if labels:
         column = tile_id_column([c for c in gdf.columns if c != gdf.geometry.name], id_field)

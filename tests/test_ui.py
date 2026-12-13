@@ -7,7 +7,9 @@ import zipfile
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")               # before Qt starts
 
 import geopandas as gpd
+import numpy as np
 import pytest
+import shapely
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
 
@@ -16,6 +18,7 @@ from tiler.core import prep_inputs
 from tiler.core.config import load_config, read_toml
 from tiler.core.prep_inputs import load_config as load_prep_config
 from tiler.ui.main_window import MainWindow
+from tiler.ui import preview
 from tiler.ui.preview import LAYERS
 from tiler.ui.printers import PRINTERS, current_printer
 from tiler.ui.project import MADE_UNLESS_GIVEN, OPTIONAL_STAGES, STAGE_RESULTS, Project, ProjectError, list_projects
@@ -486,6 +489,17 @@ def test_preview(window, prep_tab):
     view.refresh()
     tab.wait(lambda: not view.busy)
     assert "Tile grid can't be shown" in view.note.text() and "tile_grid" not in view.items
+
+
+def test_preview_is_exact_where_it_can_be(monkeypatch):
+    """Simplifying each layer by itself leaves gaps along shared edges: not done to layers with few points."""
+    ring = shapely.Point(0, 0).buffer(1_000_000, quad_segs=500)
+    assert preview._simplified(np.array([ring]), 2_000_000)[0].equals_exact(ring)
+    monkeypatch.setattr(preview, "EXACT_POINTS", 100)
+    fine = preview._simplified(np.array([ring]), 2_000_000)[0]
+    assert len(fine.exterior.coords) < 2_000 and ring.symmetric_difference(fine).area < 2 * np.pi * 1e6 * 10
+    monkeypatch.setattr(preview, "MAX_POINTS", 150)
+    assert len(preview._simplified(np.array([ring]), 2_000_000)[0].exterior.coords) <= 150
 
 
 def test_preview_follows_a_run(window, prep_tab):
