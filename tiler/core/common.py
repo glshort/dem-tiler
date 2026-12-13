@@ -1,7 +1,40 @@
-"""Shared by build_tiles.py and prep_inputs.py: projection and print-scale rules, so both scripts always agree."""
+"""Shared by build_tiles.py and prep_inputs.py: projection and print-scale rules, so both scripts always agree;
+also text output and file fingerprints that work the same on every system."""
+import hashlib
+import sys
+
 from pyproj import CRS as _ProjCRS
 
 _SIZE_AXES = ("long", "width", "height")
+
+
+def utf8_output():
+    """Write UTF-8 when the output goes to a file or another program, whatever the system's own encoding is (a terminal handles its own)."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure") and not stream.isatty():
+            stream.reconfigure(encoding="utf-8", errors="replace")
+
+
+def file_bytes_id(path):
+    """Fingerprint of a file's bytes."""
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 24), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def vector_id(path):
+    """Fingerprint of the layer the tiler reads from a vector file: shapes, attributes and CRS. The file itself won't do: opening a gpkg
+    in QGIS already changes it."""
+    import geopandas as gpd
+    gdf = gpd.read_file(path)
+    h = hashlib.sha256((gdf.crs.to_wkt() if gdf.crs else "").encode())
+    for name in gdf.columns.drop(gdf.geometry.name):
+        h.update(repr((name, gdf[name].tolist())).encode("utf-8", "replace"))
+    for wkb in gdf.geometry.to_wkb():
+        h.update(wkb if wkb is not None else b"none")
+    return h.hexdigest()
 
 
 def parse_crs(value):

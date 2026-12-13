@@ -42,7 +42,7 @@ except ModuleNotFoundError:        # Python < 3.11: pip install tomli
 
 ROOT = Path(__file__).resolve().parents[2]   # repository folder
 from tiler.core.coast import ease_coast
-from tiler.core.common import parse_crs, crs_label, check_print_settings, print_scale, cell_size_m, map_extent_m
+from tiler.core.common import parse_crs, crs_label, check_print_settings, print_scale, cell_size_m, map_extent_m, file_bytes_id, utf8_output
 
 _REQUIRED = {
     "general": ("BUILD_CONFIG", "INTERIM_FOLDER"),
@@ -217,10 +217,10 @@ def chunk_progress(i, n, label):
 
 # ---------------------------------------------------------------- stage bookkeeping
 def _file_stamp(p):
-    """(path, size, mtime) of a file; a shapefile also counts its sidecar files (.dbf, .prj, ...), an ERDAS .img the .ige that holds
-    its pixels, a gpkg the changes still in its -wal."""
+    """(name, size, mtime) of a file (no folder, so a project can be moved); a shapefile also counts its sidecar files (.dbf, .prj, ...),
+    an ERDAS .img the .ige that holds its pixels, a gpkg the changes still in its -wal."""
     p = Path(p)
-    files = sorted(p.parent.glob(p.stem + ".*")) if p.suffix.lower() == ".shp" else [p]
+    files = sorted(p.parent.glob(p.stem + ".*"), key=lambda f: f.name) if p.suffix.lower() == ".shp" else [p]
     wal = Path(str(p) + "-wal")
     if p.suffix.lower() == ".gpkg" and wal.exists() and wal.stat().st_size:
         files.append(wal)
@@ -231,7 +231,7 @@ def _file_stamp(p):
         if not f.exists():
             raise SystemExit(f"input not found: {f}")
         st = f.stat()
-        out.append((str(f), st.st_size, int(st.st_mtime)))
+        out.append((f.name, st.st_size, int(st.st_mtime)))
     return out
 
 
@@ -243,22 +243,19 @@ def stage_signature(name, version, params, inputs):
 
 def content_id(path):
     """Fingerprint of what a file holds. For a gpkg only the shapes of its layers count: opening one in QGIS changes the file itself."""
+    if Path(path).suffix.lower() != ".gpkg":
+        return file_bytes_id(path)
     h = hashlib.sha256()
-    if Path(path).suffix.lower() == ".gpkg":
-        for layer in sorted(gpd.list_layers(path).name):
-            h.update(layer.encode())
-            for wkb in sorted(shapely.to_wkb(g) for g in gpd.read_file(path, layer=layer).geometry if g is not None):
-                h.update(wkb)
-    else:
-        with open(path, "rb") as fh:
-            for block in iter(lambda: fh.read(1 << 24), b""):
-                h.update(block)
+    for layer in sorted(gpd.list_layers(path).name):
+        h.update(layer.encode())
+        for wkb in sorted(shapely.to_wkb(g) for g in gpd.read_file(path, layer=layer).geometry if g is not None):
+            h.update(wkb)
     return h.hexdigest()
 
 
 def _stage_record(C, name):
     try:
-        return json.loads((Path(C["INTERIM_FOLDER"]) / f"{name}.sig.json").read_text())
+        return json.loads((Path(C["INTERIM_FOLDER"]) / f"{name}.sig.json").read_text(encoding="utf-8"))
     except Exception:
         return {}
 
@@ -289,7 +286,7 @@ def stage_is_current(C, name, label, sig, results, others, force):
 
 def stage_done(C, name, sig, results):
     made = {Path(p).name: {"stamp": [s[1:] for s in _file_stamp(p)], "content": content_id(p)} for p in results}
-    (Path(C["INTERIM_FOLDER"]) / f"{name}.sig.json").write_text(json.dumps({"sig": sig, "time": time.ctime(), "results": made}))
+    (Path(C["INTERIM_FOLDER"]) / f"{name}.sig.json").write_text(json.dumps({"sig": sig, "time": time.ctime(), "results": made}), encoding="utf-8")
 
 
 # ---------------------------------------------------------------- geometry helpers
@@ -572,8 +569,7 @@ def stage_dem(C, force):
     if not os.path.exists(masks[-1]):
         raise SystemExit("DEM stage needs interim/unmapped_mask.gpkg: run the unmapped stage first")
     params = {k: C[k] for k in ("DEM_RES_M", "DEM_RESAMPLING", "DEM_FILL_MAX_DIST_KM", "DEM_FILL_SMOOTHING", "CRS_WKT", "NODATA")}
-    params["order"] = C["DEM_SOURCES"]                    # the priority order matters, not only the files
-    sig = stage_signature("dem", DEM_VERSION, params,
+    sig = stage_signature("dem", DEM_VERSION, params,       # the sources in priority order: that order matters too
                           C["DEM_SOURCES"] + masks + [C["OCEAN_PATH"]])
     if stage_is_current(C, "dem", "DEM", sig, [out], [mosaic_path, dbg], force):
         return
@@ -945,6 +941,7 @@ STAGES = [("land_mask", stage_land_mask), ("unmapped", stage_unmapped), ("dem", 
 
 def main():
     global VERBOSE
+    utf8_output()
     ap = argparse.ArgumentParser(description="Rebuild the tiler's input layers from the raw source data.")
     ap.add_argument("config", nargs="?", default=str(ROOT / "projects" / "alaska" / "prep.toml"))
     ap.add_argument("--only", help="comma-separated stages to run: " + ", ".join(n for n, _ in STAGES))

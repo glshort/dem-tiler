@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]   # repository folder
-from tiler.core.common import crs_label, map_extent_m
+from tiler.core.common import crs_label, file_bytes_id, map_extent_m, utf8_output, vector_id
 from tiler.core.config import load_config
 
 # ---------------------------------------------------------------- console output
@@ -208,7 +208,7 @@ class Progress:
             return
         self._last = now
         line = self._line()
-        sys.stdout.write("\r" + line + " " * max(0, self._len - len(line)))     # pad over a longer previous line (no ANSI codes: old Windows consoles)
+        sys.stdout.write("\r" + line + " " * max(0, self._len - len(line)))     # pad over a longer previous line (no ANSI codes: some consoles print them as text)
         sys.stdout.flush()
         self._len = len(line)
 
@@ -2335,9 +2335,22 @@ def refit_tile(cfg, job, idx):
 def plate_fit_signature(cfg):
     """Everything the plate fitting depends on; when it changes, existing tile files are re-fitted (not rebuilt)."""
     tpl = cfg.BAMBU_TEMPLATE_3MF if cfg.BAMBU_TEMPLATE_3MF and os.path.exists(cfg.BAMBU_TEMPLATE_3MF) else None
-    return repr(("plate-fit-v2-any-angle", tpl, os.path.getmtime(tpl) if tpl else None, cfg.BAMBU_APP_VERSION, cfg.BED_W_MM, cfg.BED_D_MM,
+    return repr(("plate-fit-v2-any-angle", file_bytes_id(tpl) if tpl else None, cfg.BAMBU_APP_VERSION, cfg.BED_W_MM, cfg.BED_D_MM,
                  cfg.DUAL_W_MM, cfg.DUAL_D_MM, cfg.PRIME_TOWER_AUTOPLACE, cfg.PRIME_TOWER_DEPTH_MM, cfg.PRIME_TOWER_GAP_MM, cfg.PRIME_TOWER_CORNER,
                  cfg.TILE_SHIFT_FOR_TOWER, cfg.TILE_SHIFT_STEP_MM, cfg.ROTATE_FOR_BALANCE, cfg.ROTATE_MIN_GAIN_MM, cfg.PLATE_MARGIN_MM))
+
+
+def input_ids(cfg):
+    """{setting: fingerprint of the file it points to}. Contents only, no paths or file times, so a project can be copied or moved."""
+    vectors = ["GRID_PATH", "OCEAN_PATH", "MOUNT_POINTS_PATH", "SURFACE_ICE_PATH", "SURFACE_WATER_PATH", "LAND_MASK_PATH", "UNMAPPED_PATH",
+               "ALL_VEG_PATH", "FOREST_PATH"] + (["OVERHANG_PATH"] if cfg.TEMPLATES_3MF else [])
+    ids = {}
+    for key in ["DEM_PATH"] + vectors:
+        path = getattr(cfg, key)
+        if path and not os.path.exists(path):
+            raise SystemExit(f"{key} not found: {path}")
+        ids[key] = (file_bytes_id if key == "DEM_PATH" else vector_id)(path) if path else None
+    return ids
 
 
 def run_jobs(cfg, job, fn, indices, label, verb, report):
@@ -2345,7 +2358,7 @@ def run_jobs(cfg, job, fn, indices, label, verb, report):
     if cfg.N_WORKERS > 1 and len(indices) > 1:
         for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
             os.environ.setdefault(_v, "2")             # children inherit this; stops each worker from grabbing every core
-        ctx = multiprocessing.get_context("spawn")     # Windows has no fork; each gets cfg and job once, via _init_worker
+        ctx = multiprocessing.get_context("spawn")     # the same on every system; each gets cfg and job once, via _init_worker
         try:
             with Progress(len(indices), label) as bar, ProcessPoolExecutor(
                     max_workers=cfg.N_WORKERS, mp_context=ctx, initializer=_init_worker, initargs=(cfg, job)) as ex:
@@ -2408,7 +2421,7 @@ def find_dovetail_spot(cfg, line, pair_area, fit_zone, pocket_pts_mm, width_mm, 
     return None
 
 
-# ---------------------------------------------------------------- worker state (Windows uses "spawn", not "fork")
+# ---------------------------------------------------------------- worker state (workers are spawned: they share no memory with the main process)
 _WORKER = None                                   # (cfg, job) of a worker process, so they are not sent again with every tile
 
 
@@ -2440,8 +2453,9 @@ def report_min_bounding_rect(cfg, label, geom):
            f"footprint fills {geom.area / rect.area * 100:.1f}% of the rectangle")
 
 
-def build(cfg):
-    """Build every tile of the project described by cfg (tiler.core.config.Config)."""
+def build(cfg, rebuild=False):
+    """Build every tile of the project described by cfg (tiler.core.config.Config). If settings or inputs changed since the tiles in
+    OUTPUT_FOLDER were built, it stops, unless rebuild is True: then that folder is deleted first."""
     global _VERBOSE
     _VERBOSE = cfg.VERBOSE
     _SEEN_WARN.clear()
@@ -2468,22 +2482,27 @@ def build(cfg):
         info(f"config: {', '.join(cfg.IGNORED_KEYS)} no longer used (every tile 3MF is its own fitted plate; keys get their own plates); ignored.")
     template_key_groups = []   # bow-tie keys for the layout templates (same count/sizes as the template pockets, TEMPLATES_HEIGHT_MM thick)
     # ---------------------------------------------------------------- setup
-    sig = repr((cfg.BELOW_SEA_LAYER_PROFILE, cfg.LAYER_HEIGHT_ABOVE_SEA_MM, "bullnose-outward-v2", cfg.BULLNOSE_ENABLED, cfg.MARK_FILAMENT, cfg.PAINT_SPLIT_MIN_EDGE_MM, "no-paint-rules-v1", cfg.LAND_MODIFIER_ENABLED, cfg.LAND_TOP_PATTERN, cfg.LAND_BASE_FILAMENT, "land-base-v1", "stone-paint-v1", cfg.LAND_WALL_SEQUENCE, cfg.MODIFIER_ABOVE_SEA_MM, cfg.MODIFIER_PAD_MM, cfg.SEA_THRESHOLD_M, cfg.OUTPUT_FORMAT, cfg.SEA_COLOR, cfg.MARKS_ENABLED, cfg.TILE_ID_FIELD, cfg.MARK_DEPTH_MM, cfg.MOUNT_POINTS_PATH, cfg.MOUNT_HOLE_DIAMETER_MM, cfg.MOUNT_HOLE_DEPTH_MM, cfg.TEMPLATES_MOUNT_HOLE_DIAMETER_MM, "mount-holes-v1", cfg.SURFACE_ICE_PATH, cfg.GLACIER_FILAMENT, "glacier-paint-v2", cfg.SURFACE_WATER_PATH, cfg.SURFACE_WATER_FILAMENT, "surface-water-v2", cfg.PAINT_LEAF_MM, cfg.PAINT_MAX_DEPTH, cfg.SURFACE_WATER_MIN_WIDTH_MM, "paint-tree-v1", cfg.LAND_MASK_PATH, cfg.MIN_LAND_ELEV_M, "land-mask-v1", cfg.UNMAPPED_PATH, cfg.UNMAPPED_FILAMENT, "unmapped-paint-v1", cfg.WALL_COLOR_DEPTH_MM, "wall-colour-v2", "coast-wall-v1", "land-fill-v1", LAND_FILL_RINGS, cfg.SURFACE_ICE_FILAMENT, cfg.ALL_VEG_PATH, cfg.ALL_VEG_FILAMENT, cfg.FOREST_PATH, cfg.FOREST_FILAMENT, "veg-paint-v1", "tile-settings-v1", "paint-cut-v2", cfg.ID_TEXT_HEIGHT_MM, cfg.ARROW_LENGTH_MM,
+    sig = repr((cfg.BELOW_SEA_LAYER_PROFILE, cfg.LAYER_HEIGHT_ABOVE_SEA_MM, "bullnose-outward-v2", cfg.BULLNOSE_ENABLED, cfg.MARK_FILAMENT, cfg.PAINT_SPLIT_MIN_EDGE_MM, "no-paint-rules-v1", cfg.LAND_MODIFIER_ENABLED, cfg.LAND_TOP_PATTERN, cfg.LAND_BASE_FILAMENT, "land-base-v1", "stone-paint-v1", cfg.LAND_WALL_SEQUENCE, cfg.MODIFIER_ABOVE_SEA_MM, cfg.MODIFIER_PAD_MM, cfg.SEA_THRESHOLD_M, cfg.OUTPUT_FORMAT, cfg.SEA_COLOR, cfg.MARKS_ENABLED, cfg.TILE_ID_FIELD, cfg.MARK_DEPTH_MM, cfg.MOUNT_HOLE_DIAMETER_MM, cfg.MOUNT_HOLE_DEPTH_MM, cfg.TEMPLATES_MOUNT_HOLE_DIAMETER_MM, "mount-holes-v1", cfg.GLACIER_FILAMENT, "glacier-paint-v2", cfg.SURFACE_WATER_FILAMENT, "surface-water-v2", cfg.PAINT_LEAF_MM, cfg.PAINT_MAX_DEPTH, cfg.SURFACE_WATER_MIN_WIDTH_MM, "paint-tree-v1", cfg.MIN_LAND_ELEV_M, "land-mask-v1", cfg.UNMAPPED_FILAMENT, "unmapped-paint-v1", cfg.WALL_COLOR_DEPTH_MM, "wall-colour-v2", "coast-wall-v1", "land-fill-v1", LAND_FILL_RINGS, cfg.SURFACE_ICE_FILAMENT, cfg.ALL_VEG_FILAMENT, cfg.FOREST_FILAMENT, "veg-paint-v1", "tile-settings-v1", "paint-cut-v2", cfg.ID_TEXT_HEIGHT_MM, cfg.ARROW_LENGTH_MM,
                 cfg.ARROW_WIDTH_MM, cfg.MARK_EDGE_MARGIN_MM, cfg.MARK_GAP_MM, cfg.MARK_SCALES,
                 cfg.DOVETAIL_ENABLED, cfg.DOVETAIL_FALLBACK_SCALES, cfg.DOVETAIL_WIDTH_MM, cfg.DOVETAIL_WAIST_MM, cfg.DOVETAIL_LENGTH_MM,
                 cfg.DOVETAIL_HEIGHT_MM, cfg.DOVETAIL_CLEARANCE_MM, cfg.DOVETAIL_EDGE_MARGIN_MM, cfg.DOVETAIL_TWO_KEY_RATIO, cfg.DOVETAIL_TWO_KEY_INSET, BULLNOSE_ANGLE_DEG, cfg.STEP, cfg.SCALE, cfg.CRS.to_wkt(), cfg.BASE_MM, cfg.VERT_EXAG, cfg.COAST_STEP_MM,
                 cfg.BULLNOSE_ROWS, cfg.FILLET_PAD_MM, cfg.SIMPLIFY_MM, cfg.FLAT_TOL_MM,
-                cfg.MAX_MERGE_CELLS, [os.path.getmtime(p) for p in ((cfg.DEM_PATH, cfg.GRID_PATH, cfg.OCEAN_PATH) + ((cfg.OVERHANG_PATH,) if cfg.TEMPLATES_3MF else ()) + ((cfg.MOUNT_POINTS_PATH,) if cfg.MOUNT_POINTS_PATH else ()) + ((cfg.SURFACE_ICE_PATH,) if cfg.SURFACE_ICE_PATH else ()) + ((cfg.SURFACE_WATER_PATH,) if cfg.SURFACE_WATER_PATH else ()) + ((cfg.LAND_MASK_PATH,) if cfg.LAND_MASK_PATH else ()) + ((cfg.UNMAPPED_PATH,) if cfg.UNMAPPED_PATH else ()) + ((cfg.ALL_VEG_PATH,) if cfg.ALL_VEG_PATH else ()) + ((cfg.FOREST_PATH,) if cfg.FOREST_PATH else ()))]))
+                cfg.MAX_MERGE_CELLS, input_ids(cfg)))
     SIG_PATH = cfg.OUTPUT_FOLDER + ".sig"
     stale = True
     if cfg.RESUME and os.path.exists(SIG_PATH) and os.path.exists(cfg.OUTPUT_FOLDER):
-        with open(SIG_PATH) as fh:
+        with open(SIG_PATH, encoding="utf-8", errors="replace") as fh:
             stale = fh.read() != sig
     if stale and os.path.exists(cfg.OUTPUT_FOLDER):
-        info("Settings or input files changed since the last run: rebuilding every tile")
+        n_old = sum(f.endswith((".3mf", ".stl")) for f in os.listdir(cfg.OUTPUT_FOLDER))
+        if n_old and cfg.RESUME and not rebuild:
+            raise SystemExit(f"Stopped: settings or input files changed since the tiles in {cfg.OUTPUT_FOLDER} were built.\n"
+                             f"  To keep those {n_old} files: set another OUTPUT_FOLDER, or move them somewhere else.\n"
+                             f"  To delete that folder and build every tile again: run again with --rebuild.")
+        info("Settings or input files changed since the last run: rebuilding every tile" if cfg.RESUME else "RESUME is off: rebuilding every tile")
         shutil.rmtree(cfg.OUTPUT_FOLDER)
     os.makedirs(cfg.OUTPUT_FOLDER, exist_ok=True)
-    with open(SIG_PATH, "w") as fh:
+    with open(SIG_PATH, "w", encoding="utf-8") as fh:
         fh.write(sig)
     for leftover in os.listdir(cfg.OUTPUT_FOLDER):
         if leftover.endswith(".part"):
@@ -2853,7 +2872,7 @@ def build(cfg):
     fit_sig = plate_fit_signature(cfg)
     fit_stale = True
     if os.path.exists(FIT_SIG_PATH):
-        with open(FIT_SIG_PATH) as fh:
+        with open(FIT_SIG_PATH, encoding="utf-8", errors="replace") as fh:
             fit_stale = fh.read() != fit_sig
     pre_existing = [i for i in job.grid.index if i not in set(indices)]
 
@@ -2875,7 +2894,7 @@ def build(cfg):
         info(f"  {rc['ok']} re-fitted" + (f", {rc['fail']} FAILED ({', '.join(refit_failed)})" if rc["fail"] else "")
              + f" in {_fmt_dur(time.time() - t_fit)}")
     if not refit_failed:
-        with open(FIT_SIG_PATH, "w") as fh:
+        with open(FIT_SIG_PATH, "w", encoding="utf-8") as fh:
             fh.write(fit_sig)
 
     build_templates(cfg, job, real_ov, TEMPLATE_POCKETS if TEMPLATE_POCKETS is not None else job.dovetail_pockets, template_key_groups)
@@ -2886,7 +2905,10 @@ def build(cfg):
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Build the print tiles of one project.")
     ap.add_argument("config", nargs="?", default=str(ROOT / "projects" / "alaska" / "project.toml"), help="project TOML file (default: projects/alaska/project.toml)")
-    build(load_config(Path(ap.parse_args(argv).config).resolve()))
+    ap.add_argument("--rebuild", action="store_true", help="if settings or inputs changed: delete OUTPUT_FOLDER and build every tile again (normally it stops)")
+    a = ap.parse_args(argv)
+    utf8_output()
+    build(load_config(Path(a.config).resolve()), rebuild=a.rebuild)
 
 
 if __name__ == "__main__":

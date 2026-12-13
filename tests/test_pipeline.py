@@ -1,5 +1,6 @@
 """End-to-end runs on the synthetic map: prep stages, then the tiler."""
 import os
+import shutil
 import subprocess
 import sys
 import zipfile
@@ -130,7 +131,8 @@ def test_hand_edits(tmp_path):
     land.geometry = land.buffer(-100)
     land.to_file(mask, layer="land_mask", driver="GPKG")              # edited: used, but not overwritten
     assert "hand-edited land_mask.gpkg" in run("tiler.core.prep_inputs", prep)
-    r = subprocess.run([sys.executable, "-m", "tiler.core.prep_inputs", str(prep), "--force"], cwd=ROOT, capture_output=True, text=True)
+    r = subprocess.run([sys.executable, "-m", "tiler.core.prep_inputs", str(prep), "--force"], cwd=ROOT, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
     assert r.returncode != 0 and "--overwrite-edits" in r.stderr
     assert gpd.read_file(mask).area.sum() == pytest.approx(land.area.sum())
     run("tiler.core.prep_inputs", prep, "--overwrite-edits")
@@ -238,6 +240,39 @@ def test_every_optional_feature(tmp_path, capsys):
     build(load_config(cfg))
     assert "4 already built" in capsys.readouterr().out
     assert contents(tmp_path / "tiles") == first
+
+
+def test_moved_project_and_rebuild(tmp_path, capsys):
+    """A copied project (folder names outside the system's usual alphabet, new file times) keeps its tiles; changed settings or inputs
+    never delete tiles unless asked to."""
+    project(tmp_path / "here")
+    build(load_config(tmp_path / "here" / "project.toml"))
+    first = contents(tmp_path / "here" / "tiles")
+    moved = tmp_path / "déjà 地図"
+    shutil.copytree(tmp_path / "here", moved)
+    again = run("tiler.core.prep_inputs", moved / "prep.toml")
+    assert "Land mask: up to date" in again and "DEM: up to date" in again and "déjà 地図" in again
+    for f in moved.rglob("*"):
+        if f.suffix in (".gpkg", ".tif"):
+            os.utime(f, (1, 1))
+    assert "4 already built" in run("tiler.core.build_tiles", moved / "project.toml")
+    assert contents(moved / "tiles") == first
+
+    cfg = moved / "project.toml"
+    text = cfg.read_text(encoding="utf-8")
+    forest = gpd.read_file(moved / "forest.gpkg")
+    for change in ("input", "setting"):
+        if change == "input":
+            forest.assign(geometry=forest.buffer(-500)).to_file(moved / "forest.gpkg", driver="GPKG")
+        else:
+            forest.to_file(moved / "forest.gpkg", driver="GPKG")          # back to the old shape: the same input again
+            build(load_config(cfg))
+            cfg.write_text(text.replace("PRINT_SIZE_MM = 80.0", "PRINT_SIZE_MM = 60.0"), encoding="utf-8")
+        with pytest.raises(SystemExit, match="--rebuild"):
+            build(load_config(cfg))
+        assert contents(moved / "tiles") == first
+    out = run("tiler.core.build_tiles", cfg, "--rebuild")
+    assert "4 built" in out and contents(moved / "tiles") != first
 
 
 def test_projects_do_not_affect_each_other(tmp_path):

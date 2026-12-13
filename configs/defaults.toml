@@ -280,7 +280,7 @@ SIMPLIFY_MM = 0.02                 # simplify border polygons by this tolerance 
 FLAT_TOL_MM = 0.001                # areas flatter than this are merged into big triangles
 MAX_MERGE_CELLS = 64               # largest merged flat block, in cells (power of two)
 N_WORKERS = 8                      # tiles processed in parallel (lower it if you run out of RAM; 1 = no multiprocessing)
-RESUME = true                      # skip tiles that already exist in OUTPUT_FOLDER
+RESUME = true                      # skip tiles that already exist in OUTPUT_FOLDER; false = always delete that folder and build every tile
 
 
 # ---------------------------------------------------------------- console output

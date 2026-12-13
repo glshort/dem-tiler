@@ -4,25 +4,48 @@ Turns a DEM plus GIS masks into printable, colour-painted 3D map tiles (Bambu St
 
 ## Setup
 
-Needs Python 3.12. From this folder, in PowerShell:
+Needs Python 3.12 on Windows, macOS 15 or later, or Linux. Only tested on Windows so far. From this folder, create the environment and
+activate it (needed again in every new terminal):
+
+Windows (PowerShell):
 
 ```
-py -3.12 -m venv .venv          # or, with uv:  uv venv --seed --python 3.12
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m pytest
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+```
+
+macOS / Linux:
+
+```
+python3.12 -m venv .venv
+source .venv/bin/activate
+```
+
+With uv, on any system, the first line is `uv venv --seed --python 3.12`. If PowerShell refuses to run `Activate.ps1`, skip it and type
+`.\.venv\Scripts\python.exe` instead of `python` below.
+
+Then, on every system:
+
+```
+python -m pip install -r requirements.txt
+python -m pytest
 ```
 
 `.venv` is not in git and cannot be moved or copied; recreate it with the lines above. `environment.yml` is an optional conda
 alternative (not tested).
 
-## Run (from this folder)
+## Run (from this folder, environment activated)
 
 ```
-.\.venv\Scripts\python.exe -m tiler.core.prep_inputs projects/alaska/prep.toml     # raw sources -> interim layers
-.\.venv\Scripts\python.exe -m tiler.core.build_tiles projects/alaska/project.toml          # interim layers -> one 3MF per tile
+python -m tiler.core.prep_inputs projects/alaska/prep.toml        # raw sources -> interim layers
+python -m tiler.core.build_tiles projects/alaska/project.toml     # interim layers -> one 3MF per tile
 ```
 
-When settings or inputs change, `build_tiles` deletes the whole `OUTPUT_FOLDER` and rebuilds it. Keep a copy of tiles you want to keep.
+If settings or inputs changed since the tiles in `OUTPUT_FOLDER` were built, `build_tiles` stops. Run it with `--rebuild` to delete that
+whole folder and build every tile again. (`RESUME = false` in `project.toml` does that on every run, without asking.)
+
+A project folder can be copied to another place or computer. Finished tiles are still recognised; keep the files' modification times
+when copying, or the prep stages run again.
 
 ## Layout
 
