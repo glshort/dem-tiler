@@ -159,6 +159,25 @@ def test_glaciers(tmp_path):
     assert ice.contains(Point(cx + 10_000, cy + 500)) and not ice.intersects(Point(cx, cy + 10_000)) and ice.difference(land).area < 1
 
 
+def test_surface_water(tmp_path):
+    """Lakes and rivers are picked by type and size, joined up, small islands filled, widened; the river reaches the shore."""
+    _, prep = make_project(tmp_path, variant="veg")
+    run("tiler.core.prep_inputs", prep, "--only", "land_mask,water")
+    interim = tmp_path / "interim"
+    water = gpd.read_file(interim / "water_mask.gpkg")
+    cx, cy = CENTRE
+    assert len(water) == 2                                                                  # lake, and the river as one piece
+    lake = water.geometry[water.contains(Point(cx + 3_200, cy + 2_200))].iloc[0]
+    assert lake.contains(Point(cx + 3_750, cy + 2_750)) and not lake.intersects(Point(cx + 5_500, cy + 4_500))       # small / big island
+    assert lake.area == pytest.approx(4_100 ** 2 - 1_900 ** 2, rel=0.001)                   # 50 m wider on every side
+    river = water.geometry[water.contains(Point(cx - 9_050, cy))].iloc[0]
+    assert river.contains(Point(cx - 10_980, cy)) and not water.intersects(Point(cx, cy - 3_000)).any()     # to the shore; no bay
+    assert "Surface water: up to date" in run("tiler.core.prep_inputs", prep, "--only", "water")
+    gpd.GeoDataFrame({"note": ["x"]}, geometry=[MultiPolygon([box(cx - 1_000, cy - 8_000, cx + 1_000, cy - 7_000)])], crs=water.crs).to_file(
+        tmp_path / "water_edits.gpkg", layer="add", driver="GPKG", mode="a")
+    assert "hand edits added 2.000 km2" in run("tiler.core.prep_inputs", prep, "--only", "water")
+
+
 def land_crs(interim):
     return gpd.read_file(interim / "land_mask.gpkg").crs
 

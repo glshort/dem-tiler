@@ -1,4 +1,4 @@
-"""prep_inputs.py: rebuild the tiler's input layers (land mask, unmapped land, DEM, vegetation, glaciers, ...) from the raw source data.
+"""prep_inputs.py: rebuild the tiler's input layers (land mask, unmapped land, DEM, vegetation, glaciers, surface water) from the raw source data.
 
 Run from the repository folder:
 
@@ -11,7 +11,7 @@ Run from the repository folder:
 Each stage writes its result to INTERIM_FOLDER plus a *_debug.gpkg showing what it changed. A stage is skipped when its inputs,
 settings and the outputs of the stages it depends on are unchanged since its last run (recorded in INTERIM_FOLDER/<stage>.sig.json).
 A result you edited by hand is used as it is; a stage that would have to overwrite it stops. Better: draw changes in the edits files
-(LAND_EDITS, UNMAPPED_EDITS, ALL_VEG_EDITS, FOREST_EDITS, ICE_EDITS), which are applied on every run.
+(LAND_EDITS, UNMAPPED_EDITS, ALL_VEG_EDITS, FOREST_EDITS, ICE_EDITS, WATER_EDITS), which are applied on every run.
 """
 import argparse
 import hashlib
@@ -52,11 +52,15 @@ _COVER_KEYS = ("SOURCE", "CLASSES", "RES_M", "MIN_COVER", "MIN_PATCH_KM2", "CLOS
 _OPTIONAL_STAGES = {"unmapped": ("UNMAPPED_SOURCE", "UNMAPPED_MIN_ISLAND_KM2"),      # required only if the section is there
                     "all_veg": tuple(f"ALL_VEG_{k}" for k in _COVER_KEYS),
                     "forest": tuple(f"FOREST_{k}" for k in _COVER_KEYS),
-                    "ice": ("ICE_SOURCE", "ICE_MIN_AREA_KM2")}
+                    "ice": ("ICE_SOURCE", "ICE_MIN_AREA_KM2"),
+                    "water": ("WATER_SOURCE", "WATER_MIN_SOURCE_KM2", "WATER_CLOSE_GAPS_M", "WATER_MIN_AREA_KM2", "WATER_FILL_HOLES_KM2",
+                              "WATER_GROW_M")}
 _OPTIONAL = ("VERBOSE", "LAND_SOURCE_LAYER", "LAND_EDITS", "UNMAPPED_SOURCE_LAYER", "UNMAPPED_WHERE", "UNMAPPED_EDITS", "DEM_RES_M",
-             "ALL_VEG_EDITS", "FOREST_EDITS", "ICE_SOURCE_LAYER", "ICE_EDITS")
+             "ALL_VEG_EDITS", "FOREST_EDITS", "ICE_SOURCE_LAYER", "ICE_EDITS",
+             "WATER_SOURCE_LAYER", "WATER_WHERE", "WATER_EDITS")
 _PATH_KEYS = ("BUILD_CONFIG", "INTERIM_FOLDER", "LAND_SOURCE", "LAND_EDITS", "UNMAPPED_SOURCE", "UNMAPPED_EDITS",
-              "ALL_VEG_SOURCE", "ALL_VEG_EDITS", "FOREST_SOURCE", "FOREST_EDITS", "ICE_SOURCE", "ICE_EDITS")
+              "ALL_VEG_SOURCE", "ALL_VEG_EDITS", "FOREST_SOURCE", "FOREST_EDITS", "ICE_SOURCE", "ICE_EDITS",
+              "WATER_SOURCE", "WATER_EDITS")
 _PATH_LIST_KEYS = ("DEM_SOURCES",)
 
 
@@ -266,7 +270,7 @@ def stage_is_current(C, name, label, sig, results, others, force):
         return True
     if edited and not C["OVERWRITE_EDITS"]:
         key = {"land_mask": "LAND_EDITS", "unmapped": "UNMAPPED_EDITS", "all_veg": "ALL_VEG_EDITS", "forest": "FOREST_EDITS",
-               "ice": "ICE_EDITS"}.get(name)
+               "ice": "ICE_EDITS", "water": "WATER_EDITS"}.get(name)
         raise SystemExit(f"{label}: stopped. {', '.join(edited)} in {C['INTERIM_FOLDER']} was edited by hand, and this stage has to run "
                          f"again, which would overwrite it.\n"
                          + (f"  To keep the changes: draw them in the edits file ({key} in the config), which is applied on every run.\n" if key
@@ -293,9 +297,10 @@ def polys_only(g):
     return Polygon()
 
 
-def read_union(path, crs, layer=None, where=None, touching=None):
+def read_union(path, crs, layer=None, where=None, touching=None, min_km2=0.0):
     """All polygons of a vector file, reprojected, repaired and dissolved into one geometry.
-    where: SQL filter on the attributes; touching: only features that intersect this geometry (in crs)."""
+    where: SQL filter on the attributes; touching: only features that intersect this geometry (in crs); min_km2: only features at least
+    this big. Returns (geometry, number of features used)."""
     gdf = gpd.read_file(path, **{k: v for k, v in (("layer", layer), ("where", where)) if v})
     gdf = gdf[gdf.geometry.notna() & ~gdf.geometry.is_empty]
     if gdf.crs is None:
@@ -303,6 +308,8 @@ def read_union(path, crs, layer=None, where=None, touching=None):
     gdf = gdf.to_crs(crs)
     if touching is not None:
         gdf = gdf[gdf.intersects(shapely.box(*touching.bounds))]
+    if min_km2 > 0:
+        gdf = gdf[gdf.area >= min_km2 * 1e6]
     return polys_only(shapely.union_all(shapely.make_valid(gdf.geometry.values))), len(gdf)
 
 
@@ -668,11 +675,11 @@ def smooth_ring(ring, passes):
     return np.vstack([p, p[:1]])
 
 
-def buffer_parts(parts, dist):
+def buffer_parts(parts, dist, quad_segs=4):
     """Buffer of polygons that don't overlap, as a list of polygons that don't overlap. One by one: much faster than one big MultiPolygon."""
     if dist == 0 or not len(parts):
         return [p for p in parts if not p.is_empty]
-    g = shapely.buffer(np.asarray(parts, dtype=object), dist, quad_segs=4)
+    g = shapely.buffer(np.asarray(parts, dtype=object), dist, quad_segs=quad_segs)
     if dist > 0:                                          # only growing can make them touch
         g = shapely.get_parts(polys_only(shapely.union_all(g)))
     return [p for p in shapely.get_parts(g) if not p.is_empty]
@@ -853,9 +860,68 @@ def stage_ice(C, force):
     stage_done(C, "ice", sig, [out])
 
 
+# ---------------------------------------------------------------- stage 7: surface water (lakes and rivers)
+WATER_VERSION = "water-v1"
+
+
+def stage_water(C, force):
+    """Lake and river polygons -> the big ones, joined up, small pieces and islands dropped, widened so they show on the print."""
+    if not C["WATER_SOURCE"]:
+        info("Surface water: none (no [water] section)")
+        return
+    folder, crs = Path(C["INTERIM_FOLDER"]), C["CRS"]
+    out, dbg, land_path = folder / "water_mask.gpkg", folder / "water_mask_debug.gpkg", folder / "land_mask.gpkg"
+    if not land_path.exists():
+        raise SystemExit("water stage needs interim/land_mask.gpkg: run the land_mask stage first")
+    numbers = _OPTIONAL_STAGES["water"][1:]
+    for k in numbers:
+        if not isinstance(C[k], (int, float)) or isinstance(C[k], bool) or not 0 <= C[k] < math.inf:
+            raise SystemExit(f"config: {k} must be a number, 0 or more")
+    params = {k: C[k] for k in (*numbers, "WATER_SOURCE_LAYER", "WATER_WHERE", "CRS_WKT")}
+    params["edits"] = edits_id(C, "WATER_EDITS")
+    sig = stage_signature("water", WATER_VERSION, params, [C["WATER_SOURCE"], C["OCEAN_PATH"], str(land_path)])
+    if stage_is_current(C, "water", "Surface water", sig, [out], [dbg], force):
+        return
+    info(f"Surface water from {os.path.basename(C['WATER_SOURCE'])}")
+    with step("Reading and dissolving the lakes and rivers"):
+        water, n_src = read_union(C["WATER_SOURCE"], crs, C["WATER_SOURCE_LAYER"], C["WATER_WHERE"], touching=ocean_border(C),
+                                  min_km2=C["WATER_MIN_SOURCE_KM2"])
+        water = polys_only(shapely.force_2d(water))
+    if water.is_empty:
+        warn("no lakes or rivers on this map: check WATER_SOURCE, WATER_WHERE and WATER_MIN_SOURCE_KM2")
+    with step("Clipping to the land mask"):
+        land = polys_only(gpd.read_file(land_path).to_crs(crs).geometry.union_all())
+        source = [p for p in shapely.get_parts(polys_only(water.intersection(land))) if not p.is_empty]
+    with step("Closing gaps"):
+        close = C["WATER_CLOSE_GAPS_M"]
+        parts = buffer_parts(buffer_parts(source, close, 5), -close, 5)
+    with step("Dropping small pieces, filling islands and widening"):
+        min_area, min_hole, filled, kept = C["WATER_MIN_AREA_KM2"] * 1e6, C["WATER_FILL_HOLES_KM2"] * 1e6, [], []
+        dropped = [p for p in parts if p.area < min_area]
+        for p in parts:
+            if p.area >= min_area:
+                holes = [Polygon(r) for r in p.interiors]
+                filled += [h for h in holes if h.area < min_hole]
+                kept.append(Polygon(p.exterior, [h.exterior for h in holes if h.area >= min_hole]))
+        # not clipped to the land again: the tiler never paints the sea, and a river that stops exactly on the coastline would leave
+        # specks of land colour along its mouth
+        water = polys_only(shapely.union_all(buffer_parts(kept, C["WATER_GROW_M"], 5)))
+        water, added, removed = apply_edits(C, "WATER_EDITS", water)
+    final = [p for p in shapely.get_parts(water) if not p.is_empty]
+    with step(f"Writing {out.name}"):
+        write_layers(out, {"water_mask": parts_gdf(final, crs)}, crs)
+        write_layers(dbg, {"source_on_land": parts_gdf(source, crs), "dropped_small": parts_gdf(dropped, crs),
+                           "filled_islands": parts_gdf(filled, crs), "edits_added": parts_gdf(shapely.get_parts(added), crs),
+                           "edits_removed": parts_gdf(shapely.get_parts(removed), crs)}, crs)
+    info(f"  {n_src:,} lakes and rivers of {C['WATER_MIN_SOURCE_KM2']:g} km2 and up ({sum(p.area for p in source) / 1e6:,.0f} km2 on land) -> "
+         f"{len(final):,} polygons, {water.area / 1e6:,.0f} km2; dropped {len(dropped):,} small pieces, filled {len(filled):,} islands"
+         + edits_note(added, removed))
+    stage_done(C, "water", sig, [out])
+
+
 # ---------------------------------------------------------------- main
 STAGES = [("land_mask", stage_land_mask), ("unmapped", stage_unmapped), ("dem", stage_dem), ("all_veg", stage_all_veg),
-          ("forest", stage_forest), ("ice", stage_ice)]
+          ("forest", stage_forest), ("ice", stage_ice), ("water", stage_water)]
 
 
 def main():

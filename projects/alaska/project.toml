@@ -12,7 +12,7 @@
 DEM_PATH = "interim/dem.tif"           # built by prep_inputs.py (was the hand-made "Alaska_DEM_250m.tif")
 OCEAN_PATH = "ocean_border.gpkg"
 SURFACE_ICE_PATH = "interim/ice_mask.gpkg"   # built by prep_inputs.py; glacier polygons painted white on the tiles (see [glacier]); omit = no glacier painting
-SURFACE_WATER_PATH = "surface_water_mask.gpkg"   # lake/river polygons painted SURFACE_WATER_FILAMENT on the tiles (see [surface_water]); omit = no water painting
+SURFACE_WATER_PATH = "interim/water_mask.gpkg"   # built by prep_inputs.py; lake/river polygons painted SURFACE_WATER_FILAMENT on the tiles (see [surface_water]); omit = no water painting
 LAND_MASK_PATH = "interim/land_mask.gpkg"   # built by prep_inputs.py; land polygons (the land/sea mask): outside = 0 m (sea), inside = at least MIN_LAND_ELEV_M (see [terrain]); omit = no land mask
 ALL_VEG_PATH = "interim/all_veg_mask.gpkg"   # built by prep_inputs.py; all vegetation (grass/scrub/tundra AND forest) painted ALL_VEG_FILAMENT (see [vegetation]); omit = none
 FOREST_PATH = "interim/forest_mask.gpkg"   # built by prep_inputs.py; forest painted FOREST_FILAMENT over the all-vegetation layer (see [vegetation]); omit = none

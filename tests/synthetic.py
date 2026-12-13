@@ -39,9 +39,9 @@ VARIANTS = {
         "mounting_templates": {"TEMPLATES_3MF": "layout_templates.3mf", "TEMPLATES_BAMBU_TEMPLATE_3MF": "template.3mf"},
         "logging": {"VERBOSE": True},
     },
-    # vegetation and glaciers made by the prep stages instead of ready-made masks
+    # vegetation, glaciers and water made by the prep stages instead of ready-made masks
     "veg": {"paths": {"ALL_VEG_PATH": "interim/all_veg_mask.gpkg", "FOREST_PATH": "interim/forest_mask.gpkg",
-                      "SURFACE_ICE_PATH": "interim/ice_mask.gpkg"}},
+                      "SURFACE_ICE_PATH": "interim/ice_mask.gpkg", "SURFACE_WATER_PATH": "interim/water_mask.gpkg"}},
     "stl": {"colours": {"OUTPUT_FORMAT": "stl"}, "marks": {"MARKS_ENABLED": True}},
 }
 
@@ -174,6 +174,15 @@ def make_project(folder, n_workers=1, variant="basic", overrides=None):
         _save(folder / "glaciers.gpkg", [box(cx - 2_000, cy - 1_000, cx + 500, cy + 1_000), box(cx, cy - 1_000, cx + 2_000, cy + 1_000),
                                          box(cx - 1_000, cy + 9_000, cx + 1_000, cy + 13_000), box(cx, cy - 5_000, cx + 100, cy - 4_900)])
         tables["ice"] = {"ICE_SOURCE": "glaciers.gpkg", "ICE_MIN_AREA_KM2": 0.1, "ICE_EDITS": "ice_edits.gpkg"}
+        # a lake with a small and a big island, a river in two pieces (100 m apart) that runs into the sea, a pond, and a bay to filter out
+        lake = box(cx + 3_000, cy + 2_000, cx + 7_000, cy + 6_000)
+        lake = lake.difference(box(cx + 3_500, cy + 2_500, cx + 4_000, cy + 3_000)).difference(box(cx + 4_500, cy + 3_500, cx + 6_500, cy + 5_500))
+        _save(folder / "lakes.gpkg", [lake, box(cx - 9_000, cy - 200, cx - 6_000, cy + 200), box(cx - 13_000, cy - 200, cx - 9_100, cy + 200),
+                                      box(cx, cy - 8_000, cx + 300, cy - 7_700), box(cx - 1_000, cy - 4_000, cx + 1_000, cy - 2_000)],
+              kind=["Lake", "River", "River", "Lake", "Bay"])
+        tables["water"] = {"WATER_SOURCE": "lakes.gpkg", "WATER_WHERE": "kind IN ('Lake', 'River')", "WATER_MIN_SOURCE_KM2": 0.5,
+                           "WATER_CLOSE_GAPS_M": 100.0, "WATER_MIN_AREA_KM2": 1.0, "WATER_FILL_HOLES_KM2": 1.0, "WATER_GROW_M": 50.0,
+                           "WATER_EDITS": "water_edits.gpkg"}
     _write_toml(prep, tables)
     return build, prep
 
