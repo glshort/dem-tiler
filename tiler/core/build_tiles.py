@@ -32,15 +32,14 @@ try:
 except ModuleNotFoundError:        # Python < 3.11: pip install tomli
     import tomli as tomllib
 
-HERE = Path(__file__).resolve().parent   # default folder for config.toml
-sys.path.insert(0, str(HERE))
-from tiler_common import parse_crs, crs_label, check_print_settings, print_scale, cell_size_m, map_extent_m
+ROOT = Path(__file__).resolve().parents[2]   # repository folder
+from tiler.core.common import parse_crs, crs_label, check_print_settings, print_scale, cell_size_m, map_extent_m
 
 # --- CONFIGURATION ---
-# Every tunable value lives in config.toml (same folder as this script by default; see that file for what each one does).
-# Use a different file with:  python tile_dem_win.py path\to\other_config.toml
+# Every tunable value lives in the project's TOML file (see configs/defaults.toml for what each one does). Run from the repository folder:
+#     python -m tiler.core.build_tiles projects/alaska.toml        (no argument = projects/alaska.toml)
 # This runs at import time on purpose: Windows worker processes ("spawn") re-import this file and need the same values.
-CONFIG_PATH = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else HERE / "config.toml"
+CONFIG_PATH = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT / "projects" / "alaska.toml"
 
 _REQUIRED_KEYS = (
     "DEM_PATH", "GRID_PATH", "OCEAN_PATH", "OVERHANG_PATH", "OUTPUT_FOLDER", "CRS", "STEP",
@@ -95,7 +94,7 @@ def _load_config(path):
 
 globals().update(_load_config(CONFIG_PATH))
 if VERBOSE is None:
-    VERBOSE = False                              # omitted -> short output (see [logging] in config.toml)
+    VERBOSE = False                              # omitted -> short output (see [logging] in the config)
 
 # Projection and print scale (rules shared with prep_inputs.py). SCALE omitted -> worked out from PRINT_SIZE_MM; the main process
 # computes it once and hands it to the workers through an environment variable (they re-import this file).
@@ -1026,7 +1025,7 @@ def has_land(V):
 
 # Bambu Studio only skips its colour-import wizard for 3MFs it believes it wrote itself, so we mimic its package:
 # Application metadata + Metadata/model_settings.config (object extruder = filament slot).
-# BAMBU_APP_VERSION, BAMBU_SEA_FILAMENT: set in config.toml
+# BAMBU_APP_VERSION, BAMBU_SEA_FILAMENT: set in the config
 
 # --- VARIABLE LAYER HEIGHT (written to Metadata/layer_heights_profile.txt for every object) ---
 # Below sea level: a constant OCEAN_LAYER_MM (0.20 mm) all the way up, first layer included (boundaries at 0.20, 0.40, ... 10.00).
@@ -1036,7 +1035,7 @@ def has_land(V):
 # (two profile points at the same z). The land then starts on 10.00, 10.08, 10.16, 10.24 (= first land step, COAST_STEP_MM).
 # Pairs are (z from the bottom of the object in mm, layer height in mm). Keep this in step with the printer profile:
 # min_layer_height <= LAYER_HEIGHT_ABOVE_SEA_MM and max_layer_height >= OCEAN_LAYER_MM.
-# VARIABLE_LAYER_HEIGHT, LAYER_HEIGHT_ABOVE_SEA_MM: set in config.toml
+# VARIABLE_LAYER_HEIGHT, LAYER_HEIGHT_ABOVE_SEA_MM: set in the config
 BELOW_SEA_LAYER_PROFILE = [(0.0, OCEAN_LAYER_MM), (BASE_MM, OCEAN_LAYER_MM)]
 
 
@@ -2650,7 +2649,7 @@ def main():
     _unm = None
     if UNMAPPED_PATH:
         if not os.path.exists(UNMAPPED_PATH):
-            raise SystemExit(f"UNMAPPED_PATH not found: {UNMAPPED_PATH} (delete the key in config.toml to build without it)")
+            raise SystemExit(f"UNMAPPED_PATH not found: {UNMAPPED_PATH} (delete the key in the config to build without it)")
         with step(f"Loading unmapped land ({os.path.basename(UNMAPPED_PATH)})"):
             _fl = gpd.read_file(UNMAPPED_PATH).to_crs(CRS)
             _fl = _fl[_fl.geometry.notna() & ~_fl.geometry.is_empty]
@@ -2668,7 +2667,7 @@ def main():
     LANDMASK_BY_TILE = {}
     if LAND_MASK_PATH:
         if not os.path.exists(LAND_MASK_PATH):
-            raise SystemExit(f"LAND_MASK_PATH not found: {LAND_MASK_PATH} (delete the key in config.toml to build without a land mask)")
+            raise SystemExit(f"LAND_MASK_PATH not found: {LAND_MASK_PATH} (delete the key in the config to build without a land mask)")
         with step(f"Loading land mask ({os.path.basename(LAND_MASK_PATH)})"):
             _lm = gpd.read_file(LAND_MASK_PATH).to_crs(CRS)
             _lm = _lm[_lm.geometry.notna() & ~_lm.geometry.is_empty]
@@ -2696,7 +2695,7 @@ def main():
     GLACIER_BY_TILE = {}
     if SURFACE_ICE_PATH and OUTPUT_FORMAT == "3mf":
         if not os.path.exists(SURFACE_ICE_PATH):
-            raise SystemExit(f"SURFACE_ICE_PATH not found: {SURFACE_ICE_PATH} (delete the key in config.toml to build without glacier painting)")
+            raise SystemExit(f"SURFACE_ICE_PATH not found: {SURFACE_ICE_PATH} (delete the key in the config to build without glacier painting)")
         with step(f"Loading glaciers ({os.path.basename(SURFACE_ICE_PATH)})"):
             _gl = gpd.read_file(SURFACE_ICE_PATH).to_crs(CRS)
             _gl = _gl[_gl.geometry.notna() & ~_gl.geometry.is_empty]
@@ -2716,7 +2715,7 @@ def main():
     WATER_BY_TILE = {}
     if SURFACE_WATER_PATH and OUTPUT_FORMAT == "3mf":
         if not os.path.exists(SURFACE_WATER_PATH):
-            raise SystemExit(f"SURFACE_WATER_PATH not found: {SURFACE_WATER_PATH} (delete the key in config.toml to build without water painting)")
+            raise SystemExit(f"SURFACE_WATER_PATH not found: {SURFACE_WATER_PATH} (delete the key in the config to build without water painting)")
         with step(f"Loading surface water ({os.path.basename(SURFACE_WATER_PATH)})"):
             _wt = gpd.read_file(SURFACE_WATER_PATH).to_crs(CRS)
             _wt = _wt[_wt.geometry.notna() & ~_wt.geometry.is_empty]
@@ -2741,7 +2740,7 @@ def main():
     def load_paint_mask(path, key, what, slot, order):
         """Paint-mask polygons, reprojected, repaired, clipped and simplified once, then clipped to every tile cell."""
         if not os.path.exists(path):
-            raise SystemExit(f"{key} not found: {path} (delete the key in config.toml to build without it)")
+            raise SystemExit(f"{key} not found: {path} (delete the key in the config to build without it)")
         with step(f"Loading {what.lower()} ({os.path.basename(path)})"):
             gdf = gpd.read_file(path).to_crs(CRS)
             gdf = gdf[gdf.geometry.notna() & ~gdf.geometry.is_empty]
@@ -2800,7 +2799,7 @@ def main():
     MOUNT_POINTS = []
     if MOUNT_POINTS_PATH:
         if not os.path.exists(MOUNT_POINTS_PATH):
-            raise SystemExit(f"MOUNT_POINTS_PATH not found: {MOUNT_POINTS_PATH} (delete the key in config.toml to build without mounting holes)")
+            raise SystemExit(f"MOUNT_POINTS_PATH not found: {MOUNT_POINTS_PATH} (delete the key in the config to build without mounting holes)")
         _mp = gpd.read_file(MOUNT_POINTS_PATH).to_crs(CRS).geometry
         for g in _mp:
             if g is None or g.is_empty:

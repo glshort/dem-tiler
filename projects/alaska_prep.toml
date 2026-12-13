@@ -1,24 +1,24 @@
-# prep_inputs.py configuration: rebuilds the tiler's input layers from the raw source data.
+# Alaska: prep configuration (tiler/core/prep_inputs.py): rebuilds the tiler's input layers from the raw source data.
 #
 # - Relative paths are resolved against THIS file's folder.
 # - The projection (CRS), print size, nozzle, OCEAN_PATH and NODATA are read from the tiler's config (BUILD_CONFIG), so they are
 #   set in one place only. The DEM cell size follows from them: CELL_NOZZLE_RATIO x NOZZLE_MM on the print.
 # - Every stage writes its result to INTERIM_FOLDER, plus a *_debug.gpkg with what it changed, so you can inspect it in QGIS.
-#   A stage is skipped when its inputs and settings are unchanged since its last run (python prep_inputs.py --force to redo all).
-# - Point the tiler at the results in config.toml, e.g.  LAND_MASK_PATH = "interim/land_mask.gpkg",  DEM_PATH = "interim/dem.tif"
+#   A stage is skipped when its inputs and settings are unchanged since its last run (--force to redo all).
+# - Point the tiler at the results in alaska.toml, e.g.  LAND_MASK_PATH = "alaska/interim/land_mask.gpkg",  DEM_PATH = "alaska/interim/dem.tif"
 
 
 [general]
-BUILD_CONFIG = "config.toml"        # the tiler's config: CRS, print size, nozzle, OCEAN_PATH, NODATA come from there
-INTERIM_FOLDER = "interim"
+BUILD_CONFIG = "alaska.toml"        # the tiler's config: CRS, print size, nozzle, OCEAN_PATH, NODATA come from there
+INTERIM_FOLDER = "alaska/interim"
 VERBOSE = false
 
 
 # ---------------------------------------------------------------- stage 1: land mask
 # Source polygons -> reprojected, repaired, dissolved, clipped to the ocean border (+ pad), small islands dropped, small holes filled.
-# Output: interim/land_mask.gpkg (one feature per polygon, with area_km2), interim/land_mask_debug.gpkg (dropped islands, filled holes).
+# Output: alaska/interim/land_mask.gpkg (one feature per polygon, with area_km2), interim/land_mask_debug.gpkg (dropped islands, filled holes).
 [land_mask]
-LAND_SOURCE = "sources/Alaska_excluding_small_islands/Alaska_excluding_small_islands.shp"   # Alaska DNR coastline, 1:63,360
+LAND_SOURCE = "alaska/sources/Alaska_excluding_small_islands/Alaska_excluding_small_islands.shp"   # Alaska DNR coastline, 1:63,360
 # LAND_SOURCE_LAYER = ""           # layer name inside a multi-layer gpkg; omit = first layer
 LAND_MIN_ISLAND_KM2 = 0.0          # drop land polygons smaller than this (km2); 0 = keep all
 LAND_FILL_HOLES_KM2 = 0.0          # fill holes (lagoons, lakes cut out of the coastline) smaller than this (km2); 0 = keep all holes
@@ -30,13 +30,13 @@ LAND_CLIP_PAD_KM = 20.0            # clip to the ocean border grown by this much
 # Several sources: the first one with data wins per cell, later ones fill its gaps (e.g. ArcticDEM first, then a Canada DEM).
 # Then no-data holes inside the land mask (+ DEM_FILL_MARGIN_KM, + any DEM_FILL_EXTRA_MASKS) are filled by interpolation from
 # their edges, out to DEM_FILL_MAX_DIST_KM. Holes bigger than that stay empty and are reported.
-# Output: interim/dem_mosaic.tif (before filling), interim/dem.tif (filled), interim/dem_debug.gpkg (filled / still empty areas).
+# Output: alaska/interim/dem_mosaic.tif (before filling), interim/dem.tif (filled), interim/dem_debug.gpkg (filled / still empty areas).
 [dem]
-DEM_SOURCES = ["sources/arcticdem_v4.1_100m.tif"]   # first = highest priority
-# DEM_RES_M = 500.0                # fixed output cell size (m); omit = from the print size and nozzle in config.toml (the usual way)
+DEM_SOURCES = ["alaska/sources/arcticdem_v4.1_100m.tif"]   # first = highest priority
+# DEM_RES_M = 500.0                # fixed output cell size (m); omit = from the print size and nozzle in alaska.toml (the usual way)
 DEM_RESAMPLING = "average"         # average (best when coarsening), bilinear, cubic, nearest, ...
 DEM_PAD_KM = 20.0                  # output covers the ocean border grown by this much
 DEM_FILL_MAX_DIST_KM = 25.0        # fill holes up to this far from the nearest data
 DEM_FILL_SMOOTHING = 0             # smoothing passes over the filled cells (GDAL FillNodata); 0 = none
 DEM_FILL_MARGIN_KM = 2.0           # also fill this far outside the land mask (the tiler continues the coast a few cells out to sea)
-DEM_FILL_EXTRA_MASKS = []          # more polygons to fill inside, e.g. ["unmapped_mask.gpkg"] until the Canada stage exists
+DEM_FILL_EXTRA_MASKS = []          # more polygons to fill inside, e.g. ["alaska/unmapped_mask.gpkg"] until the Canada stage exists

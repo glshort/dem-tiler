@@ -221,3 +221,19 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Project data: sources, interim layers and built tiles live in projects/<name>/; only the .toml files are tracked
+/projects/*/
+*.gpkg
+*.gpkg-shm
+*.gpkg-wal
+*.tif
+*.tiff
+*.tif.aux.xml
+*.ovr
+*.vrt
+*.shp
+*.shx
+*.dbf
+*.3mf
+*.stl

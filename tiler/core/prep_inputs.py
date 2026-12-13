@@ -1,9 +1,11 @@
 """prep_inputs.py: rebuild the tiler's input layers (land mask, DEM, ...) from the raw source data.
 
-    python prep_inputs.py                       # prep.toml next to this script, every stage that is out of date
-    python prep_inputs.py my_prep.toml          # another config
-    python prep_inputs.py --only dem            # just these stages (comma-separated)
-    python prep_inputs.py --force               # redo the stages even if nothing changed
+Run from the repository folder:
+
+    python -m tiler.core.prep_inputs                              # projects/alaska_prep.toml, every stage that is out of date
+    python -m tiler.core.prep_inputs projects/my_prep.toml        # another config
+    python -m tiler.core.prep_inputs --only dem                   # just these stages (comma-separated)
+    python -m tiler.core.prep_inputs --force                      # redo the stages even if nothing changed
 
 Each stage writes its result to INTERIM_FOLDER plus a *_debug.gpkg showing what it changed. A stage is skipped when its inputs,
 settings and the outputs of the stages it depends on are unchanged since its last run (recorded in INTERIM_FOLDER/<stage>.sig.json).
@@ -34,9 +36,8 @@ try:
 except ModuleNotFoundError:        # Python < 3.11: pip install tomli
     import tomli as tomllib
 
-HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
-from tiler_common import parse_crs, crs_label, check_print_settings, print_scale, cell_size_m, map_extent_m
+ROOT = Path(__file__).resolve().parents[2]   # repository folder
+from tiler.core.common import parse_crs, crs_label, check_print_settings, print_scale, cell_size_m, map_extent_m
 
 _REQUIRED = {
     "general": ("BUILD_CONFIG", "INTERIM_FOLDER"),
@@ -451,7 +452,7 @@ STAGES = [("land_mask", stage_land_mask), ("dem", stage_dem)]
 def main():
     global VERBOSE
     ap = argparse.ArgumentParser(description="Rebuild the tiler's input layers from the raw source data.")
-    ap.add_argument("config", nargs="?", default=str(HERE / "prep.toml"))
+    ap.add_argument("config", nargs="?", default=str(ROOT / "projects" / "alaska_prep.toml"))
     ap.add_argument("--only", help="comma-separated stages to run: " + ", ".join(n for n, _ in STAGES))
     ap.add_argument("--force", action="store_true", help="redo the stages even if nothing changed")
     a = ap.parse_args()

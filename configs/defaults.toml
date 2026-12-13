@@ -1,5 +1,7 @@
-# tile_dem_win.py configuration
+# Tiler defaults (tiler/core/build_tiles.py), the same for every project.
 #
+# - Not used directly: copy it to projects/<name>.toml and fill in the empty ("") values: the paths, CRS and PRINT_SIZE_MM.
+#   (Step 4 of the plan will load it underneath the project file, so a project only has to list what differs.)
 # - Relative paths are resolved against THIS file's folder (not the current directory).
 # - Key names match the old constants in the script, so you can search for them.
 # - TOML has no "None": for keys marked "omit = off", delete or comment out the line.
@@ -9,27 +11,27 @@
 
 # ---------------------------------------------------------------- paths
 [paths]
-DEM_PATH = "interim/dem.tif"           # built by prep_inputs.py (was the hand-made "Alaska_DEM_250m.tif")
-OCEAN_PATH = "ocean_border.gpkg"
-SURFACE_ICE_PATH = "surface_ice_mask.gpkg"   # glacier polygons painted white on the tiles (see [glacier]); omit = no glacier painting
-SURFACE_WATER_PATH = "surface_water_mask.gpkg"   # lake/river polygons painted SURFACE_WATER_FILAMENT on the tiles (see [surface_water]); omit = no water painting
-LAND_MASK_PATH = "interim/land_mask.gpkg"   # built by prep_inputs.py; land polygons (the land/sea mask): outside = 0 m (sea), inside = at least MIN_LAND_ELEV_M (see [terrain]); omit = no land mask
-ALL_VEG_PATH = "all_veg_mask.gpkg"       # all vegetation (grass/scrub/tundra AND forest) painted ALL_VEG_FILAMENT (see [vegetation]); omit = none
-FOREST_PATH = "forest_mask.gpkg"         # forest painted FOREST_FILAMENT over the all-vegetation layer (see [vegetation]); omit = none
-UNMAPPED_PATH = "unmapped_mask.gpkg"    # unmapped land (e.g. Canada): real DEM terrain, counts as land, painted UNMAPPED_FILAMENT (see [unmapped]); omit = none
-GRID_PATH = "alaska_tiles.gpkg"
-OVERHANG_PATH = "overhang_border.gpkg"   # used only by the mounting templates (tiles are bounded by OCEAN_PATH)
+DEM_PATH = ""           # built by prep_inputs.py
+OCEAN_PATH = ""
+SURFACE_ICE_PATH = ""   # glacier polygons painted white on the tiles (see [glacier]); omit = no glacier painting
+SURFACE_WATER_PATH = ""   # lake/river polygons painted SURFACE_WATER_FILAMENT on the tiles (see [surface_water]); omit = no water painting
+LAND_MASK_PATH = ""   # built by prep_inputs.py; land polygons (the land/sea mask): outside = 0 m (sea), inside = at least MIN_LAND_ELEV_M (see [terrain]); omit = no land mask
+ALL_VEG_PATH = ""       # all vegetation (grass/scrub/tundra AND forest) painted ALL_VEG_FILAMENT (see [vegetation]); omit = none
+FOREST_PATH = ""         # forest painted FOREST_FILAMENT over the all-vegetation layer (see [vegetation]); omit = none
+UNMAPPED_PATH = ""    # unmapped land (e.g. Canada): real DEM terrain, counts as land, painted UNMAPPED_FILAMENT (see [unmapped]); omit = none
+GRID_PATH = ""
+OVERHANG_PATH = ""   # used only by the mounting templates (tiles are bounded by OCEAN_PATH)
 #MOUNT_POINTS_PATH = "mount_points.gpkg"   # point layer: one mounting hole per point; omit = no mounting holes
-OUTPUT_FOLDER = "6x3_alaska_tiles"
+OUTPUT_FOLDER = ""
 
 
 # ---------------------------------------------------------------- map projection and print size (shared with prep_inputs.py)
 # The scale is worked out from the size you want the print to be; prep_inputs.py then builds the DEM at the mesh cell size
 # (CELL_NOZZLE_RATIO x NOZZLE_MM on the print), so STEP below stays 1.
 [print]
-CRS = 3338                         # projected CRS in metres everything is reprojected to: an EPSG number, "EPSG:32606",
+CRS = ""                         # projected CRS in metres everything is reprojected to: an EPSG number, "EPSG:32606",
                                    # a PROJ string ("+proj=laea +lat_0=63 +lon_0=-150 +units=m") or WKT. 3338 = Alaska Albers
-PRINT_SIZE_MM = 2000.0             # size of the whole map (the ocean border's bounding box) on the print, in mm ...
+PRINT_SIZE_MM = ""             # size of the whole map (the ocean border's bounding box) on the print, in mm ...
 PRINT_SIZE_AXIS = "long"           # ... along: "long" (its longer side), "width" (east-west) or "height" (north-south)
 NOZZLE_MM = 0.4                    # nozzle the detail is sized for
 CELL_NOZZLE_RATIO = 0.67           # mesh cell = this x NOZZLE_MM on the print (0.67 x 0.4 = 0.27 mm, the old STEP = 2 x 250 m at 1 : 1,861,616).
@@ -195,7 +197,7 @@ PLATE_MARGIN_MM = 5.0              # keys and the prime tower stay this far from
 # Metadata/project_settings.config. To get one: in Studio pick the H2D, set up the filaments (slots as in [bambu]), save any project
 # as .3mf, and point this at it. Copied into every tile 3MF and the keys file: its project settings (only the prime tower position
 # is changed), its Studio version and its plate's filament-to-nozzle map. The template's models are ignored.
-BAMBU_TEMPLATE_3MF = "h2d_template.3mf"   # optional (omit = none); skipped if the file is not there
+BAMBU_TEMPLATE_3MF = ""   # optional (omit = none); skipped if the file is not there
 
 
 # ---------------------------------------------------------------- dovetail connectors (pockets open to the bed, one per shared tile edge)
@@ -269,7 +271,7 @@ CUT_TOP_MM = 60.0                  # cutters reach this height (above any terrai
 #TEMPLATES_3MF = "alaska_tiles_templates.3mf"   # omit = skip the templates
 TEMPLATES_HEIGHT_MM = 5.0
 TEMPLATES_DOVETAILS = true         # cut the same bow-tie pockets as the tile (DOVETAIL_*), all the way through. Needs DOVETAIL_ENABLED
-TEMPLATES_BAMBU_TEMPLATE_3MF = "h2d_layout_template.3mf"   # omit = none; skipped (with a warning) if the file is not there
+TEMPLATES_BAMBU_TEMPLATE_3MF = ""   # omit = none; skipped (with a warning) if the file is not there
 
 
 # ---------------------------------------------------------------- performance

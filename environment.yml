@@ -1,0 +1,12 @@
+# Optional conda / mamba route; the normal setup is a plain .venv (see README.md). Both install the same requirements.txt.
+#     conda env create -f environment.yml
+#     conda activate dem-tiler
+name: dem-tiler
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.12            # 3.11+ has tomllib built in, so tomli is not needed
+  - pip
+  - pip:
+      - -r requirements.txt
