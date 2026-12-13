@@ -14,6 +14,7 @@ from shapely.geometry import MultiPolygon, Point, box
 from synthetic import CENTRE, H_M, NODATA, ROOT, make_project
 from tiler.core.build_tiles import build
 from tiler.core.config import load_config
+from tiler.core.prep_inputs import load_config as load_prep_config
 
 
 def run(module, *args):
@@ -110,6 +111,47 @@ def test_hand_edits(tmp_path):
     assert gpd.read_file(mask).area.sum() == pytest.approx(land.area.sum())
     run("tiler.core.prep_inputs", prep, "--overwrite-edits")
     assert gpd.read_file(mask).union_all().contains(islet.centroid) and gpd.read_file(mask).area.sum() > land.area.sum()
+
+
+def test_vegetation(tmp_path):
+    """Land cover becomes two outlines: gaps closed, small holes filled, specks dropped, clipped to the land, hand edits applied."""
+    cfg, prep = project(tmp_path, variant="veg")
+    interim = tmp_path / "interim"
+    land, veg, forest = (gpd.read_file(interim / f"{n}.gpkg").union_all() for n in ("land_mask", "all_veg_mask", "forest_mask"))
+    cx, cy = CENTRE
+    assert veg.difference(land).area < 1 and forest.difference(land).area < 1
+    assert veg.contains(Point(cx + 5_000, cy)) and veg.contains(Point(cx + 8_000, cy))      # small hole filled, gap closed
+    assert not veg.intersects(Point(cx, cy + 5_000))                                        # big hole kept
+    assert veg.area / 1e6 == pytest.approx(380.1 - 12.6, rel=0.01)
+    assert forest.area / 1e6 == pytest.approx(np.pi * 2.6 ** 2, rel=0.02)                   # grown by 100 m, the speck is gone
+    assert forest.centroid.distance(Point(cx - 4_000, cy)) < 20                             # in place after reprojection
+    again = run("tiler.core.prep_inputs", prep)
+    assert "All vegetation: up to date" in again and "Forest: up to date" in again
+
+    added = box(cx + 9_000, cy - 1_000, cx + 14_000, cy + 1_000)                            # reaches into the sea
+    gpd.GeoDataFrame({"note": ["x"]}, geometry=[MultiPolygon([added])], crs=land_crs(interim)).to_file(
+        tmp_path / "forest_edits.gpkg", layer="add", driver="GPKG", mode="a")
+    out = run("tiler.core.prep_inputs", prep)
+    assert "All vegetation: up to date" in out and "forest_cover.tif: unchanged, used again" in out
+    forest = gpd.read_file(interim / "forest_mask.gpkg").union_all()
+    assert forest.contains(Point(cx + 10_000, cy)) and forest.difference(land).area < 1
+
+    out = run("tiler.core.build_tiles", cfg)
+    assert "4 built" in out and "FAILED" not in out, out
+
+
+def land_crs(interim):
+    return gpd.read_file(interim / "land_mask.gpkg").crs
+
+
+@pytest.mark.parametrize("key, value", [("FOREST_CLASSES", []), ("FOREST_RES_M", 0), ("FOREST_MIN_COVER", 1.5), ("FOREST_SMOOTH_PASSES", 1.5),
+                                        ("FOREST_GROW_M", -1)])
+def test_bad_vegetation_settings(tmp_path, key, value):
+    _, prep = make_project(tmp_path, variant="veg")
+    lines = prep.read_text(encoding="utf-8").splitlines()
+    prep.write_text("\n".join(f"{key} = {value}" if ln.startswith(key + " ") else ln for ln in lines), encoding="utf-8")
+    with pytest.raises(SystemExit, match=key):
+        load_prep_config(prep)
 
 
 def test_command_line_with_workers(tmp_path):

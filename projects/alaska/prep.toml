@@ -6,9 +6,11 @@
 # - Every stage writes its result to INTERIM_FOLDER, plus a *_debug.gpkg with what it changed, so you can inspect it in QGIS.
 #   A stage is skipped when its inputs and settings are unchanged since its last run (--force to redo all).
 # - Results you edit by hand in INTERIM_FOLDER are used as they are, and a stage that would have to overwrite them stops. To make changes
-#   that survive every run, draw them in the edits files instead (LAND_EDITS, UNMAPPED_EDITS).
+#   that survive every run, draw them in the edits files instead (LAND_EDITS, UNMAPPED_EDITS,
+#   ALL_VEG_EDITS, FOREST_EDITS).
 # - Point the tiler at the results in project.toml, e.g.  LAND_MASK_PATH = "interim/land_mask.gpkg",
-#   UNMAPPED_PATH = "interim/unmapped_mask.gpkg",  DEM_PATH = "interim/dem.tif"
+#   UNMAPPED_PATH = "interim/unmapped_mask.gpkg",  DEM_PATH = "interim/dem.tif",
+#   ALL_VEG_PATH = "interim/all_veg_mask.gpkg",  FOREST_PATH = "interim/forest_mask.gpkg"
 
 
 [general]
@@ -58,3 +60,39 @@ DEM_SOURCES = ["sources/arcticdem_v4.1_100m.tif"]   # first = highest priority
 DEM_RESAMPLING = "average"         # average (best when coarsening), bilinear, cubic, nearest, ...
 DEM_FILL_MAX_DIST_KM = 25.0        # fill holes up to this far from the nearest data
 DEM_FILL_SMOOTHING = 5             # smoothing passes over the filled cells (GDAL FillNodata); 0 = none (leaves streaks in big holes)
+
+
+# ---------------------------------------------------------------- stages 4 and 5: vegetation
+# Two layers made the same way, each with its own settings: all vegetation, and forest, which the tiler paints over it.
+# 1. Land cover raster -> share of every RES_M cell that is one of CLASSES. Output: interim/<layer>_cover.tif (0 to 1); it is kept, so
+#    changing any setting below CLASSES and RES_M is quick.
+# 2. Cells with at least MIN_COVER count as covered; patches (and gaps in them) smaller than MIN_PATCH_KM2 are dropped.
+# 3. The outlines are closed up (buffered out and back in by CLOSE_GAPS_M), grown by GROW_M, small holes filled, corners rounded.
+# 4. Clipped to the land mask. The result is blotchy on purpose, not an exact map.
+# Output: interim/all_veg_mask.gpkg, interim/forest_mask.gpkg, and *_debug.gpkg (the patches after step 2, filled holes).
+# Leave out a section if the map doesn't need that layer.
+# NLCD classes: 41 deciduous, 42 evergreen, 43 mixed forest, 90 woody wetlands; 51 dwarf scrub, 52 shrub, 71 grassland, 72 sedge, 74 moss,
+# 95 herbaceous wetlands; 81 pasture, 82 crops, 21 developed open space. Not vegetation: 11 water, 12 ice, 22-24 developed, 31 barren.
+[all_veg]
+ALL_VEG_SOURCE = "sources/NLCD_2016_Land_Cover_AK_20200724/NLCD_2016_Land_Cover_AK_20200724.img"   # Alaska NLCD 2016 (MRLC), 30 m
+ALL_VEG_CLASSES = [21, 41, 42, 43, 51, 52, 71, 72, 74, 81, 82, 90, 95]
+ALL_VEG_RES_M = 250.0              # cell size the land cover is averaged to (m)
+ALL_VEG_MIN_COVER = 0.5            # a cell counts when at least this share of it is covered
+ALL_VEG_MIN_PATCH_KM2 = 0.625      # drop patches and gaps smaller than this (km2) before closing up; 0 = keep all
+ALL_VEG_CLOSE_GAPS_M = 1000.0      # close gaps up to twice this wide (m); 0 = none
+ALL_VEG_GROW_M = 0.0               # then grow the outlines by this much (m)
+ALL_VEG_FILL_HOLES_KM2 = 5.0       # fill holes smaller than this (km2); 0 = none
+ALL_VEG_SMOOTH_PASSES = 2          # corner rounding passes (Chaikin); each one doubles the number of points; 0 = none
+ALL_VEG_EDITS = "all_veg_edits.gpkg"   # your own changes, like LAND_EDITS. Nothing is ever added outside the land mask
+
+[forest]
+FOREST_SOURCE = "sources/NLCD_2016_Land_Cover_AK_20200724/NLCD_2016_Land_Cover_AK_20200724.img"
+FOREST_CLASSES = [41, 42, 43, 90]
+FOREST_RES_M = 150.0
+FOREST_MIN_COVER = 0.5
+FOREST_MIN_PATCH_KM2 = 0.225
+FOREST_CLOSE_GAPS_M = 500.0
+FOREST_GROW_M = 100.0
+FOREST_FILL_HOLES_KM2 = 10.0
+FOREST_SMOOTH_PASSES = 3
+FOREST_EDITS = "forest_edits.gpkg"

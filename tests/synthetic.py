@@ -1,6 +1,6 @@
 """A tiny made-up map (one island, 2 x 2 tiles, 80 mm print) with raw inputs for the prep stages and masks for the tiler.
 
-    python tests/synthetic.py some_folder [full|stl]       # write the project there, to look at it or run it by hand
+    python tests/synthetic.py some_folder [full|veg|stl]       # write the project there, to look at it or run it by hand
 """
 import json
 import sys
@@ -11,6 +11,7 @@ import geopandas as gpd
 import numpy as np
 import rasterio
 from rasterio.transform import from_origin
+from rasterio.warp import transform, transform_bounds
 from shapely.geometry import Point, box
 
 try:
@@ -38,6 +39,8 @@ VARIANTS = {
         "mounting_templates": {"TEMPLATES_3MF": "layout_templates.3mf", "TEMPLATES_BAMBU_TEMPLATE_3MF": "template.3mf"},
         "logging": {"VERBOSE": True},
     },
+    # vegetation made by the prep stages instead of ready-made masks
+    "veg": {"paths": {"ALL_VEG_PATH": "interim/all_veg_mask.gpkg", "FOREST_PATH": "interim/forest_mask.gpkg"}},
     "stl": {"colours": {"OUTPUT_FORMAT": "stl"}, "marks": {"MARKS_ENABLED": True}},
 }
 
@@ -74,6 +77,27 @@ def neighbour():
     gap = box(cx + 10_800, cy - 1_500, cx + 11_200, cy + 1_500)
     inlet = box(cx + 9_000, 2_000, cx + 12_000, 2_400)
     return [mainland.difference(gap).difference(inlet), box(2_000, 2_000, 2_500, 2_500), box(1_000, H_M - 4_000, 4_000, H_M - 1_000)]
+
+
+def land_cover(path):
+    """Land cover raster (30 m, another projection): 2 = scrub, 1 = forest, 9 = bare, 0 = no data. In map metres from the island's centre:
+    scrub in a disc of 13 km (past the coast) with a small hole, a big hole and a narrow gap; forest inside it, plus a speck."""
+    crs, res = "EPSG:32604", 30.0      # UTM zone 4, so the stage has to reproject
+    x0, y0, x1, y1 = transform_bounds(CRS, crs, -5_000, -5_000, W_M + 5_000, H_M + 5_000)
+    nx, ny = int((x1 - x0) / res), int((y1 - y0) / res)
+    tr = from_origin(x0, y1, res, res)
+    X, Y = np.meshgrid(x0 + (np.arange(nx) + 0.5) * res, y1 - (np.arange(ny) + 0.5) * res)
+    X, Y = (np.reshape(v, X.shape) for v in transform(crs, CRS, X.ravel(), Y.ravel()))
+    dx, dy = X - CENTRE[0], Y - CENTRE[1]
+    a = np.full(X.shape, 9, dtype="uint8")
+    a[np.hypot(dx, dy) < 13_000] = 2
+    a[np.hypot(dx - 5_000, dy) < 700] = 9               # hole, 1.5 km2
+    a[np.hypot(dx, dy - 5_000) < 2_000] = 9             # hole, 12.6 km2
+    a[(np.abs(dx - 8_000) < 150) & (np.abs(dy) < 3_000)] = 9       # gap 300 m wide
+    a[np.hypot(dx + 4_000, dy) < 2_500] = 1
+    a[np.hypot(dx, dy + 6_000) < 150] = 1               # speck, 0.07 km2
+    with rasterio.open(path, "w", driver="GTiff", dtype="uint8", count=1, width=nx, height=ny, crs=crs, transform=tr, nodata=0) as dst:
+        dst.write(a, 1)
 
 
 def make_project(folder, n_workers=1, variant="basic", overrides=None):
@@ -138,6 +162,13 @@ def make_project(folder, n_workers=1, variant="basic", overrides=None):
     }
     if variant == "full":
         tables["unmapped"] = {"UNMAPPED_SOURCE": "neighbour.gpkg", "UNMAPPED_WHERE": "name = 'neighbour'", "UNMAPPED_MIN_ISLAND_KM2": 1.0}
+    if variant == "veg":
+        land_cover(folder / "land_cover.tif")
+        shared = {"SOURCE": "land_cover.tif", "RES_M": 100.0, "MIN_COVER": 0.5, "MIN_PATCH_KM2": 0.2, "CLOSE_GAPS_M": 200.0,
+                  "FILL_HOLES_KM2": 3.0, "SMOOTH_PASSES": 2}
+        for section, pre, own in (("all_veg", "ALL_VEG", {"CLASSES": [1, 2], "GROW_M": 0.0}),
+                                  ("forest", "FOREST", {"CLASSES": [1], "GROW_M": 100.0, "EDITS": "forest_edits.gpkg"})):
+            tables[section] = {f"{pre}_{k}": v for k, v in {**shared, **own}.items()}
     _write_toml(prep, tables)
     return build, prep
 

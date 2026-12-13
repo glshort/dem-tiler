@@ -14,8 +14,8 @@ OCEAN_PATH = "ocean_border.gpkg"
 SURFACE_ICE_PATH = "surface_ice_mask.gpkg"   # glacier polygons painted white on the tiles (see [glacier]); omit = no glacier painting
 SURFACE_WATER_PATH = "surface_water_mask.gpkg"   # lake/river polygons painted SURFACE_WATER_FILAMENT on the tiles (see [surface_water]); omit = no water painting
 LAND_MASK_PATH = "interim/land_mask.gpkg"   # built by prep_inputs.py; land polygons (the land/sea mask): outside = 0 m (sea), inside = at least MIN_LAND_ELEV_M (see [terrain]); omit = no land mask
-ALL_VEG_PATH = "all_veg_mask.gpkg"       # all vegetation (grass/scrub/tundra AND forest) painted ALL_VEG_FILAMENT (see [vegetation]); omit = none
-FOREST_PATH = "forest_mask.gpkg"         # forest painted FOREST_FILAMENT over the all-vegetation layer (see [vegetation]); omit = none
+ALL_VEG_PATH = "interim/all_veg_mask.gpkg"   # built by prep_inputs.py; all vegetation (grass/scrub/tundra AND forest) painted ALL_VEG_FILAMENT (see [vegetation]); omit = none
+FOREST_PATH = "interim/forest_mask.gpkg"   # built by prep_inputs.py; forest painted FOREST_FILAMENT over the all-vegetation layer (see [vegetation]); omit = none
 UNMAPPED_PATH = "interim/unmapped_mask.gpkg"   # built by prep_inputs.py; unmapped land (e.g. Canada): real DEM terrain, counts as land, painted UNMAPPED_FILAMENT (see [unmapped]); omit = none
 GRID_PATH = "alaska_tiles.gpkg"
 OVERHANG_PATH = "overhang_border.gpkg"   # used only by the mounting templates (tiles are bounded by OCEAN_PATH)

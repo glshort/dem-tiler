@@ -1,4 +1,4 @@
-"""prep_inputs.py: rebuild the tiler's input layers (land mask, unmapped land, DEM, ...) from the raw source data.
+"""prep_inputs.py: rebuild the tiler's input layers (land mask, unmapped land, DEM, vegetation, ...) from the raw source data.
 
 Run from the repository folder:
 
@@ -11,7 +11,7 @@ Run from the repository folder:
 Each stage writes its result to INTERIM_FOLDER plus a *_debug.gpkg showing what it changed. A stage is skipped when its inputs,
 settings and the outputs of the stages it depends on are unchanged since its last run (recorded in INTERIM_FOLDER/<stage>.sig.json).
 A result you edited by hand is used as it is; a stage that would have to overwrite it stops. Better: draw changes in the edits files
-(LAND_EDITS, UNMAPPED_EDITS), which are applied on every run.
+(LAND_EDITS, UNMAPPED_EDITS, ALL_VEG_EDITS, FOREST_EDITS), which are applied on every run.
 """
 import argparse
 import hashlib
@@ -28,11 +28,12 @@ import shapely
 from shapely.geometry import Polygon, MultiPolygon, GeometryCollection, box
 import rasterio
 from rasterio.enums import Resampling
-from rasterio.features import rasterize, shapes
+from rasterio.features import rasterize, shapes, sieve
 from rasterio.fill import fillnodata
 from rasterio.transform import from_origin
 from rasterio.vrt import WarpedVRT
-from rasterio.windows import Window
+from rasterio.warp import reproject, transform_bounds
+from rasterio.windows import Window, from_bounds
 from rasterio.crs import CRS as RioCRS
 try:
     import tomllib
@@ -47,9 +48,14 @@ _REQUIRED = {
     "land_mask": ("LAND_SOURCE", "LAND_MIN_ISLAND_KM2", "LAND_FILL_HOLES_KM2", "LAND_CLIP_PAD_KM"),
     "dem": ("DEM_SOURCES", "DEM_RESAMPLING", "DEM_FILL_MAX_DIST_KM", "DEM_FILL_SMOOTHING"),
 }
-_OPTIONAL_STAGES = {"unmapped": ("UNMAPPED_SOURCE", "UNMAPPED_MIN_ISLAND_KM2")}      # required only if the section is there
-_OPTIONAL = ("VERBOSE", "LAND_SOURCE_LAYER", "LAND_EDITS", "UNMAPPED_SOURCE_LAYER", "UNMAPPED_WHERE", "UNMAPPED_EDITS", "DEM_RES_M")
-_PATH_KEYS = ("BUILD_CONFIG", "INTERIM_FOLDER", "LAND_SOURCE", "LAND_EDITS", "UNMAPPED_SOURCE", "UNMAPPED_EDITS")
+_COVER_KEYS = ("SOURCE", "CLASSES", "RES_M", "MIN_COVER", "MIN_PATCH_KM2", "CLOSE_GAPS_M", "GROW_M", "FILL_HOLES_KM2", "SMOOTH_PASSES")
+_OPTIONAL_STAGES = {"unmapped": ("UNMAPPED_SOURCE", "UNMAPPED_MIN_ISLAND_KM2"),      # required only if the section is there
+                    "all_veg": tuple(f"ALL_VEG_{k}" for k in _COVER_KEYS),
+                    "forest": tuple(f"FOREST_{k}" for k in _COVER_KEYS)}
+_OPTIONAL = ("VERBOSE", "LAND_SOURCE_LAYER", "LAND_EDITS", "UNMAPPED_SOURCE_LAYER", "UNMAPPED_WHERE", "UNMAPPED_EDITS", "DEM_RES_M",
+             "ALL_VEG_EDITS", "FOREST_EDITS")
+_PATH_KEYS = ("BUILD_CONFIG", "INTERIM_FOLDER", "LAND_SOURCE", "LAND_EDITS", "UNMAPPED_SOURCE", "UNMAPPED_EDITS",
+              "ALL_VEG_SOURCE", "ALL_VEG_EDITS", "FOREST_SOURCE", "FOREST_EDITS")
 _PATH_LIST_KEYS = ("DEM_SOURCES",)
 
 
@@ -97,6 +103,9 @@ def load_config(path):
     except KeyError:
         raise SystemExit(f"config: DEM_RESAMPLING {C['DEM_RESAMPLING']!r} is not a rasterio resampling method "
                          f"({', '.join(r.name for r in Resampling)})")
+    for pre in ("ALL_VEG", "FOREST"):
+        if C[f"{pre}_SOURCE"]:
+            _check_cover_settings(C, pre)
     # shared values from the tiler's config, so they are set in one place only
     bc = Path(C["BUILD_CONFIG"])
     try:
@@ -129,6 +138,26 @@ def load_config(path):
         C["RES_FROM"] = f"{C['CELL_NOZZLE_RATIO']:g} x {C['NOZZLE_MM']:g} mm nozzle"
     C["VERBOSE"] = bool(C["VERBOSE"])
     return C
+
+
+def _check_cover_settings(C, pre):
+    """Stop on values of a land cover section (ALL_VEG_* or FOREST_*) that can't work."""
+    def number(k):
+        v = C[f"{pre}_{k}"]
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    cls = C[f"{pre}_CLASSES"]
+    if not isinstance(cls, list) or not cls or not all(type(c) is int for c in cls):
+        raise SystemExit(f"config: {pre}_CLASSES must be a list of class numbers, e.g. [41, 42, 43]")
+    if not number("RES_M") or C[f"{pre}_RES_M"] <= 0:
+        raise SystemExit(f"config: {pre}_RES_M must be a number above 0")
+    if not number("MIN_COVER") or not 0 < C[f"{pre}_MIN_COVER"] <= 1:
+        raise SystemExit(f"config: {pre}_MIN_COVER must be above 0 and at most 1 (0.5 = half the cell)")
+    for k in ("MIN_PATCH_KM2", "CLOSE_GAPS_M", "GROW_M", "FILL_HOLES_KM2"):
+        if not number(k) or C[f"{pre}_{k}"] < 0:
+            raise SystemExit(f"config: {pre}_{k} must be a number, 0 or more")
+    n = C[f"{pre}_SMOOTH_PASSES"]
+    if type(n) is not int or not 0 <= n <= 5:
+        raise SystemExit(f"config: {pre}_SMOOTH_PASSES must be a whole number from 0 to 5 (each pass doubles the points)")
 
 
 # ---------------------------------------------------------------- console
@@ -175,12 +204,15 @@ def chunk_progress(i, n, label):
 
 # ---------------------------------------------------------------- stage bookkeeping
 def _file_stamp(p):
-    """(path, size, mtime) of a file; a shapefile also counts its sidecar files (.dbf, .prj, ...), a gpkg the changes still in its -wal."""
+    """(path, size, mtime) of a file; a shapefile also counts its sidecar files (.dbf, .prj, ...), an ERDAS .img the .ige that holds
+    its pixels, a gpkg the changes still in its -wal."""
     p = Path(p)
     files = sorted(p.parent.glob(p.stem + ".*")) if p.suffix.lower() == ".shp" else [p]
     wal = Path(str(p) + "-wal")
     if p.suffix.lower() == ".gpkg" and wal.exists() and wal.stat().st_size:
         files.append(wal)
+    if p.suffix.lower() == ".img" and p.with_suffix(".ige").exists():
+        files.append(p.with_suffix(".ige"))
     out = []
     for f in files:
         if not f.exists():
@@ -232,7 +264,7 @@ def stage_is_current(C, name, label, sig, results, others, force):
         info(f"{label}: up to date" + (f" (using your hand-edited {', '.join(edited)})" if edited else ""))
         return True
     if edited and not C["OVERWRITE_EDITS"]:
-        key = {"land_mask": "LAND_EDITS", "unmapped": "UNMAPPED_EDITS"}.get(name)
+        key = {"land_mask": "LAND_EDITS", "unmapped": "UNMAPPED_EDITS", "all_veg": "ALL_VEG_EDITS", "forest": "FOREST_EDITS"}.get(name)
         raise SystemExit(f"{label}: stopped. {', '.join(edited)} in {C['INTERIM_FOLDER']} was edited by hand, and this stage has to run "
                          f"again, which would overwrite it.\n"
                          + (f"  To keep the changes: draw them in the edits file ({key} in the config), which is applied on every run.\n" if key
@@ -620,8 +652,161 @@ def stage_dem(C, force):
     stage_done(C, "dem", sig, [out])
 
 
+# ---------------------------------------------------------------- stages 4 and 5: vegetation (land cover classes -> smooth outlines)
+COVER_VERSION = "cover-v1"         # the share-of-cell raster
+VEG_VERSION = "veg-v1"             # everything after it
+
+
+def smooth_ring(ring, passes):
+    """Chaikin corner cutting: every pass replaces each corner by two points, 1/4 and 3/4 along the edges that meet there."""
+    p = shapely.get_coordinates(ring)[:-1]
+    for _ in range(passes):
+        q = np.roll(p, -1, axis=0)
+        p = np.stack([0.75 * p + 0.25 * q, 0.25 * p + 0.75 * q], axis=1).reshape(-1, 2)
+    return np.vstack([p, p[:1]])
+
+
+def buffer_parts(parts, dist):
+    """Buffer of polygons that don't overlap, as a list of polygons that don't overlap. One by one: much faster than one big MultiPolygon."""
+    if dist == 0 or not len(parts):
+        return [p for p in parts if not p.is_empty]
+    g = shapely.buffer(np.asarray(parts, dtype=object), dist, quad_segs=4)
+    if dist > 0:                                          # only growing can make them touch
+        g = shapely.get_parts(polys_only(shapely.union_all(g)))
+    return [p for p in shapely.get_parts(g) if not p.is_empty]
+
+
+def cover_raster(C, pre, path, force):
+    """Write `path`: the share (0..1) of every RES_M cell that is covered by the wanted classes. Reused when the source, classes and grid
+    are unchanged (it is the slow part), so the settings after it are quick to try. Returns (cover, transform)."""
+    res, classes = float(C[f"{pre}_RES_M"]), sorted(set(C[f"{pre}_CLASSES"]))
+    pad = C[f"{pre}_CLOSE_GAPS_M"] + C[f"{pre}_GROW_M"] + 2 * res      # room for the buffers, so the map edge leaves no trace inside it
+    x0, y0, x1, y1 = ocean_border(C).bounds
+    x0, y0 = math.floor((x0 - pad) / res) * res, math.floor((y0 - pad) / res) * res
+    W, H = math.ceil((x1 + pad - x0) / res), math.ceil((y1 + pad - y0) / res)
+    transform = from_origin(x0, y0 + H * res, res, res)
+    src_path = C[f"{pre}_SOURCE"]
+    sig = stage_signature("cover", COVER_VERSION, {"classes": classes, "grid": [x0, y0, W, H, res], "crs": C["CRS_WKT"]}, [src_path])
+    if path.exists() and not force:
+        try:
+            with rasterio.open(path) as src:
+                if src.tags().get("PREP_SIGNATURE") == sig:
+                    info(f"  {path.name}: unchanged, used again")
+                    return src.read(1), transform
+        except rasterio.errors.RasterioIOError:
+            pass                                          # damaged: made again
+    out = np.zeros((H, W), dtype=np.float32)
+    found = set()
+    windows = list(_windows(W, H, 1024))
+    with rasterio.open(src_path) as src:
+        if src.crs is None:
+            raise SystemExit(f"{src_path} has no CRS")
+        if src.crs.is_projected and src.crs.linear_units in ("metre", "meter") and max(src.res) > res * 1.05:
+            warn(f"{os.path.basename(src_path)} has {max(src.res):g} m cells, coarser than {pre}_RES_M = {res:g}")
+        for i, win in enumerate(windows, 1):
+            chunk_progress(i, len(windows), "Reading land cover")
+            t = rasterio.windows.transform(win, transform)
+            b = rasterio.windows.bounds(win, transform)
+            sw = from_bounds(*transform_bounds(C["RIO_CRS"], src.crs, *b, densify_pts=51), src.transform)
+            m = 4 + math.ceil(res / max(src.res)) if src.crs.is_projected else 64      # source cells read around the window
+            c0, r0 = max(0, math.floor(sw.col_off) - m), max(0, math.floor(sw.row_off) - m)
+            c1 = min(src.width, math.ceil(sw.col_off + sw.width) + m)
+            r1 = min(src.height, math.ceil(sw.row_off + sw.height) + m)
+            if c1 <= c0 or r1 <= r0:
+                continue                                  # outside the source: no vegetation
+            sw = Window(c0, r0, c1 - c0, r1 - r0)
+            a = src.read(1, window=sw)
+            hit = np.isin(a, classes)
+            if not hit.any():
+                continue
+            found.update(np.unique(a[hit]).tolist())
+            part = np.zeros((win.height, win.width), dtype=np.float32)
+            reproject(hit.astype(np.float32), part, src_transform=src.window_transform(sw), src_crs=src.crs, dst_transform=t,
+                      dst_crs=C["RIO_CRS"], resampling=Resampling.average, num_threads=os.cpu_count() or 1, tolerance=0.001)
+            out[win.row_off:win.row_off + win.height, win.col_off:win.col_off + win.width] = part
+    absent = [c for c in classes if c not in found]
+    if absent:
+        warn(f"{pre}_CLASSES: {', '.join(map(str, absent))} not found in {os.path.basename(src_path)} on this map")
+    tmp = str(path) + ".part.tif"
+    with rasterio.open(tmp, "w", **_profile(transform, W, H, None, C["RIO_CRS"])) as dst:
+        dst.write(out, 1)
+        dst.update_tags(PREP_SIGNATURE=sig)
+    os.replace(tmp, path)
+    return out, transform
+
+
+def _stage_cover(C, force, name, pre, label):
+    """One land cover layer: classes -> share of each cell -> patches -> closed up, holes filled, smoothed, clipped to the land mask."""
+    if not C[f"{pre}_SOURCE"]:
+        info(f"{label}: none (no [{name}] section)")
+        return
+    folder, crs = Path(C["INTERIM_FOLDER"]), C["CRS"]
+    out, dbg, cover_path = folder / f"{name}_mask.gpkg", folder / f"{name}_mask_debug.gpkg", folder / f"{name}_cover.tif"
+    land_path = folder / "land_mask.gpkg"
+    if not land_path.exists():
+        raise SystemExit(f"{name} stage needs interim/land_mask.gpkg: run the land_mask stage first")
+    params = {k: C[f"{pre}_{k}"] for k in _COVER_KEYS[1:]}
+    params.update(CRS_WKT=C["CRS_WKT"], cover=COVER_VERSION, edits=edits_id(C, f"{pre}_EDITS"))
+    sig = stage_signature(name, VEG_VERSION, params, [C[f"{pre}_SOURCE"], C["OCEAN_PATH"], str(land_path)])
+    if stage_is_current(C, name, label, sig, [out], [dbg, cover_path], force):
+        return
+    res, close, grow = float(params["RES_M"]), params["CLOSE_GAPS_M"], params["GROW_M"]
+    info(f"{label} from {os.path.basename(C[f'{pre}_SOURCE'])}: classes {', '.join(map(str, params['CLASSES']))}, {res:g} m cells")
+    cover, transform = cover_raster(C, pre, cover_path, force)
+
+    with step("Outlining the patches"):
+        mask = (cover >= params["MIN_COVER"]).astype(np.uint8)
+        min_cells = int(round(params["MIN_PATCH_KM2"] * 1e6 / (res * res)))
+        if min_cells > 1:                                 # patches smaller than this go, and so do gaps in the vegetation
+            mask = sieve(mask, min_cells, connectivity=8)
+        # traced along cell edges only (4): patches that touch at a corner stay apart here, which keeps every polygon valid
+        patches = [shapely.geometry.shape(g) for g, _ in shapes(mask, mask=mask.astype(bool), transform=transform, connectivity=4)]
+    if not patches:
+        warn(f"no {label.lower()} on this map: check {pre}_SOURCE and {pre}_CLASSES")
+    with step("Closing gaps"):
+        parts = buffer_parts(buffer_parts(patches, close), -close)
+        parts = buffer_parts(parts, grow)
+    with step("Filling holes and smoothing"):
+        min_hole, filled, smooth = params["FILL_HOLES_KM2"] * 1e6, [], []
+        for p in parts:
+            holes = []
+            for r in p.interiors:
+                h = Polygon(r)
+                if h.area < min_hole:
+                    filled.append(h)
+                else:
+                    holes.append(smooth_ring(r, params["SMOOTH_PASSES"]))
+            smooth.append(Polygon(smooth_ring(p.exterior, params["SMOOTH_PASSES"]), holes))
+        veg = polys_only(shapely.union_all(shapely.make_valid(np.asarray(smooth, dtype=object)))) if smooth else Polygon()
+    with step("Clipping to the land mask"):
+        land = polys_only(gpd.read_file(land_path).to_crs(crs).geometry.union_all())
+        veg = polys_only(veg.intersection(land))
+        edited, added, removed = apply_edits(C, f"{pre}_EDITS", veg)
+        if not (added.is_empty and removed.is_empty):     # the land mask still wins over anything drawn
+            edited = polys_only(edited.intersection(land))
+            added, removed, veg = polys_only(edited.difference(veg)), polys_only(veg.difference(edited)), edited
+    final = [p for p in shapely.get_parts(veg) if not p.is_empty]
+    with step(f"Writing {out.name}"):
+        write_layers(out, {f"{name}_mask": parts_gdf(final, crs)}, crs)
+        write_layers(dbg, {"patches": parts_gdf(patches, crs), "filled_holes": parts_gdf(filled, crs),
+                           "edits_added": parts_gdf(shapely.get_parts(added), crs),
+                           "edits_removed": parts_gdf(shapely.get_parts(removed), crs)}, crs)
+    info(f"  {sum(p.area for p in patches) / 1e6:,.0f} km2 of patches -> {len(final):,} polygons, {veg.area / 1e6:,.0f} km2"
+         + (f"; filled {len(filled):,} holes < {params['FILL_HOLES_KM2']:g} km2" if filled else "") + edits_note(added, removed))
+    stage_done(C, name, sig, [out])
+
+
+def stage_all_veg(C, force):
+    _stage_cover(C, force, "all_veg", "ALL_VEG", "All vegetation")
+
+
+def stage_forest(C, force):
+    _stage_cover(C, force, "forest", "FOREST", "Forest")
+
+
 # ---------------------------------------------------------------- main
-STAGES = [("land_mask", stage_land_mask), ("unmapped", stage_unmapped), ("dem", stage_dem)]
+STAGES = [("land_mask", stage_land_mask), ("unmapped", stage_unmapped), ("dem", stage_dem), ("all_veg", stage_all_veg),
+          ("forest", stage_forest)]
 
 
 def main():
