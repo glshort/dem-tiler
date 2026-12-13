@@ -37,13 +37,17 @@ LAND_EDITS = "land_mask_edits.gpkg"   # your own changes, applied on every run: 
 # ---------------------------------------------------------------- stage 2: unmapped land (neighbouring land, e.g. Canada)
 # Source polygons -> clipped to the ocean border, small islands dropped, the land mask cut out (it wins where the two overlap), and the
 # gaps between the two filled: areas in neither that are closed in by land all around. Water open to the sea is never filled.
+# Where the shared border runs into the sea, the two coasts rarely meet: the unmapped coast is eased into the mapped one (never the other way).
 # Leave out this whole section if the map has no neighbouring land.
-# Output: interim/unmapped_mask.gpkg, interim/unmapped_mask_debug.gpkg (filled gaps, removed overlap, dropped islands).
+# Output: interim/unmapped_mask.gpkg, interim/unmapped_mask_debug.gpkg (filled gaps, removed overlap, dropped
+# islands, eased coast, and every coast step found with what was done about it).
 [unmapped]
 UNMAPPED_SOURCE = "sources/lpr_000b21a_e/lpr_000b21a_e.shp"   # Statistics Canada 2021 census, provinces and territories
 # UNMAPPED_SOURCE_LAYER = ""       # layer name inside a multi-layer gpkg; omit = first layer
 UNMAPPED_WHERE = "PRUID IN ('59', '60')"   # SQL filter: British Columbia, Yukon; omit = every feature that reaches the map
 UNMAPPED_MIN_ISLAND_KM2 = 3.0      # drop islands smaller than this (km2); 0 = keep all
+UNMAPPED_EASE_RATIO = 10           # coast step at the border: moved by the whole step there, fading to nothing over this many times the step; 0 = off
+UNMAPPED_EASE_MAX_M = 1000.0       # bigger steps (m) are reported and left alone: more likely real than a mismatch between the sources
 UNMAPPED_EDITS = "unmapped_edits.gpkg"   # your own changes, like LAND_EDITS. The land mask still wins: to give it less land, edit that
 
 

@@ -11,7 +11,7 @@ import rasterio
 import rasterio.features
 from shapely.geometry import MultiPolygon, Point, box
 
-from synthetic import CENTRE, H_M, NODATA, ROOT, make_project
+from synthetic import CENTRE, CRS, H_M, NODATA, ROOT, W_M, make_project
 from tiler.core.build_tiles import build
 from tiler.core.config import load_config
 from tiler.core.prep_inputs import load_config as load_prep_config
@@ -79,6 +79,30 @@ def test_unmapped_land(tmp_path):
         assert (src.read(1)[~on_land & (src.read(1) != NODATA)] == 0).all()
     again = run("tiler.core.prep_inputs", prep)
     assert "Unmapped land: up to date" in again and "DEM: up to date" in again
+
+
+def test_coast_step_is_eased(tmp_path):
+    """Where the neighbour's coast stops short of the mapped one, the stage eases it, says so and shows it; it can be turned off."""
+    _, prep = make_project(tmp_path, variant="full")
+    cx, _ = CENTRE
+    for name, shape, cols in (("land_source", box(0, 0, cx, 20_000), {}), ("neighbour", box(cx - 300, 0, W_M, 19_800), {"name": ["neighbour"]})):
+        (tmp_path / f"{name}.gpkg").unlink()
+        gpd.GeoDataFrame(cols, geometry=[shape], crs=CRS).to_file(tmp_path / f"{name}.gpkg", driver="GPKG")
+    out = run("tiler.core.prep_inputs", prep, "--only", "land_mask,unmapped")
+    assert "coast step of 200 m" in out and "added 0.200 km2" in out, out
+    interim = tmp_path / "interim"
+    land, near = (gpd.read_file(interim / f"{n}.gpkg").union_all() for n in ("land_mask", "unmapped_mask"))
+    assert near.contains(Point(cx + 100, 19_950)) and not near.intersects(Point(cx + 1_950, 19_950)) and land.intersection(near).area < 1
+    assert land.equals(box(0, 0, cx, 20_000))
+    assert gpd.read_file(interim / "unmapped_mask_debug.gpkg", layer="coast_eased").step_m[0] == pytest.approx(200, abs=10)
+
+    text = prep.read_text(encoding="utf-8")
+    prep.write_text(text.replace("[unmapped]", "[unmapped]\nUNMAPPED_EASE_RATIO = 0"), encoding="utf-8")
+    assert "coast step" not in run("tiler.core.prep_inputs", prep, "--only", "unmapped")
+    assert gpd.read_file(interim / "unmapped_mask.gpkg").total_bounds[3] == pytest.approx(19_800)
+    prep.write_text(text.replace("[unmapped]", "[unmapped]\nUNMAPPED_EASE_RATIO = -1"), encoding="utf-8")
+    with pytest.raises(SystemExit, match="UNMAPPED_EASE_RATIO"):
+        load_prep_config(prep)
 
 
 def test_hand_edits(tmp_path):

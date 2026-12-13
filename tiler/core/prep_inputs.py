@@ -41,6 +41,7 @@ except ModuleNotFoundError:        # Python < 3.11: pip install tomli
     import tomli as tomllib
 
 ROOT = Path(__file__).resolve().parents[2]   # repository folder
+from tiler.core.coast import ease_coast
 from tiler.core.common import parse_crs, crs_label, check_print_settings, print_scale, cell_size_m, map_extent_m
 
 _REQUIRED = {
@@ -55,7 +56,8 @@ _OPTIONAL_STAGES = {"unmapped": ("UNMAPPED_SOURCE", "UNMAPPED_MIN_ISLAND_KM2"), 
                     "ice": ("ICE_SOURCE", "ICE_MIN_AREA_KM2"),
                     "water": ("WATER_SOURCE", "WATER_MIN_SOURCE_KM2", "WATER_CLOSE_GAPS_M", "WATER_MIN_AREA_KM2", "WATER_FILL_HOLES_KM2",
                               "WATER_GROW_M")}
-_OPTIONAL = ("VERBOSE", "LAND_SOURCE_LAYER", "LAND_EDITS", "UNMAPPED_SOURCE_LAYER", "UNMAPPED_WHERE", "UNMAPPED_EDITS", "DEM_RES_M",
+_OPTIONAL = ("VERBOSE", "LAND_SOURCE_LAYER", "LAND_EDITS", "UNMAPPED_SOURCE_LAYER", "UNMAPPED_WHERE", "UNMAPPED_EASE_RATIO", "UNMAPPED_EASE_MAX_M",
+             "UNMAPPED_EDITS", "DEM_RES_M",
              "ALL_VEG_EDITS", "FOREST_EDITS", "ICE_SOURCE_LAYER", "ICE_EDITS",
              "WATER_SOURCE_LAYER", "WATER_WHERE", "WATER_EDITS")
 _PATH_KEYS = ("BUILD_CONFIG", "INTERIM_FOLDER", "LAND_SOURCE", "LAND_EDITS", "UNMAPPED_SOURCE", "UNMAPPED_EDITS",
@@ -94,6 +96,12 @@ def load_config(path):
     for k in _OPTIONAL:
         if C.get(k) in (None, ""):
             C[k] = None
+    for k, default in (("UNMAPPED_EASE_RATIO", 10.0), ("UNMAPPED_EASE_MAX_M", 1000.0)):
+        v = C[k] = default if C[k] is None else C[k]
+        if not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v) or v < 0 or (k == "UNMAPPED_EASE_MAX_M" and v == 0):
+            raise SystemExit(f"config: {k} must be a number above 0" + (" (or 0 = off)" if k == "UNMAPPED_EASE_RATIO" else ""))
+    if 0 < C["UNMAPPED_EASE_RATIO"] < 2:
+        raise SystemExit("config: UNMAPPED_EASE_RATIO must be 2 or more (or 0 = off)")
     for k in _PATH_KEYS:
         if C[k] is not None:
             C[k] = str((path.parent / C[k]).resolve())
@@ -441,7 +449,7 @@ def stage_land_mask(C, force):
 
 
 # ---------------------------------------------------------------- stage 2: unmapped land (neighbouring land, e.g. Canada)
-UNMAPPED_VERSION = "unmapped-v1"
+UNMAPPED_VERSION = "unmapped-v2"
 
 
 def unmapped_path(C):
@@ -458,7 +466,7 @@ def stage_unmapped(C, force):
     land_path = out.with_name("land_mask.gpkg")
     if not land_path.exists():
         raise SystemExit("unmapped stage needs interim/land_mask.gpkg: run the land_mask stage first")
-    params = {k: C[k] for k in ("UNMAPPED_SOURCE_LAYER", "UNMAPPED_WHERE", "UNMAPPED_MIN_ISLAND_KM2", "CRS_WKT")}
+    params = {k: C[k] for k in ("UNMAPPED_SOURCE_LAYER", "UNMAPPED_WHERE", "UNMAPPED_MIN_ISLAND_KM2", "UNMAPPED_EASE_RATIO", "UNMAPPED_EASE_MAX_M", "CRS_WKT")}
     params["edits"] = edits_id(C, "UNMAPPED_EDITS")
     sig = stage_signature("unmapped", UNMAPPED_VERSION, params, [C["UNMAPPED_SOURCE"], C["OCEAN_PATH"], str(land_path)])
     if stage_is_current(C, "unmapped", "Unmapped land", sig, [out], [dbg], force):
@@ -489,15 +497,21 @@ def stage_unmapped(C, force):
         tol = 0.01                                        # metres: shared edges don't match to the last digit
         gaps = [p for p in free if shapely.dwithin(land, p, tol) and shapely.dwithin(near, p, tol) and not shapely.dwithin(edge, p, tol)]
         near = polys_only(shapely.union_all([near, *gaps]))
+    with step("Easing its coast into the mapped coast"):
+        near, joins = ease_coast(near, land, border, C["UNMAPPED_EASE_RATIO"], C["UNMAPPED_EASE_MAX_M"])
+        near = polys_only(near)
         edited, added, removed = apply_edits(C, "UNMAPPED_EDITS", near)
         if not (added.is_empty and removed.is_empty):     # the land mask and the ocean border still win over anything drawn
             edited = polys_only(edited.intersection(border).difference(land))
             added, removed, near = polys_only(edited.difference(near)), polys_only(near.difference(edited)), edited
     final = [p for p in shapely.get_parts(near) if not p.is_empty]
+    done = [r for r in joins if r["how"] != "skipped"]
+    eased = parts_gdf([r["shape"] for r in done], crs, change=[r["how"] for r in done], step_m=[r["step_m"] for r in done])
+    steps = gpd.GeoDataFrame({k: [r[k] for r in joins] for k in ("how", "step_m", "why")}, geometry=[r["point"] for r in joins], crs=crs)
     with step(f"Writing {out.name}"):
         write_layers(out, {"unmapped_mask": parts_gdf(final, crs)}, crs)
         write_layers(dbg, {"filled_gaps": parts_gdf(gaps, crs), "overlap_removed": parts_gdf(shapely.get_parts(overlap), crs),
-                           "dropped_islands": parts_gdf(dropped, crs), "edits_added": parts_gdf(shapely.get_parts(added), crs),
+                           "dropped_islands": parts_gdf(dropped, crs), "coast_eased": eased, "coast_steps": steps, "edits_added": parts_gdf(shapely.get_parts(added), crs),
                            "edits_removed": parts_gdf(shapely.get_parts(removed), crs)}, crs)
 
     def km2(geoms):
@@ -506,6 +520,11 @@ def stage_unmapped(C, force):
          f"with the land mask, filled {len(gaps):,} gaps along the shared border ({km2(gaps):,.1f} km2)"
          + (f", dropped {len(dropped):,} islands < {C['UNMAPPED_MIN_ISLAND_KM2']:g} km2 ({km2(dropped):,.1f} km2)" if dropped else "")
          + edits_note(added, removed))
+    for r in done:
+        info(f"  coast step of {r['step_m']:,.0f} m at {r['point'].x:.0f}, {r['point'].y:.0f}: "
+             f"{'added' if r['how'] == 'add' else 'trimmed'} {r['shape'].area / 1e6:,.3f} km2 of unmapped land to ease it into the mapped coast")
+    for where, why in {(round(r["point"].x), round(r["point"].y)): r["why"] for r in joins if r["how"] == "skipped"}.items():
+        info(f"  possible coast step at {where[0]}, {where[1]} left alone: {why}")
     stage_done(C, "unmapped", sig, [out])
 
 
