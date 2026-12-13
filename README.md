@@ -43,7 +43,12 @@ python -m tiler.core.build_tiles projects/alaska/project.toml     # interim laye
 
 `prep_inputs` with `--status` only says which stages are out of date.
 
-Or use the app (in progress: it creates projects, edits their settings and runs the prep stages, but doesn't build tiles yet):
+No ocean border (the outline of the map) or tile grid yet? Two prep stages make them: a smooth line around the land, and a first grid that fits
+the target printer, to be refined in QGIS. New projects made in the app have both; by hand, copy `[ocean_border]` and `[tile_grid]` from
+`configs/prep_optional.toml` and set `OCEAN_PATH` and `GRID_PATH` to their results.
+
+Or use the app (in progress: it creates projects, edits their settings and runs the prep stages, but doesn't build tiles yet). Double-click
+`DEM Tiler.bat` (Windows) or `DEM Tiler.command` (macOS, and Linux if the file manager runs scripts), or:
 
 ```
 python -m tiler.ui

@@ -1,0 +1,103 @@
+"""The ocean border and the tile grid: their geometry on simple shapes, and a map made without any of its own."""
+import geopandas as gpd
+import numpy as np
+import pytest
+import shapely
+from shapely.geometry import LineString, Point, Polygon, box
+
+from synthetic import make_project
+from test_pipeline import run
+from tiler.core.build_tiles import build
+from tiler.core.config import load_config
+from tiler.core.outline import map_outline
+from tiler.core.tile_grid import largest_tile_mm, make_grid
+
+SIZES = dict(margin=40_000, close=100_000, simplify=10_000, passes=4, tol=500)
+
+
+def country(turn=0):
+    """Wavy coasts in the west, north and south; a straight border in the east, as between Alaska and Canada."""
+    t = np.linspace(0, 1, 60)
+    wave = 15_000 * np.sin(t * 40)
+    west, north = np.column_stack([wave, t * 900_000]), np.column_stack([t * 800_000, 900_000 + wave * t * (1 - t) * 4])
+    south = np.column_stack([800_000 * (1 - t), wave * t * (1 - t) * 4])
+    return shapely.affinity.rotate(Polygon(np.vstack([west, north[1:], south[:-1]])), turn, origin=(0, 0))
+
+
+@pytest.mark.parametrize("turn", [0, 11, 20, 65, 90, 155, 200])
+def test_outline_follows_a_straight_border(turn):
+    line, report = map_outline(country(turn), min_straight=110_000, **SIZES)
+    assert line.geom_type == "Polygon" and line.is_valid and not line.interiors and line.contains(country(turn)) and len(report["straight"]) == 1
+    back = shapely.affinity.rotate(line, -turn, origin=(0, 0))
+    edge = LineString([(840_000, 20_000), (840_000, 880_000)])        # dead straight at the full distance, up to the corners
+    assert shapely.hausdorff_distance(edge, back.boundary.intersection(edge.buffer(5_000, cap_style="flat"))) < 2_000
+    assert back.distance(Point(840_000, 910_000)) < 1_000 and back.distance(Point(840_000, -10_000)) < 1_000
+    assert back.bounds[2] == pytest.approx(840_000, abs=500)
+    rounded, report = map_outline(country(turn), min_straight=0, **SIZES)
+    assert report["straight"] == [] and shapely.affinity.rotate(rounded, -turn, origin=(0, 0)).distance(Point(840_000, 930_000)) > 5_000
+
+
+def test_outline_bridges_bays_and_leaves_out_far_islands():
+    land = country().difference(box(300_000, -50_000, 400_000, 400_000)).union(Point(-600_000, 400_000).buffer(20_000)).union(
+        Point(-60_000, 400_000).buffer(8_000))
+    line, report = map_outline(land, min_straight=110_000, min_part=0.05, **SIZES)
+    assert line.contains(box(300_000, 0, 400_000, 400_000)) and line.contains(Point(-60_000, 400_000)) and not line.intersects(Point(-600_000, 400_000))
+    assert len(report["dropped"]) == 1
+    everything, _ = map_outline(land, min_straight=110_000, **SIZES)
+    assert len(shapely.get_parts(everything)) == 2
+
+
+def test_grid_covers_the_outline_and_fits():
+    outline = Point(0, 0).buffer(1_000).union(box(0, -100, 2_300, 100))
+    sizes = largest_tile_mm(300, 320, 5, 50)
+    assert sizes == [(290, 260), (240, 310)]
+    cells, held = make_grid(outline, sizes, 3, 0.1)
+    assert shapely.union_all(cells).contains(outline.buffer(3)) and sum(c.area for c in cells) == pytest.approx(shapely.union_all(cells).area)
+    for c, g in zip(cells, held):
+        w, h = (g.bounds[2] - g.bounds[0], g.bounds[3] - g.bounds[1])
+        assert any(min(w, h) <= min(s) + 1e-6 and max(w, h) <= max(s) + 1e-6 for s in sizes) and c.intersects(outline)
+    one, _ = make_grid(box(0, 0, 200, 200), sizes, 3, 0.1)
+    assert len(one) == 1
+    assert largest_tile_mm(50, 60, 5, 60) == []
+
+
+def test_map_without_border_and_grid(tmp_path):
+    """Both are made from the land, the size of the print is right, and the tiler builds from them."""
+    cfg, prep = make_project(tmp_path, overrides={"paths": {"OCEAN_PATH": "interim/ocean_border.gpkg", "GRID_PATH": "interim/tile_grid.gpkg",
+                                                            "OVERHANG_PATH": "interim/ocean_border.gpkg"},
+                                                  "plate_fitting": {"DUAL_W_MM": 70.0, "DUAL_D_MM": 60.0}})
+    for name in ("ocean_border", "tiles"):
+        (tmp_path / f"{name}.gpkg").unlink()
+    text = prep.read_text(encoding="utf-8")
+    prep.write_text(text + '''
+[ocean_border]
+OCEAN_MARGIN_MM = 8.0
+OCEAN_CLOSE_GAPS_MM = 10.0
+OCEAN_SMOOTH_MM = 0.5
+OCEAN_SMOOTH_PASSES = 3
+OCEAN_STRAIGHT_MIN_MM = 60.0
+OCEAN_MIN_PART_PERCENT = 5.0
+
+[tile_grid]
+GRID_TILE_MARGIN_MM = 2.0
+GRID_JOIN_BELOW_PERCENT = 10.0
+''', encoding="utf-8")
+    assert "Land mask: waiting for Ocean border" in run("tiler.core.prep_inputs", prep, "--status")
+    out = run("tiler.core.prep_inputs", prep)
+    border, grid = (gpd.read_file(tmp_path / "interim" / f"{n}.gpkg") for n in ("ocean_border", "tile_grid"))
+    c = load_config(cfg)
+    x0, y0, x1, y1 = border.total_bounds
+    assert (x1 - x0) / c.MM_TO_M == pytest.approx(80) and (x1 - x0 - 22_000) / 2 / c.MM_TO_M == pytest.approx(8, abs=0.5), out
+    assert list(grid.tile_id) == list(range(1, len(grid) + 1)) and grid.union_all().contains(border.union_all())
+    again = run("tiler.core.prep_inputs", prep)
+    assert all(f"{s}: up to date" in again for s in ("Ocean border", "Land mask", "DEM", "Tile grid"))
+    build(c)
+    assert len(list((tmp_path / "tiles").glob("*.3mf"))) == len(grid) > 1
+
+
+def test_mismatched_path_is_reported(tmp_path):
+    """The stage never writes a border that nothing uses."""
+    _, prep = make_project(tmp_path)
+    prep.write_text(prep.read_text(encoding="utf-8") + "\n[tile_grid]\nGRID_TILE_MARGIN_MM = 5.0\nGRID_JOIN_BELOW_PERCENT = 10.0\n", encoding="utf-8")
+    out = run("tiler.core.prep_inputs", prep, "--status")
+    assert "Tile grid: GRID_PATH in project.toml is tiles.gpkg" in out and "Land mask: not run yet" in out

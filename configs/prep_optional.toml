@@ -1,6 +1,22 @@
 # Optional prep stages: what the app puts into a project's prep.toml when one is added. Each block (heading and section) can also be
-# copied by hand; then set the matching path in project.toml too (UNMAPPED_PATH, ALL_VEG_PATH, FOREST_PATH, SURFACE_ICE_PATH,
+# copied by hand; then set the matching path in project.toml too (OCEAN_PATH, GRID_PATH, UNMAPPED_PATH, ALL_VEG_PATH, FOREST_PATH, SURFACE_ICE_PATH,
 # SURFACE_WATER_PATH). The numbers are those of the Alaska map (about 1 : 1,900,000): good to start with, not right for every map.
+
+
+# ---------------------------------------------------------------- stage 0: ocean border (the outline of the whole map)
+# A smooth line around the land in LAND_SOURCE: buffered out and partly back in, so bays and straits are bridged, then simplified and rounded.
+# Where the land ends in a long straight border (as Alaska does along 141 W), the line runs exactly parallel to it, with sharp corners.
+# Far-off islands are left out. All sizes are millimetres on the print, so they suit any map. LAND_EDITS are not used here.
+# Leave out this section to use a border of your own (OCEAN_PATH in project.toml).
+# Output: interim/ocean_border.gpkg, interim/ocean_border_debug.gpkg (what was left out, the straight edges).
+[ocean_border]
+OCEAN_MARGIN_MM = 20.0             # from the coast to the border
+OCEAN_CLOSE_GAPS_MM = 55.0         # bays and straits up to twice this wide are bridged; 0 = none
+OCEAN_SMOOTH_MM = 5.0              # bends smaller than this are evened out; 0 = none
+OCEAN_SMOOTH_PASSES = 4            # corner rounding passes (Chaikin); each one doubles the number of points; 0 = none
+OCEAN_STRAIGHT_MIN_MM = 60.0       # follow straight land borders at least this long exactly; 0 = don't look for them
+OCEAN_MIN_PART_PERCENT = 5.0       # leave out separate pieces of the map with less than this share of the land; 0 = keep all
+OCEAN_EDITS = "ocean_border_edits.gpkg"   # your own changes, like LAND_EDITS
 
 
 # ---------------------------------------------------------------- stage 2: unmapped land (neighbouring land)
@@ -89,3 +105,13 @@ WATER_MIN_AREA_KM2 = 1.5           # then drop pieces smaller than this (km2); 0
 WATER_FILL_HOLES_KM2 = 2.0         # fill islands smaller than this (km2); 0 = none
 WATER_GROW_M = 200.0               # widen everything by this much on each side (m), so rivers show on the print
 WATER_EDITS = "water_edits.gpkg"   # your own changes, like LAND_EDITS
+
+
+# ---------------------------------------------------------------- stage 8: tile grid (a first version, to be refined by hand)
+# Even rows and columns over the ocean border, as few tiles as fit on the plate of the printer in project.toml (DUAL_W_MM x DUAL_D_MM, less
+# the margin and room for the prime tower). Move the lines in QGIS as you like: an edited grid is used as it is and never replaced unasked.
+# Leave out this section to use a grid of your own (GRID_PATH in project.toml).
+# Output: interim/tile_grid.gpkg, interim/tile_grid_debug.gpkg (the shape and size of every tile).
+[tile_grid]
+GRID_TILE_MARGIN_MM = 5.0          # free space around a tile on the plate, on every side
+GRID_JOIN_BELOW_PERCENT = 10.0     # join pieces smaller than this share of a full tile to a neighbour, if that still fits; 0 = never

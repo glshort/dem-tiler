@@ -1,4 +1,4 @@
-"""The Prep tab: the stages that make the tiler's input layers, with their state, settings, a run button and what they say."""
+"""The Prep tab: the stages that make the tiler's input layers, with their state, settings, a run button, what they say, and a map of the result."""
 from PySide6.QtCore import QLocale, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap, QTextCursor
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel,
@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDoubleSpinBox, QFi
 
 from tiler.ui.open_file import KEY as QGIS_KEY, open_file, qgis_program
 from tiler.ui.prep_process import PrepProcess
+from tiler.ui.preview import Preview
 from tiler.ui.project import FILES, STAGE_RESULTS, ProjectError
 from tiler.ui.project_tab import VECTOR_FILTER, PathField
 from tiler.ui.stages import BY_NAME, CHOICES, STAGES, can_run
@@ -218,30 +219,29 @@ class PrepTab(QWidget):
         for b in (self.run_all_button, self.stop_button, self.check_button):
             buttons.addWidget(b)
         buttons.addStretch(1)
-        left = QWidget()
-        column = QVBoxLayout(left)
+        upper = QWidget()
+        column = QVBoxLayout(upper)
         column.setContentsMargins(0, 0, 0, 0)
         column.addWidget(self.list, 1)
         column.addWidget(self.note)
         column.addLayout(buttons)
-        top = QSplitter(Qt.Orientation.Horizontal)
-        top.addWidget(left)
-        top.addWidget(self.panel)
-        top.setStretchFactor(0, 2)
-        top.setStretchFactor(1, 3)
-        bottom = QWidget()
-        column = QVBoxLayout(bottom)
+        lower = QWidget()
+        column = QVBoxLayout(lower)
         column.setContentsMargins(0, 0, 0, 0)
         row = QHBoxLayout()
         row.addWidget(self.progress_text)
         row.addWidget(self.progress, 1)
         column.addLayout(row)
         column.addWidget(self.log, 1)
-        split = QSplitter(Qt.Orientation.Vertical)
-        split.addWidget(top)
-        split.addWidget(bottom)
-        split.setStretchFactor(0, 3)
-        split.setStretchFactor(1, 1)
+        self.preview = Preview()
+        left, right = QSplitter(Qt.Orientation.Vertical), QSplitter(Qt.Orientation.Vertical)
+        split = QSplitter(Qt.Orientation.Horizontal)
+        for splitter, parts, sizes in ((left, (upper, lower), (300, 400)), (right, (self.panel, self.preview), (300, 400)), (split, (left, right), (400, 700))):
+            for i, part in enumerate(parts):
+                splitter.addWidget(part)
+                splitter.setStretchFactor(i, sizes[i])
+            splitter.setSizes(sizes)
+            splitter.setChildrenCollapsible(False)
 
         missing = QWidget()                                         # for a project without a prep.toml
         column = QVBoxLayout(missing)
@@ -269,6 +269,7 @@ class PrepTab(QWidget):
         self._show_status()
         self._show_stage()
         self.show_saved()
+        self.preview.show_project(project)
         self.refresh()
 
     def create_prep(self):
@@ -325,6 +326,15 @@ class PrepTab(QWidget):
                         w.setToolTip(s.help)
                     form.addRow(label, field)
                 column.addLayout(form)
+            elif stage.own:
+                column.addWidget(QLabel("Not made in this project: your own file is used. Pick it here, or add this stage to have one made."))
+                field = self.fields[stage.own] = PathField(stage.label, VECTOR_FILTER)
+                field.show_setting(self.project, self.project.get(stage.own))
+                field.changed.connect(lambda value, key=stage.own: self._set_own(key, value))
+                form = QFormLayout()
+                form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+                form.addRow("Your file", field)
+                column.addLayout(form)
             else:
                 column.addWidget(QLabel("Not used in this project."))
         column.addStretch(1)
@@ -334,6 +344,12 @@ class PrepTab(QWidget):
     def _set(self, key, value):
         self.project.set(key, value, "prep", self.stage.name)
         self.changed.emit()
+
+    def _set_own(self, key, value):
+        self.project.set(key, value, section="paths")
+        self.changed.emit()
+        self._show_status()
+        self.preview.refresh()
 
     def add_stage(self):
         stage = self.stage
@@ -365,6 +381,7 @@ class PrepTab(QWidget):
         self.changed.emit()
         self._show_stage()
         self._show_status()
+        self.preview.refresh()
 
     # ---------------------------------------------------------------- files
     def _interim(self, name):
@@ -402,7 +419,7 @@ class PrepTab(QWidget):
             if self.project is None or not self.project.has("prep"):
                 state, text = None, ""
             elif not self._in_use(s):
-                state, text = None, "not used"
+                state, text = (None, "not used") if not s.own else (None, "your own file") if self.project.get(s.own) else ("problem", "no file picked yet")
             elif status is None or status["state"] == "off":
                 state, text = None, "checking..." if self._check else "not known"
             else:
@@ -475,6 +492,7 @@ class PrepTab(QWidget):
         check.deleteLater()
         self._show_status()
         self.show_saved()
+        self.preview.refresh()
         if todo and ok:
             self._start(*todo)
         self._show_running()
@@ -504,7 +522,7 @@ class PrepTab(QWidget):
             if all(self.status[s]["state"] == "current" for s in stages):
                 self._say("Nothing to run.\n" if left_out else "Everything is up to date.\n")
                 return
-            replaced = [s for s in stages if self.status[s]["edited"] and self.status[s]["state"] != "current"]
+            replaced = [s for s in stages if self.status[s]["edited"] and self.status[s]["state"] != "current" and not BY_NAME[s].meant_to_be_edited]
         else:
             stages, status = [stage], self.status[stage]
             if status["state"] in ("off", "problem", "waiting"):
@@ -516,11 +534,13 @@ class PrepTab(QWidget):
         if replaced:
             files = " and ".join(BY_NAME[s].result for s in replaced)
             if not self.window_.ask(f"{files}: edited by hand since the stage made it.",
-                                    "Running the stage again throws those changes away. To keep them, draw them in the stage's hand edits file instead.",
+                                    "Running the stage again throws those changes away." +
+                                    ("" if stage == "tile_grid" else " To keep them, draw them in the stage's hand edits file instead."),
                                     "Overwrite"):
                 return
             args += ["--overwrite-edits-of", ",".join(replaced)]
         self._at = None
+        self.preview.pause()
         self._run = p = PrepProcess(self.project.folder / FILES["prep"], ["--only", ",".join(stages), *args], self)
         p.text.connect(self._say)
         p.event.connect(self._progress)
@@ -548,6 +568,7 @@ class PrepTab(QWidget):
         if not ok:
             self._say("\nStopped by an error, see above.\n")
         self._say("\n")
+        self.preview.resume()
         self._show_running()
         self.check()
 
@@ -565,6 +586,7 @@ class PrepTab(QWidget):
                 p.stop()
                 p.deleteLater()
         self._check = self._run = self._todo = None
+        self.preview.resume()
         self._show_running()
 
     def _say(self, text):

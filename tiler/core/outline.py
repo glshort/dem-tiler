@@ -1,0 +1,200 @@
+"""The outline of the whole map (the ocean border), made from the land: a smooth line some way off the coast that bridges bays and straits.
+
+Buffer out, buffer part of the way back, simplify, round the corners. That alone also rounds the places where a coast meets a surveyed
+border (Alaska and Canada along 141 W): the outline would cut the corner instead of following the border right up to the sea. So long
+straight stretches of the land's own outline are looked up first, and there the map edge is exactly parallel to them, with sharp corners.
+
+Everything here is in metres on the map."""
+import numpy as np
+import shapely
+from shapely.geometry import LineString, Point, Polygon
+from shapely.ops import substring
+
+MAX_TURN_DEG = 5.0                 # edges that turn less than this still count as one straight line (a parallel is slightly curved on most maps)
+CORNER_SHARE = 0.3                 # a line's end is a corner if the land turns away there (by about 22 degrees or more), see _corner
+
+
+def polygons(g):
+    return [p for p in shapely.get_parts(g) if p.geom_type == "Polygon" and not p.is_empty]
+
+
+def smooth_line(points, passes):
+    """Chaikin corner cutting of an open line; its two ends stay where they are."""
+    p = np.asarray(points, dtype=float)
+    for _ in range(passes):
+        if len(p) < 3:
+            break
+        a, b = p[:-1], p[1:]
+        cut = np.stack([0.75 * a + 0.25 * b, 0.25 * a + 0.75 * b], axis=1).reshape(-1, 2)
+        p = np.vstack([p[:1], cut[1:-1], p[-1:]])
+    return p
+
+
+def straight_lines(land, min_length):
+    """Long straight stretches of the land's outline, as lines with the land on their left. land: already simplified."""
+    out = []
+    for poly in polygons(land):
+        c = shapely.get_coordinates(shapely.geometry.polygon.orient(poly).exterior)[:-1]
+        if len(c) < 3 or poly.length < min_length:
+            continue
+        d = np.roll(c, -1, axis=0) - c
+        length, angle = np.hypot(*d.T), np.degrees(np.arctan2(d[:, 1], d[:, 0]))
+        long = length >= min_length / 4                   # a coast that only happens to run straight is made of short edges
+        turn = np.abs((angle - np.roll(angle, 1) + 180) % 360 - 180)
+        joined = long & np.roll(long, 1) & (turn <= MAX_TURN_DEG)             # edge i goes on from edge i - 1
+        starts = np.flatnonzero(long & ~joined)
+        for i in starts:
+            n = 1
+            while n < len(c) and joined[(i + n) % len(c)]:
+                n += 1
+            line = LineString(c[[(i + k) % len(c) for k in range(n + 1)]])
+            if line.length >= min_length:
+                out.append(line)
+    return out
+
+
+def _side(line, dist):
+    """The strip along the right-hand side (away from the land) of a line."""
+    return shapely.buffer(line, -dist, single_sided=True, join_style="mitre", cap_style="flat")
+
+
+def _extend(line, start, end):
+    """The line made longer, straight on, at its start and end."""
+    c = shapely.get_coordinates(line)
+    a, b = c[0] - c[1], c[-1] - c[-2]
+    first, last = c[0] + a / np.hypot(*a) * start, c[-1] + b / np.hypot(*b) * end
+    return LineString(np.vstack([first[None], c, last[None]] if start and end else [first[None], c] if start else [c, last[None]] if end else [c]))
+
+
+def _corner(line, plain, margin):
+    """(True/False at the start, at the end): does the land turn away there? Measured where the map edge would go on straight."""
+    out = []
+    c = shapely.get_coordinates(line)
+    for before, end, right in ((c[1], c[0], -1), (c[-2], c[-1], 1)):      # seen from the line, "away from the land" is left of its start
+        u = (end - before) / np.hypot(*(end - before))
+        away = np.array([u[1], -u[0]]) * right
+        out.append(plain.distance(Point(end + (u + away) * margin)) > CORNER_SHARE * margin)
+    return tuple(out)
+
+
+def _free_part(line, plain, margin, tol, reach):
+    """(from, to) along the line: the longest part where the buffered land does not reach past the parallel line, for instance because other
+    land joins there (the Alaskan panhandle)."""
+    beyond = polygons(plain.intersection(_side(line, reach).difference(_side(line, margin + 2 * tol))))
+    busy = []
+    for p in beyond:
+        if p.area < tol * tol:                            # rounding
+            continue
+        at = [line.project(Point(q)) for q in shapely.get_coordinates(shapely.segmentize(p.exterior, margin / 4))]
+        busy.append((min(at), max(at)))
+    best, at = (0.0, 0.0), 0.0
+    for a, b in sorted(busy) + [(line.length, line.length)]:
+        if a - at > best[1] - best[0]:
+            best = (at, a)
+        at = max(at, b)
+    return 0.0 if best[0] < tol else best[0], line.length if best[1] > line.length - tol else best[1]
+
+
+def _smooth_outline(poly, pinned, simplify, passes):
+    """Simplify and round the outline, except where it runs along the pinned lines."""
+    c = shapely.get_coordinates(poly.exterior)[:-1]
+    n = len(c)
+    if not pinned:
+        fixed = np.zeros(n, dtype=bool)
+    else:
+        lines = shapely.union_all(pinned)
+        mid = (c + np.roll(c, -1, axis=0)) / 2
+        near = shapely.distance(lines, shapely.points(c)) < 1.0
+        fixed = near & np.roll(near, -1) & (shapely.distance(lines, shapely.points(mid)) < 1.0)      # edge i, from point i to i + 1
+    if not fixed.any():
+        # cut open at the two points farthest apart, so the result doesn't depend on where the ring happens to start
+        i = int(np.argmin(c[:, 0]))
+        j = int(np.argmax(np.hypot(*(c - c[i]).T)))
+        ring = np.roll(c, -i, axis=0)
+        j = (j - i) % n
+        simple = [shapely.get_coordinates(LineString(p).simplify(simplify)) for p in (ring[:j + 1], np.vstack([ring[j:], ring[:1]]))]
+        p = np.vstack([simple[0][:-1], simple[1][:-1]])
+        for _ in range(passes):
+            q = np.roll(p, -1, axis=0)
+            p = np.stack([0.75 * p + 0.25 * q, 0.25 * p + 0.75 * q], axis=1).reshape(-1, 2)
+        return Polygon(p)
+    first = int(np.flatnonzero(fixed & ~np.roll(fixed, 1))[0])        # start at the beginning of a pinned stretch
+    c, fixed = np.roll(c, -first, axis=0), np.roll(fixed, -first)
+    c = np.vstack([c, c[:1]])
+    out, i = [], 0
+    while i < n:
+        j = i
+        while j < n and fixed[j] == fixed[i]:
+            j += 1
+        piece = c[i:j + 1]
+        if not fixed[i] and len(piece) > 2:
+            piece = smooth_line(shapely.get_coordinates(LineString(piece).simplify(simplify)), passes)
+        out.append(piece[:-1])
+        i = j
+    return Polygon(np.vstack(out))
+
+
+def map_outline(land, margin, close, simplify, passes, min_straight, tol, min_part=0.0):
+    """land -> (outline, report). margin: from the coast to the outline; close: bays and straits up to twice this wide are bridged;
+    simplify, passes: smoothing; min_straight: shortest straight border to follow exactly (0 = none); tol: how far from straight it may be;
+    min_part: separate pieces of the map with less than this share of the land are left out.
+    report: dict with dropped (outlines left out) and straight (the straight map edges)."""
+    land = shapely.union_all(shapely.make_valid(shapely.simplify(np.asarray(polygons(land), dtype=object), tol)))
+
+    def grown(g):
+        solid = np.asarray([Polygon(p.exterior) for p in polygons(g)], dtype=object)
+        # one by one: ten times as fast as the whole land at once
+        return shapely.union_all(polygons(shapely.buffer(shapely.union_all(shapely.buffer(solid, margin + close)), -close)))
+    plain = grown(land)
+    parts = [Polygon(p.exterior) for p in polygons(plain)]
+    shares = [land.intersection(p).area / land.area for p in parts]
+    keep = [s >= min_part or s == max(shares) for s in shares]
+    dropped = [p for p, k in zip(parts, keep) if not k]
+    if dropped:
+        land = shapely.union_all([p for p in polygons(land) if not any(d.intersects(p) for d in dropped)])
+        plain = grown(land)
+
+    report = {"dropped": dropped, "straight": []}
+    strips, cuts, bands, pinned = [], [], [], []
+    width = 2.5 * margin                                  # how far the land is continued past a straight border
+    for line in straight_lines(land, min_straight) if min_straight > 0 else []:
+        at = _corner(line, plain, margin)
+        a, b = _free_part(line, plain, margin, tol, width + 1.2 * margin)
+        # the land continued past the border must not change the outline where other land joins
+        s0 = 0.0 if at[0] and a == 0 else None
+        s1 = line.length if at[1] and b == line.length else None
+        gap = 2 * close + margin
+        if s0 is not None and s1 is not None:
+            strip = (s0, s1)
+        elif s0 is not None:
+            strip = (s0, b - gap)
+        elif s1 is not None:
+            strip = (a + gap, s1)
+        else:
+            strip = (0, 0)
+        if b - a < min_straight / 2:
+            continue
+        sharp = strip[1] - strip[0] >= margin
+        if sharp:
+            strips.append(_side(substring(line, *strip), width))
+        used = substring(line, a, b)
+        longer = _extend(used, 1.5 * margin if sharp and s0 is not None else 0, 1.5 * margin if sharp and s1 is not None else 0)
+        cuts.append(_side(longer, width + 1.2 * margin).difference(_side(longer, margin)))
+        bands.append(_side(used, margin))
+        pinned.append(shapely.offset_curve(longer, -margin, join_style="mitre"))
+    raw = grown(shapely.union_all([land, *strips])) if strips else plain
+    if cuts:
+        raw = shapely.union_all([raw, *bands]).difference(shapely.union_all(cuts))
+        # crumbs of the continued land outside the cut
+        raw = shapely.union_all([p for p in polygons(raw) if p.intersects(land)])
+    outline = []
+    for p in polygons(raw):
+        s = _smooth_outline(Polygon(p.exterior), pinned, simplify, passes)
+        outline += [Polygon(q.exterior) for q in polygons(s if s.is_valid else shapely.make_valid(s)) if q.intersects(land)]
+    outline = shapely.remove_repeated_points(shapely.union_all(outline), 0.01)
+    edge = outline.boundary
+    for line in pinned:
+        on_edge = shapely.line_merge(shapely.intersection(line, shapely.buffer(edge, 1.0)))
+        pieces = [q for q in shapely.get_parts(on_edge) if q.length > margin]
+        report["straight"] += pieces
+    return outline, report

@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]   # repository folder
+from tiler.core import common
 from tiler.core.common import crs_label, file_bytes_id, map_extent_m, utf8_output, vector_id
 from tiler.core.config import load_config
 
@@ -633,27 +634,11 @@ def from_final(g_mm, rot, shift):
 
 
 def pick_id_field(cfg, job):
-    cols = [c for c in job.grid.columns if c != job.grid.geometry.name]
-    if cfg.TILE_ID_FIELD:
-        if cfg.TILE_ID_FIELD not in cols:
-            raise ValueError(f"TILE_ID_FIELD {cfg.TILE_ID_FIELD!r} not found; grid columns are {cols}")
-        return cfg.TILE_ID_FIELD
-    lower = {str(c).lower(): c for c in cols}
-    for cand in ("tile_id", "tileid", "tile_no", "tile", "grid_id", "id", "fid"):
-        if cand in lower:
-            return lower[cand]
-    return None
+    return common.tile_id_column([c for c in job.grid.columns if c != job.grid.geometry.name], cfg.TILE_ID_FIELD)
 
 
 def tile_label(job, idx):
-    if job.id_field is None:
-        return str(idx + 1)
-    v = job.grid.at[idx, job.id_field]
-    if pd.isna(v):
-        return str(idx + 1)
-    if isinstance(v, (float, np.floating)) and float(v).is_integer():
-        v = int(v)
-    return str(v)
+    return common.tile_label(None if job.id_field is None else job.grid.at[idx, job.id_field], idx)
 
 
 def _safe_name(label):

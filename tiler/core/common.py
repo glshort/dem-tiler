@@ -58,6 +58,29 @@ def crs_label(crs):
     return f"EPSG:{epsg} ({crs.name})" if epsg else crs.name
 
 
+def tile_id_column(columns, wanted=None):
+    """The column of the tile grid that names the tiles: `wanted` (TILE_ID_FIELD) or a usual name; None if there is none."""
+    if wanted:
+        if wanted not in columns:
+            raise ValueError(f"TILE_ID_FIELD {wanted!r} not found; grid columns are {columns}")
+        return wanted
+    lower = {str(c).lower(): c for c in columns}
+    for cand in ("tile_id", "tileid", "tile_no", "tile", "grid_id", "id", "fid"):
+        if cand in lower:
+            return lower[cand]
+    return None
+
+
+def tile_label(value, idx):
+    """A tile's name from its value in that column, or else its place in the file."""
+    import pandas as pd
+    if pd.isna(value):
+        return str(idx + 1)
+    if isinstance(value, float) and value.is_integer():      # numpy's float64 is a float too
+        value = int(value)
+    return str(value)
+
+
 def map_extent_m(ocean_path, crs):
     """(width, height) in projected metres of the ocean border's bounding box (map axes: x east, y north)."""
     import geopandas as gpd

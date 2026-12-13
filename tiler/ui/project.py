@@ -18,13 +18,15 @@ OPTIONAL_STAGES = ROOT / "configs" / "prep_optional.toml"
 _HEADING = r"(?m)^(?=# -{10,} stage)"        # the comment line each stage starts with
 
 # optional prep stages: the setting in project.toml that points the tiler at the result, and the result's name
-STAGE_RESULTS = {"unmapped": ("UNMAPPED_PATH", "unmapped_mask.gpkg"), "all_veg": ("ALL_VEG_PATH", "all_veg_mask.gpkg"),
+STAGE_RESULTS = {"ocean_border": ("OCEAN_PATH", "ocean_border.gpkg"), "tile_grid": ("GRID_PATH", "tile_grid.gpkg"),
+                 "unmapped": ("UNMAPPED_PATH", "unmapped_mask.gpkg"), "all_veg": ("ALL_VEG_PATH", "all_veg_mask.gpkg"),
                  "forest": ("FOREST_PATH", "forest_mask.gpkg"), "ice": ("SURFACE_ICE_PATH", "ice_mask.gpkg"),
                  "water": ("SURFACE_WATER_PATH", "water_mask.gpkg")}
-STAGE_ORDER = ("land_mask", "unmapped", "dem", "all_veg", "forest", "ice", "water")
+STAGE_ORDER = ("ocean_border", "land_mask", "unmapped", "dem", "all_veg", "forest", "ice", "water", "tile_grid")
 
 # what a new project starts with besides the defaults: the prep stages write these files, so their names are known
 NEW_PROJECT_VALUES = {"DEM_PATH": "interim/dem.tif", "LAND_MASK_PATH": "interim/land_mask.gpkg", "OUTPUT_FOLDER": "tiles"}
+MADE_UNLESS_GIVEN = ("ocean_border", "tile_grid")     # stages a project starts with as long as it has no file of its own
 
 _RESERVED = {"con", "prn", "aux", "nul", *(f"{p}{i}" for p in ("com", "lpt") for i in range(1, 10))}
 
@@ -106,6 +108,7 @@ class Project:
         project = cls(folder)
         for key, value in NEW_PROJECT_VALUES.items():
             project.set(key, value)
+        project.add_missing_stages()
         project.save()
         return project
 
@@ -126,6 +129,13 @@ class Project:
         except OSError as e:
             raise ProjectError(f"{path} can't be created: {e}")
         self._text["prep"], self._doc["prep"] = text, tomlkit.parse(text)
+        self.add_missing_stages()
+
+    def add_missing_stages(self):
+        """Have an ocean border and a tile grid made, if the project has none."""
+        for stage in MADE_UNLESS_GIVEN:
+            if not self.get(STAGE_RESULTS[stage][0]):
+                self.add_stage(stage)
 
     def _section(self, key, which):
         return next((t for t in self._doc[which].values() if isinstance(t, dict) and key in t), None)

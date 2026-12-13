@@ -22,8 +22,10 @@ class Stage(NamedTuple):
     result: str                    # files in INTERIM_FOLDER
     changes: str
     settings: tuple
-    after: tuple = ("land_mask",)  # stages whose results it reads
+    after: tuple = ("ocean_border", "land_mask")   # stages whose results it reads
     optional: bool = True
+    own: str = ""                  # setting in project.toml for a file of your own, used when the stage is not
+    meant_to_be_edited: bool = False   # a hand-edited result is kept when the stage is out of date
 
 
 CHOICES = {"resampling": ("average", "bilinear", "cubic", "cubic_spline", "lanczos", "nearest", "med", "mode", "min", "max")}
@@ -57,6 +59,18 @@ def _cover(prefix):
 
 
 STAGES = (
+    Stage("ocean_border", "Ocean border", "The outline of the whole map: a smooth line around the land polygons of the land mask, which bridges bays "
+          "and follows straight land borders exactly. You can change the result by hand. Sizes are on the print.",
+          "ocean_border.gpkg", "ocean_border_debug.gpkg",
+          (Setting("OCEAN_MARGIN_MM", "Distance from the coast", "number", "", "mm"),
+           Setting("OCEAN_CLOSE_GAPS_MM", "Bridge bays", "number", "Bays and straits up to twice this wide are bridged", "mm", "none"),
+           Setting("OCEAN_SMOOTH_MM", "Even out bends below", "number", "Smaller bends in the line disappear", "mm", "none"),
+           Setting("OCEAN_SMOOTH_PASSES", "Smoothing passes", "whole", "Each pass rounds the corners and doubles the points", "", "none", maximum=6),
+           Setting("OCEAN_STRAIGHT_MIN_MM", "Follow straight borders from", "number",
+                   "Where the land ends in a straight line at least this long, the border runs exactly parallel to it, with sharp corners", "mm", "never"),
+           Setting("OCEAN_MIN_PART_PERCENT", "Leave out parts below", "number", "Far-off islands with less than this share of the land are left out",
+                   "% of the land", "keep all", maximum=100),
+           _edits("OCEAN")), after=(), own="OCEAN_PATH", meant_to_be_edited=True),
     Stage("land_mask", "Land mask", "What is land and what is sea: the land polygons, clipped to the ocean border.",
           "land_mask.gpkg", "land_mask_debug.gpkg",
           (Setting("LAND_SOURCE", "Land polygons", "vector", "A coastline file"),
@@ -64,7 +78,7 @@ STAGES = (
            Setting("LAND_MIN_ISLAND_KM2", "Smallest island", "number", "Smaller islands are dropped", "km²", "keep all"),
            Setting("LAND_FILL_HOLES_KM2", "Fill holes below", "number", "Smaller holes (lagoons, lakes) are filled", "km²", "none"),
            Setting("LAND_CLIP_PAD_KM", "Margin", "number", "Land is kept up to this far outside the ocean border", "km"),
-           _edits("LAND")), after=(), optional=False),
+           _edits("LAND")), after=("ocean_border",), optional=False),
     Stage("unmapped", "Unmapped land", "Neighbouring land that is on the map but not its subject: real terrain in one plain colour. It is fitted "
           "to the land mask, which wins where the two overlap.",
           "unmapped_mask.gpkg", "unmapped_mask_debug.gpkg",
@@ -83,7 +97,7 @@ STAGES = (
            Setting("DEM_RESAMPLING", "Resampling", "resampling", "Average is best when the source is finer than the print"),
            Setting("DEM_FILL_MAX_DIST_KM", "Fill holes up to", "number", "Holes are filled up to this far from the nearest data", "km"),
            Setting("DEM_FILL_SMOOTHING", "Smoothing passes", "whole", "Over the filled cells only; none leaves streaks in big holes", "", "none", maximum=100)),
-          after=("land_mask", "unmapped"), optional=False),
+          after=("ocean_border", "land_mask", "unmapped"), optional=False),
     Stage("all_veg", "All vegetation", "Everything green, forest included, as smooth patches from a land cover raster.",
           "all_veg_mask.gpkg", "all_veg_mask_debug.gpkg", _cover("ALL_VEG")),
     Stage("forest", "Forest", "Forest as smooth patches from a land cover raster, painted over the other vegetation.",
@@ -104,6 +118,13 @@ STAGES = (
            Setting("WATER_FILL_HOLES_KM2", "Fill islands below", "number", "Smaller islands are filled", "km²", "none"),
            Setting("WATER_GROW_M", "Widen", "number", "On each side, so rivers show on the print", "m", "none"),
            _edits("WATER"))),
+    Stage("tile_grid", "Tile grid", "A first grid: even rows and columns over the ocean border, as few tiles as fit on the target printer. Move its lines "
+          "in QGIS as you like: your version is kept.",
+          "tile_grid.gpkg", "tile_grid_debug.gpkg",
+          (Setting("GRID_TILE_MARGIN_MM", "Margin on the plate", "number", "Free space around a tile, on every side", "mm", "none"),
+           Setting("GRID_JOIN_BELOW_PERCENT", "Join pieces below", "number", "Smaller pieces are joined to a neighbour where that still fits",
+                   "% of a full tile", "never", maximum=100)),
+          after=("ocean_border",), own="GRID_PATH", meant_to_be_edited=True),
 )
 BY_NAME = {s.name: s for s in STAGES}
 

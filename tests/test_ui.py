@@ -11,13 +11,13 @@ import pytest
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
 
-from synthetic import ROOT, make_project, tomllib
+from synthetic import CENTRE, ROOT, make_project, tomllib
 from tiler.core import prep_inputs
 from tiler.core.config import load_config, read_toml
 from tiler.core.prep_inputs import load_config as load_prep_config
 from tiler.ui.main_window import MainWindow
 from tiler.ui.printers import PRINTERS, current_printer
-from tiler.ui.project import OPTIONAL_STAGES, STAGE_RESULTS, Project, ProjectError, list_projects
+from tiler.ui.project import MADE_UNLESS_GIVEN, OPTIONAL_STAGES, STAGE_RESULTS, Project, ProjectError, list_projects
 from tiler.ui.stages import STAGES
 
 
@@ -64,8 +64,10 @@ def test_new_project_works_with_the_core(tmp_path):
     text = (p.folder / "project.toml").read_text(encoding="utf-8")
     assert text.startswith("# Nové místo: Tiler configuration") and "what a new project" not in text
     make_project(tmp_path / "map")
-    for key, value in (("CRS", 3338), ("PRINT_SIZE_MM", 80.0), ("OCEAN_PATH", p.to_setting(tmp_path / "map" / "ocean_border.gpkg"))):
+    for key, value in (("CRS", 3338), ("PRINT_SIZE_MM", 80.0)):
         p.set(key, value)
+    p.remove_stage("ocean_border")
+    p.set("OCEAN_PATH", p.to_setting(tmp_path / "map" / "ocean_border.gpkg"))
     p.set("LAND_SOURCE", "../map/land_source.gpkg", "prep")
     p.set("DEM_SOURCES", ["../map/dem_source.tif"], "prep")
     p.save()
@@ -101,14 +103,13 @@ def test_create_edit_save_reopen(window, tmp_path):
     assert "Alaska Albers" in tab.crs_note.text()
     tab.size.setValue(80)
     tab.axis.setCurrentIndex(1)
-    tab.ocean.edit.setText("ocean.gpkg")
-    assert tab.ocean.note.text() == "not found" and window.isWindowModified()
+    assert window.isWindowModified()
     assert window.save() and not window.isWindowModified()
     window.close_project()
     assert window.list.count() == 1 and window.project is None
 
     window.open_project(tmp_path / "projects" / "Island")
-    assert (tab.crs.text(), tab.size.value(), tab.axis.currentData(), tab.ocean.edit.text()) == ("3338", 80, "width", "ocean.gpkg")
+    assert (tab.crs.text(), tab.size.value(), tab.axis.currentData()) == ("3338", 80, "width")
     assert window.project.get("CRS") == 3338 and not window.isWindowModified()
     assert window.errors == []
 
@@ -206,8 +207,15 @@ def test_stage_texts_match_the_core():
 def test_add_and_remove_stages(tmp_path):
     for f in ("project.toml", "prep.toml"):
         (tmp_path / f).write_bytes((ROOT / "projects" / "alaska" / f).read_bytes().replace(b"\r\n", b"\n"))
+    p = Project(tmp_path)                                            # Alaska may be using these two or not: start with its own files
+    for stage, own in (("ocean_border", "ocean_border.gpkg"), ("tile_grid", "alaska_tiles.gpkg")):
+        if p.has_stage(stage):
+            p.remove_stage(stage)
+        p.set(STAGE_RESULTS[stage][0], own)
+    p.save()
     original = (tmp_path / "prep.toml").read_text(encoding="utf-8")
-    for stage, (key, _) in STAGE_RESULTS.items():                    # one at a time: only lines are gone, the other sections stay the same
+    in_use = [s for s in STAGE_RESULTS if s not in MADE_UNLESS_GIVEN]
+    for stage, key in ((s, STAGE_RESULTS[s][0]) for s in in_use):    # one at a time: only lines are gone, the other sections stay the same
         p = Project(tmp_path)
         p.remove_stage(stage)
         text = p._doc["prep"].as_string()
@@ -216,15 +224,16 @@ def test_add_and_remove_stages(tmp_path):
         assert all(line in rest for line in text.splitlines())
         assert ("stages 4 and 5" in text) and (stage == "ice") == ("stage 6" not in text)
     p = Project(tmp_path)
-    for stage in STAGE_RESULTS:
+    for stage in in_use:
         p.remove_stage(stage)
     assert "stages 4 and 5" not in p._doc["prep"].as_string()
-    for stage in ("water", "forest", "unmapped", "ice", "all_veg"):
+    for stage in ("tile_grid", "water", "forest", "ocean_border", "unmapped", "ice", "all_veg"):
         p.add_stage(stage)
     p.save()
     with open(tmp_path / "prep.toml", "rb") as fh:
         saved = tomllib.load(fh)
-    assert list(saved) == ["general", "land_mask", "unmapped", "dem", "all_veg", "forest", "ice", "water"]
+    assert list(saved) == ["general", "ocean_border", "land_mask", "unmapped", "dem", "all_veg", "forest", "ice", "water", "tile_grid"]
+    assert p.get("OCEAN_PATH") == "ocean_border.gpkg" and not p.tiler_uses("ocean_border")       # their own file stays until asked
     assert saved["water"]["WATER_SOURCE"] == "" and p.get("SURFACE_WATER_PATH") == "interim/water_mask.gpkg"
     p.set("SURFACE_ICE_PATH", "my_ice.gpkg")                         # someone's own file: not touched
     assert p.tiler_uses("ice") is False
@@ -280,7 +289,7 @@ def test_run_from_the_prep_tab(window, prep_tab, tmp_path):
     labels = set()
     tab.run()
     tab.wait(lambda: labels.add(tab.progress_text.text()) or tab.idle())
-    assert {tab.items[s.name].text(1) for s in STAGES} == {"up to date", "not used"} and "Done in" in tab.log.toPlainText()
+    assert {tab.items[s.name].text(1) for s in STAGES} == {"up to date", "not used", "your own file"} and "Done in" in tab.log.toPlainText()
     assert "\x1e" not in tab.log.toPlainText() and {"Land mask", "Forest"} <= labels
     assert tab.buttons["result"].isEnabled() and tab.buttons["run"].text() == "Run again"
     tab.run()
@@ -333,7 +342,7 @@ def test_stop(window, prep_tab, tmp_path):
     assert tab.items["dem"].text(1) == "up to date" and tab.items["water"].text(1) == "not run yet"
     tab.run()
     tab.wait(tab.idle)
-    assert {tab.items[s.name].text(1) for s in STAGES} == {"up to date", "not used"}
+    assert {tab.items[s.name].text(1) for s in STAGES} == {"up to date", "not used", "your own file"}
 
 
 def test_settings_of_the_stages(window, prep_tab):
@@ -395,11 +404,12 @@ def test_prep_of_a_new_project(window, app, tmp_path):
     wait()
     assert tab.note.text() == "CRS is not set in project.toml" and tab.items["dem"].text(1) == "not known"
     make_project(tmp_path / "map")
-    for key, value in (("CRS", 3338), ("PRINT_SIZE_MM", 80.0), ("OCEAN_PATH", "../../map/ocean_border.gpkg")):
+    for key, value in (("CRS", 3338), ("PRINT_SIZE_MM", 80.0)):
         window.project.set(key, value)
     assert window.save()
     wait()
-    assert tab.items["land_mask"].text(1) == "LAND_SOURCE is not set in the prep config" and tab.note.isHidden()
+    assert tab.items["ocean_border"].text(1) == "LAND_SOURCE is not set in the prep config" and tab.note.isHidden()
+    assert tab.items["tile_grid"].text(1) == "waiting for Ocean border"
 
     (window.project.folder / "prep.toml").unlink()
     window.open_project(window.project.folder)
@@ -407,6 +417,74 @@ def test_prep_of_a_new_project(window, app, tmp_path):
     tab.create_prep()
     assert tab.pages.currentIndex() == 0 and (window.project.folder / "prep.toml").is_file() and not window.isWindowModified()
     tab.stop()
+
+
+def test_border_and_grid_are_made_unless_given(window, prep_tab, tmp_path):
+    """A project with its own files uses them; the stages can take over, and a refined grid stays when it gets out of date."""
+    tab, project = prep_tab, window.project
+    assert tab.items["ocean_border"].text(1) == tab.items["tile_grid"].text(1) == "your own file"
+    select(tab, "tile_grid")
+    assert tab.fields["GRID_PATH"].edit.text() == "tiles.gpkg"
+    tab.fields["GRID_PATH"].edit.setText("")
+    assert tab.items["tile_grid"].text(1) == "no file picked yet" and project.get("GRID_PATH") == ""
+    tab.add_stage()
+    select(tab, "ocean_border")
+    window.ask = lambda *a: True                                     # use the result instead of the own file
+    tab.add_stage()
+    assert project.get("OCEAN_PATH") == "interim/ocean_border.gpkg" and project.get("GRID_PATH") == "interim/tile_grid.gpkg"
+    window.ask = lambda *a: pytest.fail("unexpected question")
+    tab.run()
+    tab.wait(tab.idle)
+    assert {tab.items[s.name].text(1) for s in STAGES} == {"up to date", "not used"}, tab.log.toPlainText()
+
+    path = project.folder / "interim" / "tile_grid.gpkg"
+    grid = gpd.read_file(path)
+    grid.assign(geometry=grid.translate(10)).to_file(path, layer="tile_grid", driver="GPKG")
+    select(tab, "tile_grid")
+    tab.fields["GRID_TILE_MARGIN_MM"].setValue(7)
+    tab.run()                                                        # no question: kept
+    tab.wait(tab.idle)
+    assert "hand-edited tile_grid.gpkg is kept" in tab.log.toPlainText() and tab.items["tile_grid"].text(1) == "out of date, edited by hand"
+    assert gpd.read_file(path).total_bounds[0] == pytest.approx(grid.total_bounds[0] + 10)
+    window.ask = lambda *a: True
+    tab.run("tile_grid")                                             # asked for: a new one
+    tab.wait(tab.idle)
+    assert tab.items["tile_grid"].text(1) == "up to date" and window.errors == []
+
+
+def test_preview(window, prep_tab):
+    """The map shows the files the tiler will use: some at the start, others once switched on, and again when a file changes."""
+    tab, view, interim = prep_tab, prep_tab.preview, window.project.folder / "interim"
+    tab.wait(lambda: not view.busy)
+    assert set(view.items) == {"ocean_border", "tile_grid"} and not view.boxes["land_mask"].isEnabled()       # the rest isn't made yet
+    assert [t.text() for t in view.items["tile_grid"].childItems()] == ["1", "2", "3", "4"]
+    assert view.items["ocean_border"].boundingRect().width() == pytest.approx(40_000, rel=0.01)
+    tab.run()
+    tab.wait(lambda: tab.idle() and not view.busy)
+    assert set(view.items) == {"ocean_border", "tile_grid", "land_mask"} and view.note.isHidden()
+    land = view.items["land_mask"]
+    assert land.boundingRect().center().y() == pytest.approx(-CENTRE[1], abs=200)         # north is up
+    for name in ("dem", "water", "forest"):
+        assert not view.boxes[name].isChecked() and view.boxes[name].isEnabled()
+        view.boxes[name].setChecked(True)
+    tab.wait(lambda: not view.busy)
+    assert {"dem", "water", "forest"} <= set(view.items) and view.errors == {} and view.items["land_mask"] is land
+    x0, x1 = view.items["dem"].sceneTransform().mapRect(view.items["dem"].boundingRect()).getCoords()[::2]
+    assert (x0 + x1) / 2 == pytest.approx(CENTRE[0], abs=500)
+    view.boxes["forest"].setChecked(False)
+    assert not view.items["forest"].isVisible() and not window.isWindowModified()
+
+    path = interim / "land_mask.gpkg"                                # changed, as in QGIS
+    gdf = gpd.read_file(path)
+    gdf.assign(geometry=gdf.buffer(-5_000)).to_file(path, layer="land_mask", driver="GPKG")
+    view.refresh()
+    tab.wait(lambda: not view.busy)
+    assert view.items["land_mask"].boundingRect().width() == pytest.approx(land.boundingRect().width() - 10_000, rel=0.02)
+
+    (window.project.folder / "tiles.gpkg").write_text("not a map")
+    view.refresh()
+    tab.wait(lambda: not view.busy)
+    assert "Tile grid can't be shown" in view.note.text() and "tile_grid" not in view.items
 
 
 def test_open_a_result(window, prep_tab, monkeypatch, tmp_path):

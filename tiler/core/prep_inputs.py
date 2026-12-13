@@ -1,4 +1,5 @@
-"""prep_inputs.py: rebuild the tiler's input layers (land mask, unmapped land, DEM, vegetation, glaciers, surface water) from the raw source data.
+"""prep_inputs.py: rebuild the tiler's input layers (land mask, unmapped land, DEM, vegetation, glaciers, surface water) from the raw source data,
+and make an ocean border and a first tile grid if you have none of your own.
 
 Run from the repository folder:
 
@@ -11,8 +12,9 @@ Run from the repository folder:
 
 Each stage writes its result to INTERIM_FOLDER plus a *_debug.gpkg showing what it changed. A stage is skipped when its inputs,
 settings and the outputs of the stages it depends on are unchanged since its last run (recorded in INTERIM_FOLDER/<stage>.sig.json).
-A result you edited by hand is used as it is; a stage that would have to overwrite it stops. Better: draw changes in the edits files
-(LAND_EDITS, UNMAPPED_EDITS, ALL_VEG_EDITS, FOREST_EDITS, ICE_EDITS, WATER_EDITS), which are applied on every run.
+A result you edited by hand is used as it is; a stage that would have to overwrite it stops (the ocean border and the tile grid, which are
+meant to be edited, stay in use instead). Better: draw changes in the edits files
+(OCEAN_EDITS, LAND_EDITS, UNMAPPED_EDITS, ALL_VEG_EDITS, FOREST_EDITS, ICE_EDITS, WATER_EDITS), which are applied on every run.
 """
 import argparse
 import hashlib
@@ -44,6 +46,8 @@ except ModuleNotFoundError:        # Python < 3.11: pip install tomli
 
 ROOT = Path(__file__).resolve().parents[2]   # repository folder
 from tiler.core.coast import ease_coast
+from tiler.core.outline import map_outline
+from tiler.core.tile_grid import largest_tile_mm, make_grid
 from tiler.core.common import parse_crs, crs_label, check_print_settings, print_scale, cell_size_m, map_extent_m, file_bytes_id, utf8_output
 
 _REQUIRED = {
@@ -52,17 +56,20 @@ _REQUIRED = {
     "dem": ("DEM_SOURCES", "DEM_RESAMPLING", "DEM_FILL_MAX_DIST_KM", "DEM_FILL_SMOOTHING"),
 }
 _COVER_KEYS = ("SOURCE", "CLASSES", "RES_M", "MIN_COVER", "MIN_PATCH_KM2", "CLOSE_GAPS_M", "GROW_M", "FILL_HOLES_KM2", "SMOOTH_PASSES")
-_OPTIONAL_STAGES = {"unmapped": ("UNMAPPED_SOURCE", "UNMAPPED_MIN_ISLAND_KM2"),      # required only if the section is there
+_OPTIONAL_STAGES = {"ocean_border": ("OCEAN_MARGIN_MM", "OCEAN_CLOSE_GAPS_MM", "OCEAN_SMOOTH_MM", "OCEAN_SMOOTH_PASSES", "OCEAN_STRAIGHT_MIN_MM",
+                                     "OCEAN_MIN_PART_PERCENT"),
+                    "tile_grid": ("GRID_TILE_MARGIN_MM", "GRID_JOIN_BELOW_PERCENT"),
+                    "unmapped": ("UNMAPPED_SOURCE", "UNMAPPED_MIN_ISLAND_KM2"),      # required only if the section is there
                     "all_veg": tuple(f"ALL_VEG_{k}" for k in _COVER_KEYS),
                     "forest": tuple(f"FOREST_{k}" for k in _COVER_KEYS),
                     "ice": ("ICE_SOURCE", "ICE_MIN_AREA_KM2"),
                     "water": ("WATER_SOURCE", "WATER_MIN_SOURCE_KM2", "WATER_CLOSE_GAPS_M", "WATER_MIN_AREA_KM2", "WATER_FILL_HOLES_KM2",
                               "WATER_GROW_M")}
-_OPTIONAL = ("VERBOSE", "LAND_SOURCE_LAYER", "LAND_EDITS", "UNMAPPED_SOURCE_LAYER", "UNMAPPED_WHERE", "UNMAPPED_EASE_RATIO", "UNMAPPED_EASE_MAX_M",
+_OPTIONAL = ("VERBOSE", "OCEAN_EDITS", "LAND_SOURCE_LAYER", "LAND_EDITS", "UNMAPPED_SOURCE_LAYER", "UNMAPPED_WHERE", "UNMAPPED_EASE_RATIO", "UNMAPPED_EASE_MAX_M",
              "UNMAPPED_EDITS", "DEM_RES_M",
              "ALL_VEG_EDITS", "FOREST_EDITS", "ICE_SOURCE_LAYER", "ICE_EDITS",
              "WATER_SOURCE_LAYER", "WATER_WHERE", "WATER_EDITS")
-_PATH_KEYS = ("BUILD_CONFIG", "INTERIM_FOLDER", "LAND_SOURCE", "LAND_EDITS", "UNMAPPED_SOURCE", "UNMAPPED_EDITS",
+_PATH_KEYS = ("BUILD_CONFIG", "INTERIM_FOLDER", "OCEAN_EDITS", "LAND_SOURCE", "LAND_EDITS", "UNMAPPED_SOURCE", "UNMAPPED_EDITS",
               "ALL_VEG_SOURCE", "ALL_VEG_EDITS", "FOREST_SOURCE", "FOREST_EDITS", "ICE_SOURCE", "ICE_EDITS",
               "WATER_SOURCE", "WATER_EDITS")
 _PATH_LIST_KEYS = ("DEM_SOURCES",)
@@ -140,25 +147,37 @@ def load_config(path):
     C["RIO_CRS"] = RioCRS.from_wkt(C["CRS_WKT"])
     C["NODATA"], C["STEP"] = float(b["NODATA"]), int(b["STEP"])
     C["OCEAN_PATH"] = str((bc.parent / b["OCEAN_PATH"]).resolve())
-    if not os.path.isfile(C["OCEAN_PATH"]):
+    C["BUILD"], C["FIXED_SCALE"], C["DEM_RES_SET"] = b, float(b["SCALE"]) if b.get("SCALE") else None, C["DEM_RES_M"]
+    # made by the ocean_border stage, or your own file
+    C["OCEAN_MADE"] = C["OCEAN_MARGIN_MM"] is not None and Path(C["OCEAN_PATH"]) == (Path(C["INTERIM_FOLDER"]) / "ocean_border.gpkg").resolve()
+    if not C["OCEAN_MADE"] and not os.path.isfile(C["OCEAN_PATH"]):
         raise SystemExit(f"OCEAN_PATH not found: {C['OCEAN_PATH']}")
     check_print_settings(b["PRINT_SIZE_MM"], b["PRINT_SIZE_AXIS"], b["NOZZLE_MM"], b["CELL_NOZZLE_RATIO"])
     for k in ("PRINT_SIZE_MM", "PRINT_SIZE_AXIS", "NOZZLE_MM", "CELL_NOZZLE_RATIO"):
         C[k] = b[k]
-    if b.get("SCALE"):
-        C["SCALE"], C["SCALE_FROM"] = float(b["SCALE"]), "fixed SCALE"
+    C["VERBOSE"] = bool(C["VERBOSE"])
+    set_scale(C)
+    return C
+
+
+def set_scale(C):
+    """Work out what depends on the ocean border: the scale and the DEM's cell size. Both None as long as there is no border yet."""
+    _OCEAN.clear()
+    if not os.path.isfile(C["OCEAN_PATH"]):
+        C["SCALE"] = C["SCALE_FROM"] = C["DEM_RES_M"] = C["RES_FROM"] = None
+        return
+    if C["FIXED_SCALE"]:
+        C["SCALE"], C["SCALE_FROM"] = C["FIXED_SCALE"], "fixed SCALE"
     else:
         C["SCALE"] = print_scale(C["OCEAN_PATH"], C["CRS"], C["PRINT_SIZE_MM"], C["PRINT_SIZE_AXIS"])
         C["SCALE_FROM"] = f"PRINT_SIZE_MM = {C['PRINT_SIZE_MM']:g} ({C['PRINT_SIZE_AXIS']})"
     target = cell_size_m(C["SCALE"], C["NOZZLE_MM"], C["CELL_NOZZLE_RATIO"])
-    if C["DEM_RES_M"]:
-        C["DEM_RES_M"] = float(C["DEM_RES_M"])
+    if C["DEM_RES_SET"]:
+        C["DEM_RES_M"] = float(C["DEM_RES_SET"])
         C["RES_FROM"] = f"fixed DEM_RES_M (print size and nozzle would give {target:g} m)"
     else:
         C["DEM_RES_M"] = target
         C["RES_FROM"] = f"{C['CELL_NOZZLE_RATIO']:g} x {C['NOZZLE_MM']:g} mm nozzle"
-    C["VERBOSE"] = bool(C["VERBOSE"])
-    return C
 
 
 def _check_cover_settings(C, pre):
@@ -264,7 +283,8 @@ _KNOWN_CONTENT = None              # {path: fingerprint} while --status looks ar
 
 
 def content_id(path):
-    """Fingerprint of what a file holds. For a gpkg only the shapes of its layers count: opening one in QGIS changes the file itself."""
+    """Fingerprint of what a file holds. For a gpkg only the shapes of its layers count (and the numbers of tiles): opening one in QGIS
+    changes the file itself."""
     if _KNOWN_CONTENT is None:
         return _content_id(path)
     if str(path) not in _KNOWN_CONTENT:
@@ -278,8 +298,11 @@ def _content_id(path):
     h = hashlib.sha256()
     for layer in sorted(gpd.list_layers(path).name):
         h.update(layer.encode())
-        for wkb in sorted(shapely.to_wkb(g) for g in gpd.read_file(path, layer=layer).geometry if g is not None):
+        gdf = gpd.read_file(path, layer=layer)
+        for wkb in sorted(shapely.to_wkb(g) for g in gdf.geometry if g is not None):
             h.update(wkb)
+        if "tile_id" in gdf:
+            h.update(repr(sorted((str(i), shapely.to_wkb(g)) for i, g in zip(gdf.tile_id, gdf.geometry) if g is not None)).encode())
     return h.hexdigest()
 
 
@@ -337,6 +360,9 @@ def is_current(C, name, plan):
     return _stage_record(C, name).get("sig") == plan.sig and all(Path(p).exists() for p in [plan.out, *plan.others])
 
 
+MEANT_TO_BE_EDITED = ("ocean_border", "tile_grid")      # only a starting point: a hand-edited one is kept, without stopping
+
+
 def stage_is_current(C, name, label, plan, force):
     """True if the stage can be skipped. Stops instead of letting it overwrite a result that was edited by hand since the stage
     wrote it."""
@@ -345,8 +371,11 @@ def stage_is_current(C, name, label, plan, force):
     if is_current(C, name, plan) and not force and not (edited and overwrite):
         info(f"{label}: up to date" + (f" (using your hand-edited {plan.out.name})" if edited else ""))
         return True
+    if edited and not overwrite and not force and name in MEANT_TO_BE_EDITED:
+        info(f"{label}: out of date, but your hand-edited {plan.out.name} is kept as it is (--overwrite-edits-of {name} makes a new one)")
+        return True
     if edited and not overwrite:
-        key = {"land_mask": "LAND_EDITS", "unmapped": "UNMAPPED_EDITS", "all_veg": "ALL_VEG_EDITS", "forest": "FOREST_EDITS",
+        key = {"ocean_border": "OCEAN_EDITS", "land_mask": "LAND_EDITS", "unmapped": "UNMAPPED_EDITS", "all_veg": "ALL_VEG_EDITS", "forest": "FOREST_EDITS",
                "ice": "ICE_EDITS", "water": "WATER_EDITS"}.get(name)
         raise SystemExit(f"{label}: stopped. {plan.out.name} in {C['INTERIM_FOLDER']} was edited by hand, and this stage has to run "
                          f"again, which would overwrite it.\n"
@@ -494,16 +523,115 @@ def edits_note(added, removed):
         f"; hand edits added {added.area / 1e6:,.3f} km2 and removed {removed.area / 1e6:,.3f} km2"
 
 
+# ---------------------------------------------------------------- stage 0: ocean border
+OCEAN_VERSION = "ocean-v1"
+
+
+def ocean_input(C):
+    """(raw files, results of earlier stages) with the ocean border in the right one."""
+    return ([], [C["OCEAN_PATH"]]) if C["OCEAN_MADE"] else ([C["OCEAN_PATH"]], [])
+
+
+def need_ocean(C, label):
+    if C["OCEAN_MADE"]:
+        need_result(C["OCEAN_PATH"], label, "ocean_border")
+
+
+def need_numbers(C, keys):
+    for k in keys:
+        if not isinstance(C[k], (int, float)) or isinstance(C[k], bool) or not 0 <= C[k] < math.inf:
+            raise SystemExit(f"config: {k} must be a number, 0 or more")
+
+
+def need_own_path(C, key, out, section):
+    """Stop if project.toml names another file than the one this stage makes."""
+    path = C["BUILD"].get(key)
+    if not path or (Path(C["BUILD_CONFIG"]).parent / path).resolve() != out.resolve():
+        raise SystemExit(f"{key} in {Path(C['BUILD_CONFIG']).name} is {path or 'not set'}, not the file this stage makes: set it to {out.name} in "
+                         f"the interim folder, or remove [{section}] from the prep config")
+
+
+def plan_ocean(C, create=False):
+    out = Path(C["INTERIM_FOLDER"]) / "ocean_border.gpkg"
+    need_own_path(C, "OCEAN_PATH", out, "ocean_border")
+    need_source(C, "LAND_SOURCE")
+    keys = _OPTIONAL_STAGES["ocean_border"]
+    need_numbers(C, keys)
+    if C["OCEAN_MARGIN_MM"] == 0:
+        raise SystemExit("config: OCEAN_MARGIN_MM must be above 0")
+    if type(C["OCEAN_SMOOTH_PASSES"]) is not int or C["OCEAN_SMOOTH_PASSES"] > 6:
+        raise SystemExit("config: OCEAN_SMOOTH_PASSES must be a whole number from 0 to 6 (each pass doubles the points)")
+    if not C["FIXED_SCALE"] and C["PRINT_SIZE_MM"] <= 2 * C["OCEAN_MARGIN_MM"]:
+        raise SystemExit("config: PRINT_SIZE_MM must be more than twice OCEAN_MARGIN_MM")
+    params = {k: C[k] for k in (*keys, "LAND_SOURCE_LAYER", "PRINT_SIZE_MM", "PRINT_SIZE_AXIS", "FIXED_SCALE", "CRS_WKT")}
+    params["edits"] = edits_id(C, "OCEAN_EDITS", create)
+    return Plan(stage_signature("ocean_border", OCEAN_VERSION, params, [C["LAND_SOURCE"]]), out, [out.with_name("ocean_border_debug.gpkg")])
+
+
+def stage_ocean(C, force):
+    """Land polygons -> one smooth outline around them, see outline.py. Its sizes are millimetres on the print, and the print's scale depends
+    on the outline: so the scale is worked out from the land and the margin first."""
+    if C["OCEAN_MARGIN_MM"] is None:
+        info("Ocean border: your own file (no [ocean_border] section)")
+        return
+    plan = plan_ocean(C, create=True)
+    if stage_is_current(C, "ocean_border", "Ocean border", plan, force):
+        return
+    out, (dbg,), crs = plan.out, plan.others, C["CRS"]
+    info(f"Ocean border around the land in {os.path.basename(C['LAND_SOURCE'])}")
+    with step("Reading and dissolving the land polygons"):
+        land, _ = read_union(C["LAND_SOURCE"], crs, C["LAND_SOURCE_LAYER"])
+    if land.is_empty:
+        raise SystemExit(f"there are no polygons in {C['LAND_SOURCE']}")
+
+    def scale_of(g):
+        if C["FIXED_SCALE"]:
+            return C["FIXED_SCALE"]
+        x0, y0, x1, y1 = g.bounds
+        real = {"long": max(x1 - x0, y1 - y0), "width": x1 - x0, "height": y1 - y0}[C["PRINT_SIZE_AXIS"]]
+        return real * 1000.0 / (C["PRINT_SIZE_MM"] - 2 * C["OCEAN_MARGIN_MM"])
+    with step("Drawing the outline"):
+        scale = scale_of(land)
+        for _ in range(3):                                # again when far-off land is left out: the same print size then covers less
+            mm = scale / 1000.0
+            line, report = map_outline(land, C["OCEAN_MARGIN_MM"] * mm, C["OCEAN_CLOSE_GAPS_MM"] * mm, C["OCEAN_SMOOTH_MM"] * mm,
+                                       C["OCEAN_SMOOTH_PASSES"], C["OCEAN_STRAIGHT_MIN_MM"] * mm, 0.25 * mm, C["OCEAN_MIN_PART_PERCENT"] / 100.0)
+            before, scale = scale, scale_of(MultiPolygon([p for p in shapely.get_parts(land) if p.intersects(line)]))
+            if abs(scale / before - 1) < 0.001:
+                break
+        line, added, removed = apply_edits(C, "OCEAN_EDITS", line)
+    parts = [p for p in shapely.get_parts(line) if not p.is_empty]
+    with step(f"Writing {out.name}"):
+        write_result(C, "ocean_border", plan, parts)
+        straight = gpd.GeoDataFrame({"length_km": [g.length / 1000 for g in report["straight"]]}, geometry=report["straight"], crs=crs)
+        write_layers(dbg, {"left_out": parts_gdf(report["dropped"], crs), "straight_edges": straight, "edits_added": parts_gdf(shapely.get_parts(added), crs),
+                           "edits_removed": parts_gdf(shapely.get_parts(removed), crs)}, crs)
+    info(f"  {len(parts)} outline{'s' if len(parts) != 1 else ''}, {line.area / 1e6:,.0f} km2, about {C['OCEAN_MARGIN_MM'] * scale / 1e6:,.0f} km off the coast"
+         + edits_note(added, removed))
+    for g in report["straight"]:
+        x0, y0, x1, y1 = g.bounds
+        info(f"  follows a straight land border for {g.length / 1000:,.0f} km, around {(x0 + x1) / 2:.0f}, {(y0 + y1) / 2:.0f}")
+    if report["dropped"]:
+        info(f"  left out {len(report['dropped'])} far-off pieces with less than {C['OCEAN_MIN_PART_PERCENT']:g}% of the land each (left_out layer in "
+             f"{dbg.name}; to keep one, draw around it in the hand edits)")
+    crossed = sum(p.area for p in shapely.get_parts(land) if p.intersects(line) and not p.within(line))
+    if crossed:
+        warn("the outline crosses land: raise OCEAN_MARGIN_MM or lower OCEAN_SMOOTH_MM")
+    stage_done(C, "ocean_border", plan)
+
+
 # ---------------------------------------------------------------- stage 1: land mask
 LAND_VERSION = "land-mask-v2"
 
 
 def plan_land_mask(C, create=False):
     need_source(C, "LAND_SOURCE")
+    need_ocean(C, "Land mask")
+    own, made = ocean_input(C)
     params = {k: C[k] for k in ("LAND_SOURCE_LAYER", "LAND_MIN_ISLAND_KM2", "LAND_FILL_HOLES_KM2", "LAND_CLIP_PAD_KM", "CRS_WKT")}
     params["edits"] = edits_id(C, "LAND_EDITS", create)
     folder = Path(C["INTERIM_FOLDER"])
-    return Plan(stage_signature("land_mask", LAND_VERSION, params, [C["LAND_SOURCE"], C["OCEAN_PATH"]]),
+    return Plan(stage_signature("land_mask", LAND_VERSION, params, [C["LAND_SOURCE"], *own], made),
                 folder / "land_mask.gpkg", [folder / "land_mask_debug.gpkg"])
 
 
@@ -574,10 +702,12 @@ def plan_unmapped(C, create=False):
     need_source(C, "UNMAPPED_SOURCE")
     out = unmapped_path(C)
     land_path = out.with_name("land_mask.gpkg")
+    need_ocean(C, "Unmapped land")
     need_result(land_path, "Unmapped land", "land_mask")
+    own, made = ocean_input(C)
     params = {k: C[k] for k in ("UNMAPPED_SOURCE_LAYER", "UNMAPPED_WHERE", "UNMAPPED_MIN_ISLAND_KM2", "UNMAPPED_EASE_RATIO", "UNMAPPED_EASE_MAX_M", "CRS_WKT")}
     params["edits"] = edits_id(C, "UNMAPPED_EDITS", create)
-    return Plan(stage_signature("unmapped", UNMAPPED_VERSION, params, [C["UNMAPPED_SOURCE"], C["OCEAN_PATH"]], [land_path]),
+    return Plan(stage_signature("unmapped", UNMAPPED_VERSION, params, [C["UNMAPPED_SOURCE"], *own], [land_path, *made]),
                 out, [out.with_name("unmapped_mask_debug.gpkg")])
 
 
@@ -688,13 +818,15 @@ def dem_masks(C):
 
 def plan_dem(C, create=False):
     need_source(C, "DEM_SOURCES")
+    need_ocean(C, "DEM")
+    own, made = ocean_input(C)
     masks = dem_masks(C)
     for p, stage in zip(masks, ("land_mask", "unmapped")):
         need_result(p, "DEM", stage)
     params = {k: C[k] for k in ("DEM_RES_M", "DEM_RESAMPLING", "DEM_FILL_MAX_DIST_KM", "DEM_FILL_SMOOTHING", "CRS_WKT", "NODATA")}
     folder = Path(C["INTERIM_FOLDER"])
     return Plan(stage_signature("dem", DEM_VERSION, params,       # the sources in priority order: that order matters too
-                                C["DEM_SOURCES"] + [C["OCEAN_PATH"]], masks),
+                                C["DEM_SOURCES"] + own, masks + made),
                 folder / "dem.tif", [folder / "dem_mosaic.tif", folder / "dem_debug.gpkg"])
 
 
@@ -897,10 +1029,12 @@ def _plan_cover(C, create, name, pre, label):
     need_source(C, f"{pre}_SOURCE")
     folder = Path(C["INTERIM_FOLDER"])
     land_path = folder / "land_mask.gpkg"
+    need_ocean(C, label)
     need_result(land_path, label, "land_mask")
+    own, made = ocean_input(C)
     params = _cover_params(C, pre)
     params.update(CRS_WKT=C["CRS_WKT"], cover=COVER_VERSION, edits=edits_id(C, f"{pre}_EDITS", create))
-    return Plan(stage_signature(name, VEG_VERSION, params, [C[f"{pre}_SOURCE"], C["OCEAN_PATH"]], [land_path]),
+    return Plan(stage_signature(name, VEG_VERSION, params, [C[f"{pre}_SOURCE"], *own], [land_path, *made]),
                 folder / f"{name}_mask.gpkg", [folder / f"{name}_mask_debug.gpkg", folder / f"{name}_cover.tif"])
 
 
@@ -984,10 +1118,12 @@ def plan_ice(C, create=False):
     need_source(C, "ICE_SOURCE")
     folder = Path(C["INTERIM_FOLDER"])
     land_path = folder / "land_mask.gpkg"
+    need_ocean(C, "Glaciers")
     need_result(land_path, "Glaciers", "land_mask")
+    own, made = ocean_input(C)
     params = {k: C[k] for k in ("ICE_SOURCE_LAYER", "ICE_MIN_AREA_KM2", "CRS_WKT")}
     params["edits"] = edits_id(C, "ICE_EDITS", create)
-    return Plan(stage_signature("ice", ICE_VERSION, params, [C["ICE_SOURCE"], C["OCEAN_PATH"]], [land_path]),
+    return Plan(stage_signature("ice", ICE_VERSION, params, [C["ICE_SOURCE"], *own], [land_path, *made]),
                 folder / "ice_mask.gpkg", [folder / "ice_mask_debug.gpkg"])
 
 
@@ -1038,14 +1174,14 @@ def plan_water(C, create=False):
     need_source(C, "WATER_SOURCE")
     folder = Path(C["INTERIM_FOLDER"])
     land_path = folder / "land_mask.gpkg"
+    need_ocean(C, "Surface water")
     need_result(land_path, "Surface water", "land_mask")
+    own, made = ocean_input(C)
     numbers = _OPTIONAL_STAGES["water"][1:]
-    for k in numbers:
-        if not isinstance(C[k], (int, float)) or isinstance(C[k], bool) or not 0 <= C[k] < math.inf:
-            raise SystemExit(f"config: {k} must be a number, 0 or more")
+    need_numbers(C, numbers)
     params = {k: C[k] for k in (*numbers, "WATER_SOURCE_LAYER", "WATER_WHERE", "CRS_WKT")}
     params["edits"] = edits_id(C, "WATER_EDITS", create)
-    return Plan(stage_signature("water", WATER_VERSION, params, [C["WATER_SOURCE"], C["OCEAN_PATH"]], [land_path]),
+    return Plan(stage_signature("water", WATER_VERSION, params, [C["WATER_SOURCE"], *own], [land_path, *made]),
                 folder / "water_mask.gpkg", [folder / "water_mask_debug.gpkg"])
 
 
@@ -1096,6 +1232,59 @@ def stage_water(C, force):
     stage_done(C, "water", plan)
 
 
+# ---------------------------------------------------------------- stage 8: tile grid
+GRID_VERSION = "grid-v1"
+_GRID_BUILD_KEYS = ("DUAL_W_MM", "DUAL_D_MM", "PRIME_TOWER_AUTOPLACE", "PRIME_TOWER_DEPTH_MM", "PRIME_TOWER_GAP_MM", "BASE_MM")
+
+
+def plan_grid(C, create=False):
+    out = Path(C["INTERIM_FOLDER"]) / "tile_grid.gpkg"
+    need_own_path(C, "GRID_PATH", out, "tile_grid")
+    need_ocean(C, "Tile grid")
+    keys = _OPTIONAL_STAGES["tile_grid"]
+    need_numbers(C, keys)
+    missing = [k for k in _GRID_BUILD_KEYS if k not in C["BUILD"]]
+    if missing:
+        raise SystemExit(f"{Path(C['BUILD_CONFIG']).name}: needs {', '.join(missing)}")
+    params = {k: C[k] for k in (*keys, "SCALE", "CRS_WKT")} | {k: C["BUILD"][k] for k in _GRID_BUILD_KEYS}
+    own, made = ocean_input(C)
+    return Plan(stage_signature("tile_grid", GRID_VERSION, params, own, made), out, [out.with_name("tile_grid_debug.gpkg")])
+
+
+def stage_grid(C, force):
+    """Even rows and columns of tiles over the ocean border, as few as the printer allows. A first version, to be refined by hand."""
+    if C["GRID_TILE_MARGIN_MM"] is None:
+        info("Tile grid: your own file (no [tile_grid] section)")
+        return
+    plan = plan_grid(C, create=True)
+    if stage_is_current(C, "tile_grid", "Tile grid", plan, force):
+        return
+    out, (dbg,), crs, b, mm = plan.out, plan.others, C["CRS"], C["BUILD"], C["SCALE"] / 1000.0
+    tower = b["PRIME_TOWER_DEPTH_MM"] + b["PRIME_TOWER_GAP_MM"] if b["PRIME_TOWER_AUTOPLACE"] else 0.0
+    sizes = largest_tile_mm(b["DUAL_W_MM"], b["DUAL_D_MM"], C["GRID_TILE_MARGIN_MM"], tower)
+    if not sizes:
+        raise SystemExit("config: no room for a tile on the plate: lower GRID_TILE_MARGIN_MM")
+    info(f"Tile grid for a {b['DUAL_W_MM']:g} x {b['DUAL_D_MM']:g} mm plate: tiles up to {' or '.join(f'{w:g} x {d:g}' for w, d in sizes)} mm"
+         + (" (the rest is for the prime tower)" if tower else ""))
+    reach = max(3.0, 0.25 * b["BASE_MM"]) * mm            # a bullnose edge grows about 0.21 x BASE_MM out of the border
+    cells, held = make_grid(ocean_border(C), [(w * mm, d * mm) for w, d in sizes], reach, C["GRID_JOIN_BELOW_PERCENT"] / 100.0)
+    size = [tuple(v / mm for v in (g.bounds[2] - g.bounds[0], g.bounds[3] - g.bounds[1])) for g in held]
+    ids = list(range(1, len(cells) + 1))
+    with step(f"Writing {out.name}"):
+        grid = gpd.GeoDataFrame({"tile_id": ids}, geometry=cells, crs=crs)
+        write_layers(out, {"tile_grid": grid}, crs, put=lambda tmp, o: put_result(C, "tile_grid", tmp, o))
+        write_layers(dbg, {"tile_shapes": gpd.GeoDataFrame({"tile_id": ids, "width_mm": [round(w, 1) for w, _ in size], "height_mm": [round(h, 1) for _, h in size]},
+                                                           geometry=held, crs=crs)}, crs)
+    areas = [g.area / mm ** 2 / 100 for g in held]
+    info(f"  {len(cells)} tiles of {min(areas):,.0f} to {max(areas):,.0f} cm2, the widest {max(w for w, _ in size):.0f} mm, the highest {max(h for _, h in size):.0f} mm "
+         f"(sizes in the tile_shapes layer of {dbg.name})")
+    split = [str(i) for i, g in zip(ids, held) if len(shapely.get_parts(g)) > 1]
+    if split:
+        info(f"  in more than one piece: tile {', '.join(split)}")
+    info("  a first version: move the lines in QGIS as you like, your version is kept")
+    stage_done(C, "tile_grid", plan)
+
+
 # ---------------------------------------------------------------- main
 class Stage(NamedTuple):
     name: str
@@ -1106,13 +1295,15 @@ class Stage(NamedTuple):
     after: tuple                   # stages whose results it reads
 
 
-STAGES = [Stage("land_mask", "Land mask", stage_land_mask, plan_land_mask, "LAND_SOURCE", ()),
-          Stage("unmapped", "Unmapped land", stage_unmapped, plan_unmapped, "UNMAPPED_SOURCE", ("land_mask",)),
-          Stage("dem", "DEM", stage_dem, plan_dem, "DEM_SOURCES", ("land_mask", "unmapped")),
-          Stage("all_veg", "All vegetation", stage_all_veg, plan_all_veg, "ALL_VEG_SOURCE", ("land_mask",)),
-          Stage("forest", "Forest", stage_forest, plan_forest, "FOREST_SOURCE", ("land_mask",)),
-          Stage("ice", "Glaciers", stage_ice, plan_ice, "ICE_SOURCE", ("land_mask",)),
-          Stage("water", "Surface water", stage_water, plan_water, "WATER_SOURCE", ("land_mask",))]
+STAGES = [Stage("ocean_border", "Ocean border", stage_ocean, plan_ocean, "OCEAN_MARGIN_MM", ()),
+          Stage("land_mask", "Land mask", stage_land_mask, plan_land_mask, "LAND_SOURCE", ("ocean_border",)),
+          Stage("unmapped", "Unmapped land", stage_unmapped, plan_unmapped, "UNMAPPED_SOURCE", ("ocean_border", "land_mask")),
+          Stage("dem", "DEM", stage_dem, plan_dem, "DEM_SOURCES", ("ocean_border", "land_mask", "unmapped")),
+          Stage("all_veg", "All vegetation", stage_all_veg, plan_all_veg, "ALL_VEG_SOURCE", ("ocean_border", "land_mask")),
+          Stage("forest", "Forest", stage_forest, plan_forest, "FOREST_SOURCE", ("ocean_border", "land_mask")),
+          Stage("ice", "Glaciers", stage_ice, plan_ice, "ICE_SOURCE", ("ocean_border", "land_mask")),
+          Stage("water", "Surface water", stage_water, plan_water, "WATER_SOURCE", ("ocean_border", "land_mask")),
+          Stage("tile_grid", "Tile grid", stage_grid, plan_grid, "GRID_TILE_MARGIN_MM", ("ocean_border",))]
 
 
 def stage_status(C):
@@ -1187,8 +1378,10 @@ def main():
     os.makedirs(C["INTERIM_FOLDER"], exist_ok=True)
     t0 = time.time()
     info(f"prep_inputs.py: {Path(a.config).name} -> {C['INTERIM_FOLDER']}")
-    w, h = (v * 1000.0 / C["SCALE"] for v in map_extent_m(C["OCEAN_PATH"], C["CRS"]))
-    info(f"Map: {crs_label(C['CRS'])}, scale 1 : {C['SCALE']:,.0f} from {C['SCALE_FROM']}; ocean border {w:,.0f} x {h:,.0f} mm")
+
+    def tell_map():
+        w, h = (v * 1000.0 / C["SCALE"] for v in map_extent_m(C["OCEAN_PATH"], C["CRS"]))
+        info(f"Map: {crs_label(C['CRS'])}, scale 1 : {C['SCALE']:,.0f} from {C['SCALE_FROM']}; ocean border {w:,.0f} x {h:,.0f} mm")
     if C["STEP"] != 1:
         warn(f"STEP = {C['STEP']} in {os.path.basename(C['BUILD_CONFIG'])}: this DEM is already at the mesh cell size, so set STEP = 1 "
              f"(otherwise the tiler averages it down another {C['STEP']}x)")
@@ -1196,6 +1389,10 @@ def main():
         if s.name in only:
             event(event="stage", stage=s.name)
             s.run(C, a.force)
+        if s.name == "ocean_border":                      # the border is there now: so is the scale
+            set_scale(C)
+            if C["SCALE"]:
+                tell_map()
     info(f"Done in {_fmt_dur(time.time() - t0)}.")
 
 

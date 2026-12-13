@@ -73,8 +73,6 @@ class ProjectTab(QWidget):
         self.printer = QComboBox()
         self.printer_note = QLabel()
         self.printer_note.setWordWrap(True)
-        self.ocean = PathField("Ocean border", VECTOR_FILTER)
-        self.grid = PathField("Tile grid", VECTOR_FILTER)
 
         size_row = QHBoxLayout()
         size_row.addWidget(self.size)
@@ -96,8 +94,6 @@ class ProjectTab(QWidget):
         form.addRow("Target printer", printer_row)
         form.addRow("", self.printer_note)
         form.addRow("Nozzle", nozzle_row)
-        form.addRow("Ocean border", self.ocean)
-        form.addRow("Tile grid", self.grid)
         page = QVBoxLayout(self)
         page.addLayout(form)
         page.addStretch(1)
@@ -107,8 +103,6 @@ class ProjectTab(QWidget):
         self.axis.currentIndexChanged.connect(lambda: self._set("PRINT_SIZE_AXIS", self.axis.currentData(), "print"))
         self.printer.currentIndexChanged.connect(self._printer_picked)
         self.nozzle.valueChanged.connect(lambda v: self._set("NOZZLE_MM", v, "print"))
-        self.ocean.changed.connect(lambda v: self._set("OCEAN_PATH", v, "paths"))
-        self.grid.changed.connect(lambda v: self._set("GRID_PATH", v, "paths"))
 
     def show_project(self, project):
         self.project, self._loading = project, True                 # filling in the fields is not a change
@@ -120,8 +114,6 @@ class ProjectTab(QWidget):
             self.size_note.setVisible(bool(project.get("SCALE")))
             self._list_printers()
             self.nozzle.setValue(_number(project.get("NOZZLE_MM")) or 0.4)
-            self.ocean.show_setting(project, project.get("OCEAN_PATH"))
-            self.grid.show_setting(project, project.get("GRID_PATH"))
         finally:
             self._loading = False
 

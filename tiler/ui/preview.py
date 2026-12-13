@@ -1,0 +1,365 @@
+"""The map in the Prep tab: the layers the tiler will use, each one switched on and off with a checkbox.
+
+Layers are read in a thread, simplified to what can be seen, and only once they are switched on. Nothing here changes a file."""
+import os
+import shutil
+import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import NamedTuple
+
+import geopandas as gpd
+import numpy as np
+import rasterio
+import shapely
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QTransform
+from PySide6.QtWidgets import (QCheckBox, QGraphicsPathItem, QGraphicsPixmapItem, QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView,
+                               QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget)
+from rasterio.enums import Resampling
+from rasterio.vrt import WarpedVRT
+
+from tiler.core.common import parse_crs, tile_id_column, tile_label
+
+DETAIL = 5000                      # a layer is simplified to this many steps along its longer side
+RASTER_PIXELS = 1600
+
+
+class Layer(NamedTuple):
+    name: str                      # like the prep stage
+    key: str                       # the setting in project.toml with the file the tiler uses
+    label: str
+    fill: str = ""
+    line: str = ""
+    shown: bool = False            # at the start
+
+
+LAYERS = (                         # from the bottom up
+    Layer("ocean_border", "OCEAN_PATH", "Ocean border", "#cfe3ee", "#1f5f99", True),
+    Layer("land_mask", "LAND_MASK_PATH", "Land", "#c9bfa5", shown=True),
+    Layer("unmapped", "UNMAPPED_PATH", "Unmapped land", "#a3a3a3", shown=True),
+    Layer("dem", "DEM_PATH", "Terrain"),
+    Layer("all_veg", "ALL_VEG_PATH", "All vegetation", "#a9c98a"),
+    Layer("forest", "FOREST_PATH", "Forest", "#4f8a4c"),
+    Layer("ice", "SURFACE_ICE_PATH", "Glaciers", "#8fdcec"),
+    Layer("water", "SURFACE_WATER_PATH", "Surface water", "#3f8fd0"),
+    Layer("tile_grid", "GRID_PATH", "Tile grid", "", "#c62828", True),
+)
+
+
+# ---------------------------------------------------------------- reading (in the thread)
+def _path(polygons):
+    """Polygons -> one painter path. y is turned around: on screen it grows downwards."""
+    out = QPainterPath()
+    out.setFillRule(Qt.FillRule.WindingFill)
+    for p in polygons:
+        for ring in (p.exterior, *p.interiors):
+            c = shapely.get_coordinates(ring)
+            out.addPolygon(QPolygonF([QPointF(x, -y) for x, y in c.tolist()]))
+    return out
+
+
+def read_vector(path, crs, id_field=None, labels=False):
+    """(painter path, [(x, y, text)]) of a polygon file."""
+    gdf = gpd.read_file(path)
+    if gdf.crs is None:
+        raise ValueError("the file has no projection")
+    gdf = gdf.to_crs(crs)
+    good = gdf[gdf.geometry.notna() & ~gdf.geometry.is_empty]
+    if good.empty:
+        return QPainterPath(), []
+    x0, y0, x1, y1 = good.total_bounds
+    shapes = shapely.simplify(good.geometry.values, max(x1 - x0, y1 - y0) / DETAIL, preserve_topology=False)
+    parts = shapely.get_parts(shapes)
+    parts = parts[(shapely.get_type_id(parts) == 3) & ~shapely.is_empty(parts)]
+    texts = []
+    if labels:
+        column = tile_id_column([c for c in gdf.columns if c != gdf.geometry.name], id_field)
+        for i, g in good.geometry.items():
+            at = g.representative_point() if not g.contains(g.centroid) else g.centroid
+            texts.append((at.x, -at.y, tile_label(None if column is None else gdf.at[i, column], i)))
+    return _path(shapely.normalize(parts)), texts                   # outer and inner rings the opposite way round, so holes stay open
+
+
+def read_terrain(path, crs):
+    """(shaded relief as an image, its rectangle); see-through where there is no data and at sea (0 m)."""
+    with rasterio.open(path) as raw, WarpedVRT(raw, crs=crs) as src:
+        k = max(1.0, max(src.width, src.height) / RASTER_PIXELS)
+        shape = max(1, round(src.height / k)), max(1, round(src.width / k))
+        z = src.read(1, out_shape=shape, resampling=Resampling.average, masked=True)
+        b = src.bounds
+    known = ~np.ma.getmaskarray(z) & (z.filled(0) != 0)
+    z = z.filled(0).astype("float64")
+    cell_y, cell_x = (b.top - b.bottom) / shape[0], (b.right - b.left) / shape[1]
+    if min(shape) < 2:
+        raise ValueError("the raster is too small to show")
+    dy, dx = np.gradient(z, cell_y, cell_x)                          # rows run south
+    steep = np.percentile(np.hypot(dx, dy)[known], 90) if known.any() else 0
+    strength = 1.0 / steep if steep > 0 else 1.0                     # the same contrast on a flat map as in the mountains
+    nx, ny = -dx * strength, dy * strength
+    light = (-nx + ny + 1.4) / (np.sqrt(nx ** 2 + ny ** 2 + 1) * np.sqrt(1 + 1 + 1.4 ** 2))     # from the north-west
+    grey = np.clip(70 + 185 * light, 0, 255).astype("uint8")
+    rgba = np.dstack([grey, grey, grey, np.where(known, 255, 0).astype("uint8")])
+    image = QImage(rgba.tobytes(), shape[1], shape[0], 4 * shape[1], QImage.Format.Format_RGBA8888).copy()
+    return image, QRectF(b.left, -b.top, b.right - b.left, b.top - b.bottom)
+
+
+def _stamp(path):
+    """Changes when the file does; also what QGIS keeps next to a gpkg that is open there."""
+    out = []
+    for p in (path, Path(f"{path}-wal")):
+        try:
+            s = p.stat()
+            out.append((s.st_mtime_ns, s.st_size))
+        except OSError:
+            out.append(None)
+    return tuple(out)
+
+
+# ---------------------------------------------------------------- map
+class MapView(QGraphicsView):
+    """Drag to move, wheel to zoom."""
+
+    def __init__(self):
+        super().__init__()
+        self.setScene(QGraphicsScene(self))                         # a view doesn't keep its scene alive by itself
+        self.setRenderHint(QPainter.RenderHint.Antialiasing)
+        self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setBackgroundBrush(QColor("#ffffff"))
+        self.setMinimumHeight(140)
+        self.extent, self.fitted = QRectF(), True
+
+    def fit(self):
+        self.fitted = True
+        if not self.extent.isEmpty():
+            e = self.extent
+            self.setSceneRect(e.adjusted(-e.width(), -e.height(), e.width(), e.height()))       # room to move around
+            self.fitInView(e.adjusted(-e.width() * 0.02, -e.height() * 0.02, e.width() * 0.02, e.height() * 0.02), Qt.AspectRatioMode.KeepAspectRatio)
+
+    def wheelEvent(self, event):
+        steps = event.angleDelta().y() / 120
+        if not steps or self.extent.isEmpty():
+            return
+        whole = min(self.viewport().width() / self.extent.width(), self.viewport().height() / self.extent.height())
+        now = self.transform().m11()
+        factor = min(max(now * 1.25 ** steps, whole / 2), whole * 200) / now
+        self.fitted = False
+        self.scale(factor, factor)
+
+    def mousePressEvent(self, event):
+        self.fitted = False
+        super().mousePressEvent(event)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.fitted:                                             # keeps showing everything until the user zooms or moves
+            self.fit()
+
+
+class Preview(QWidget):
+    loaded = Signal(object, object, str)                            # (job, result, error) from the thread
+
+    def __init__(self):
+        super().__init__()
+        self.project, self.crs, self.interim = None, None, None
+        self.items, self.jobs, self.errors = {}, {}, {}             # by layer name; job = what the layer on screen was read from
+        self.paused = False
+        self._pool = ThreadPoolExecutor(1)
+        self._copying = threading.Lock()
+        self.loaded.connect(self._loaded)
+
+        self.view = MapView()
+        self.boxes = {}
+        # two short rows: what is on at the start, then the rest
+        rows = [QHBoxLayout(), QHBoxLayout()]
+        for layer in sorted(LAYERS, key=lambda la: not la.shown):
+            box = self.boxes[layer.name] = QCheckBox(layer.label)
+            swatch = QPixmap(12, 12)
+            swatch.fill(QColor(layer.fill or layer.line or "#8a8a8a"))
+            box.setIcon(swatch)
+            box.setChecked(layer.shown)
+            box.toggled.connect(lambda _on: self.refresh())
+            rows[0 if layer.shown else 1].addWidget(box)
+        self.fit_button = QPushButton("Show everything")
+        self.fit_button.clicked.connect(self.view.fit)
+        for row in rows:
+            row.addStretch(1)
+        rows[0].addWidget(self.fit_button)
+        self.note = QLabel()
+        self.note.setWordWrap(True)
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        for row in rows:
+            column.addLayout(row)
+        column.addWidget(self.view, 1)
+        column.addWidget(self.note)
+
+    # ---------------------------------------------------------------- what to show
+    def show_project(self, project):
+        self.project = project
+        self.view.fitted = True
+        for layer in LAYERS:
+            self._drop(layer.name)
+        self.refresh()
+
+    def refresh(self):
+        """Read what is switched on and not on screen yet, or changed since. Cheap when nothing did."""
+        if self.project is None:
+            self.crs = None
+        else:
+            try:
+                self.crs = parse_crs(self.project.get("CRS")).to_wkt() if self.project.get("CRS") else None
+            except SystemExit:                                      # how the core reports a bad setting
+                self.crs = None
+            self.interim = self.project.to_path(self.project.get("INTERIM_FOLDER", "interim", "prep") if self.project.has("prep") else "interim").resolve()
+        for layer in LAYERS:
+            box, path = self.boxes[layer.name], self._file(layer)
+            there = path is not None and path.is_file()
+            box.setEnabled(there)
+            box.setToolTip(str(path) if there else "Not made yet" if path else "Not used in this project")
+            if not there or self.crs is None:
+                self._drop(layer.name)
+                continue
+            job = (layer, path, self.crs, _stamp(path), self.project.get("TILE_ID_FIELD") if layer.name == "tile_grid" else None)
+            if self.jobs.get(layer.name) != job:
+                if box.isChecked() and self.isVisible() and not self.paused:
+                    self.jobs[layer.name] = job
+                    self.errors.pop(layer.name, None)
+                    self._pool.submit(self._read, job)
+            if layer.name in self.items:
+                self.items[layer.name].setVisible(box.isChecked())
+        self._show_note()
+
+    def _file(self, layer):
+        return self.project.to_path(self.project.get(layer.key)) if self.project else None
+
+    def _drop(self, name):
+        self.jobs.pop(name, None)
+        self.errors.pop(name, None)
+        if name in self.items:
+            self.view.scene().removeItem(self.items.pop(name))
+
+    def _show_note(self):
+        waiting = [la.label for la in LAYERS if la.name in self.jobs and self.boxes[la.name].isChecked() and self.jobs[la.name] != self._done(la.name)]
+        if self.project and self.crs is None:
+            text = "Set the projection in the Project tab to see the map."
+        elif waiting:
+            text = f"Reading {', '.join(waiting)}..."
+        else:
+            text = "\n".join(f"{la.label} can't be shown: {self.errors[la.name]}" for la in LAYERS if la.name in self.errors and self.boxes[la.name].isChecked())
+            if not text and not self.items and self.project:
+                text = "Nothing to show yet: run the stages, or pick your own ocean border and tile grid."
+        self.note.setText(text)
+        self.note.setVisible(bool(text))
+
+    def _done(self, name):
+        """The job that ended for this layer, well or not."""
+        item = self.items.get(name)
+        return self.jobs[name] if name in self.errors else item.job if item else None
+
+    @property
+    def busy(self):
+        return any(job != self._done(name) for name, job in self.jobs.items())
+
+    # ---------------------------------------------------------------- around a prep run
+    def pause(self):
+        """Before a run: on Windows a file that is being read can't be replaced."""
+        self.paused = True
+        with self._copying:                                         # at most a file being copied
+            pass
+
+    def resume(self):
+        self.paused = False
+        self.refresh()
+
+    # ---------------------------------------------------------------- reading
+    def _read(self, job):
+        layer, path, crs, _stamp_, id_field = job
+        result, error = None, ""
+        try:
+            if self.jobs.get(layer.name) == job:                    # else replaced by a newer one while it waited
+                with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+                    if path.resolve().parent == self.interim:       # results of stages are read from a copy, so a run can replace them any time
+                        with self._copying:
+                            if self.paused:
+                                raise InterruptedError("a run started")
+                            for p in (path, Path(f"{path}-wal")):
+                                if p.exists():
+                                    shutil.copyfile(p, os.path.join(tmp, p.name))
+                        path = Path(tmp) / path.name
+                    result = read_terrain(path, crs) if layer.name == "dem" else read_vector(path, crs, id_field, layer.name == "tile_grid")
+        except Exception as e:
+            error = str(e) or type(e).__name__
+        try:
+            self.loaded.emit(job, result, error)
+        except RuntimeError:                                        # the window is gone
+            pass
+
+    def _loaded(self, job, result, error):
+        layer = job[0]
+        if self.jobs.get(layer.name) != job:
+            return                                                  # old news
+        if error and self.paused:
+            self.jobs.pop(layer.name)                               # again after the run
+            return
+        old = self.items.pop(layer.name, None)
+        if old is not None:
+            self.view.scene().removeItem(old)
+        if error:
+            self.errors[layer.name] = error
+        else:
+            item = self._make_item(layer, *result)
+            item.job = job
+            item.setZValue(LAYERS.index(layer))
+            item.setVisible(self.boxes[layer.name].isChecked())
+            self.view.scene().addItem(item)
+            self.items[layer.name] = item
+            self._set_extent()
+        self._show_note()
+
+    def _make_item(self, layer, shape, extra):
+        if layer.name == "dem":
+            item = QGraphicsPixmapItem(QPixmap.fromImage(shape))
+            item.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
+            item.setTransform(QTransform(extra.width() / shape.width(), 0, 0, extra.height() / shape.height(), extra.x(), extra.y()))
+            return item
+        item = QGraphicsPathItem(shape)
+        item.setBrush(QBrush(QColor(layer.fill)) if layer.fill else QBrush(Qt.BrushStyle.NoBrush))
+        pen = QPen(QColor(layer.line), 1.5) if layer.line else QPen(Qt.PenStyle.NoPen)
+        pen.setCosmetic(True)                                       # as thick at every zoom
+        item.setPen(pen)
+        for x, y, text in extra:
+            label = QGraphicsSimpleTextItem(text, item)
+            label.setFlag(QGraphicsSimpleTextItem.GraphicsItemFlag.ItemIgnoresTransformations)
+            font = label.font()
+            font.setBold(True)
+            label.setFont(font)
+            label.setBrush(QColor(layer.line))
+            size = label.boundingRect()
+            label.setTransform(QTransform.fromTranslate(-size.width() / 2, -size.height() / 2))
+            label.setPos(x, y)
+        return item
+
+    def _set_extent(self):
+        """Everything that was read, hidden or not, so switching a layer on or off doesn't move the map."""
+        extent = QRectF()
+        for item in self.items.values():
+            extent = extent.united(item.sceneTransform().mapRect(item.boundingRect()))
+        if extent != self.view.extent:
+            self.view.extent = extent
+            if self.view.fitted:
+                self.view.fit()
+
+    # ---------------------------------------------------------------- window
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.refresh()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.ActivationChange and self.isActiveWindow() and self.isVisible():
+            self.refresh()                                          # back from QGIS, maybe with a changed file
