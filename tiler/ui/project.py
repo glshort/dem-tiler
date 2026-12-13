@@ -14,10 +14,34 @@ PROJECTS = ROOT / "projects"
 FILES = {"project": "project.toml", "prep": "prep.toml"}
 TEMPLATES = {"project": ROOT / "configs" / "defaults.toml", "prep": ROOT / "configs" / "prep_defaults.toml"}
 
+OPTIONAL_STAGES = ROOT / "configs" / "prep_optional.toml"
+_HEADING = r"(?m)^(?=# -{10,} stage)"        # the comment line each stage starts with
+
+# optional prep stages: the setting in project.toml that points the tiler at the result, and the result's name
+STAGE_RESULTS = {"unmapped": ("UNMAPPED_PATH", "unmapped_mask.gpkg"), "all_veg": ("ALL_VEG_PATH", "all_veg_mask.gpkg"),
+                 "forest": ("FOREST_PATH", "forest_mask.gpkg"), "ice": ("SURFACE_ICE_PATH", "ice_mask.gpkg"),
+                 "water": ("SURFACE_WATER_PATH", "water_mask.gpkg")}
+STAGE_ORDER = ("land_mask", "unmapped", "dem", "all_veg", "forest", "ice", "water")
+
 # what a new project starts with besides the defaults: the prep stages write these files, so their names are known
 NEW_PROJECT_VALUES = {"DEM_PATH": "interim/dem.tif", "LAND_MASK_PATH": "interim/land_mask.gpkg", "OUTPUT_FOLDER": "tiles"}
 
 _RESERVED = {"con", "prn", "aux", "nul", *(f"{p}{i}" for p in ("com", "lpt") for i in range(1, 10))}
+
+
+def _head(line):
+    """'[name]' if the line starts a section, else ''."""
+    m = re.match(r"\[\s*(\w+)\s*\]\s*(#.*)?$", line)
+    return f"[{m[1]}]" if m else ""
+
+
+def _start(lines, head):
+    """First line of the comment block right above a section's [name] line."""
+    while head > 0 and lines[head - 1].startswith("#"):
+        head -= 1
+        if re.match(_HEADING, lines[head]):
+            break
+    return head
 
 
 class ProjectError(Exception):
@@ -51,6 +75,11 @@ def _read(path):
         raise ProjectError(f"{path} can't be read: {e}")
 
 
+def _from_template(which, name):
+    text = _read(TEMPLATES[which]).replace("\r\n", "\n")
+    return f"# {name}: " + text.split("\n#\n", 1)[1].removeprefix("# ")      # the template's own title gives way to the project's
+
+
 class Project:
     def __init__(self, folder):
         self.folder = Path(folder).resolve()
@@ -69,11 +98,7 @@ class Project:
     def create(cls, name, parent=PROJECTS):
         """New project folder with both files filled from the defaults; what depends on the map is left empty."""
         check_name(name, parent)
-        texts = {}
-        for which, template in TEMPLATES.items():
-            text = _read(template).replace("\r\n", "\n")
-            text = f"# {name}: " + text.split("\n#\n", 1)[1].removeprefix("# ")      # the template's own title gives way to the project's
-            texts[which] = text
+        texts = {which: _from_template(which, name) for which in TEMPLATES}
         folder = Path(parent) / name
         folder.mkdir(parents=True)
         for which, text in texts.items():
@@ -90,6 +115,17 @@ class Project:
 
     def has(self, which):
         return which in self._doc
+
+    def add_prep(self):
+        """Give a project without a prep.toml one, from the defaults. Written right away: the stages run from the file."""
+        path = self.folder / FILES["prep"]
+        text = _from_template("prep", self.name)
+        try:
+            with open(path, "xb") as fh:
+                fh.write(text.encode("utf-8"))
+        except OSError as e:
+            raise ProjectError(f"{path} can't be created: {e}")
+        self._text["prep"], self._doc["prep"] = text, tomlkit.parse(text)
 
     def _section(self, key, which):
         return next((t for t in self._doc[which].values() if isinstance(t, dict) and key in t), None)
@@ -122,6 +158,74 @@ class Project:
         nl = "\r\n" if "\r\n" in text else "\n"
         new, n = re.subn(rf"(?m)^(\[{re.escape(section)}\][^\r\n]*)(\r?\n|\Z)", lambda m: m[1] + nl + line + nl, text, count=1)
         self._doc[which] = tomlkit.parse(new if n else f"{text.rstrip()}{nl}{nl}{nl}[{section}]{nl}{line}{nl}")
+
+    # ---------------------------------------------------------------- optional prep stages
+    def has_stage(self, stage):
+        return self.has("prep") and stage in self._doc["prep"]
+
+    def stage_result(self, stage):
+        """How project.toml names the result of an optional stage."""
+        return f"{self.get('INTERIM_FOLDER', 'interim', 'prep').rstrip('/')}/{STAGE_RESULTS[stage][1]}"
+
+    def tiler_uses(self, stage):
+        """True if project.toml points at the stage's result, False if it names another file, None if it names none."""
+        path = self.get(STAGE_RESULTS[stage][0])
+        return self.to_path(path).resolve() == self.to_path(self.stage_result(stage)).resolve() if path else None
+
+    def use_result(self, stage):
+        self.set(STAGE_RESULTS[stage][0], self.stage_result(stage), section="paths")
+
+    def add_stage(self, stage):
+        """Put an optional stage's section into prep.toml, with its usual settings, where it belongs in the order of the stages. The tiler
+        is pointed at the result unless it already uses another file."""
+        block = next(b.rstrip() for b in re.split(_HEADING, _read(OPTIONAL_STAGES).replace("\r\n", "\n")) if f"\n[{stage}]\n" in b)
+        text = tomlkit.dumps(self._doc["prep"])
+        nl = "\r\n" if "\r\n" in text else "\n"
+        lines = text.replace("\r\n", "\n").split("\n")
+        at = len(lines)
+        for later in STAGE_ORDER[STAGE_ORDER.index(stage) + 1:]:
+            if f"[{later}]" in (heads := [_head(ln) for ln in lines]):
+                at = _start(lines, heads.index(f"[{later}]"))
+                break
+        before, after = "\n".join(lines[:at]).rstrip(), "\n".join(lines[at:]).strip("\n")
+        new = f"{before}\n\n\n{block}\n" + (f"\n\n{after}\n" if after else "")
+        self._replace_prep(new.replace("\n", nl), {**self._doc["prep"].unwrap(), stage: tomlkit.parse(block).unwrap()[stage]})
+        if self.tiler_uses(stage) is None:
+            self.use_result(stage)
+
+    def remove_stage(self, stage):
+        """Take an optional stage out of prep.toml, with its settings, and its result out of project.toml. No other file is touched."""
+        uses = self.tiler_uses(stage)
+        text = tomlkit.dumps(self._doc["prep"])
+        nl = "\r\n" if "\r\n" in text else "\n"
+        lines = text.replace("\r\n", "\n").split("\n")
+        heads = [_head(ln) for ln in lines]
+        first = heads.index(f"[{stage}]") if f"[{stage}]" in heads else 0
+        end = next((i for i in range(first + 1, len(lines)) if heads[i]), len(lines))
+        while end > first + 1 and (not lines[end - 1].strip() or lines[end - 1].startswith("#")):
+            end -= 1                                     # the next section's own heading stays
+        while end < len(lines) and lines[end].startswith("#"):
+            end += 1                                     # a switched-off setting right below the last one goes
+        start = _start(lines, first)
+        following = next((i for i in range(end, len(lines)) if heads[i]), None)
+        if following is not None and _start(lines, following) == following:
+            start = first                                # the next section has no heading of its own: this one is for both
+        left = {k: v for k, v in self._doc["prep"].unwrap().items() if k != stage}
+        before, after = "\n".join(lines[:start]).rstrip("\n"), "\n".join(lines[end:]).strip("\n")
+        gap = "\n" if before.split("\n")[-1].startswith("#") else "\n\n\n"
+        self._replace_prep((before + (gap + after if after else "")).rstrip("\n").replace("\n", nl) + nl, left)
+        if uses:
+            self.set(STAGE_RESULTS[stage][0], "")
+
+    def _replace_prep(self, text, expected):
+        """Take over an edited prep.toml, but only if it says exactly what it should: the file may be laid out in some unusual way."""
+        try:
+            doc = tomlkit.parse(text)
+        except TOMLKitError:
+            doc = None
+        if doc is None or doc.unwrap() != expected:
+            raise ProjectError("prep.toml is laid out in a way this app can't change. Add or remove the section in a text editor.")
+        self._doc["prep"] = doc
 
     @property
     def modified(self):

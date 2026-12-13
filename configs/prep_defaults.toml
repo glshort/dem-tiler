@@ -52,4 +52,4 @@ DEM_FILL_MAX_DIST_KM = 25.0        # fill holes up to this far from the nearest 
 DEM_FILL_SMOOTHING = 5             # smoothing passes over the filled cells (GDAL FillNodata); 0 = none (leaves streaks in big holes)
 
 
-# Optional stages, each a section of its own: [unmapped], [all_veg], [forest], [ice], [water]. projects/alaska/prep.toml has all of them.
+# Optional stages, each a section of its own: [unmapped], [all_veg], [forest], [ice], [water]. See configs/prep_optional.toml.

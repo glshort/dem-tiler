@@ -1,20 +1,24 @@
 """The app: project files and the main window (drawn off screen)."""
 import json
 import os
+import time
 import zipfile
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")               # before Qt starts
 
+import geopandas as gpd
 import pytest
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
 
 from synthetic import ROOT, make_project, tomllib
+from tiler.core import prep_inputs
 from tiler.core.config import load_config, read_toml
 from tiler.core.prep_inputs import load_config as load_prep_config
 from tiler.ui.main_window import MainWindow
 from tiler.ui.printers import PRINTERS, current_printer
-from tiler.ui.project import Project, ProjectError, list_projects
+from tiler.ui.project import OPTIONAL_STAGES, STAGE_RESULTS, Project, ProjectError, list_projects
+from tiler.ui.stages import STAGES
 
 
 @pytest.fixture(scope="session")
@@ -183,3 +187,238 @@ def test_broken_projects_give_a_message(window, tmp_path):
     (folder / "project.toml").write_text("[print\n", encoding="utf-8")
     window.open_project(folder)
     assert "doesn't exist" in window.errors[0] and "not valid TOML" in window.errors[1] and window.project is None
+
+
+# ---------------------------------------------------------------- prep stages
+def test_stage_texts_match_the_core():
+    """The app's own list of stages, files and settings, and the sections it adds, are those the core knows."""
+    assert [(s.name, s.label, s.after) for s in STAGES] == [(s.name, s.label, s.after) for s in prep_inputs.STAGES]
+    with open(ROOT / "configs" / "prep_defaults.toml", "rb") as fh:
+        sections = tomllib.load(fh)
+    with open(OPTIONAL_STAGES, "rb") as fh:
+        sections |= tomllib.load(fh)
+    known = {**prep_inputs._REQUIRED, **prep_inputs._OPTIONAL_STAGES}
+    for s in STAGES:
+        keys = {x.key for x in s.settings}
+        assert set(known[s.name]) <= set(sections[s.name]) <= keys and keys <= {*known[s.name], *prep_inputs._OPTIONAL}
+
+
+def test_add_and_remove_stages(tmp_path):
+    for f in ("project.toml", "prep.toml"):
+        (tmp_path / f).write_bytes((ROOT / "projects" / "alaska" / f).read_bytes().replace(b"\r\n", b"\n"))
+    original = (tmp_path / "prep.toml").read_text(encoding="utf-8")
+    for stage, (key, _) in STAGE_RESULTS.items():                    # one at a time: only lines are gone, the other sections stay the same
+        p = Project(tmp_path)
+        p.remove_stage(stage)
+        text = p._doc["prep"].as_string()
+        assert not p.has_stage(stage) and p.get(key) == "" and f"[{stage}]" not in text
+        rest = iter(original.splitlines())
+        assert all(line in rest for line in text.splitlines())
+        assert ("stages 4 and 5" in text) and (stage == "ice") == ("stage 6" not in text)
+    p = Project(tmp_path)
+    for stage in STAGE_RESULTS:
+        p.remove_stage(stage)
+    assert "stages 4 and 5" not in p._doc["prep"].as_string()
+    for stage in ("water", "forest", "unmapped", "ice", "all_veg"):
+        p.add_stage(stage)
+    p.save()
+    with open(tmp_path / "prep.toml", "rb") as fh:
+        saved = tomllib.load(fh)
+    assert list(saved) == ["general", "land_mask", "unmapped", "dem", "all_veg", "forest", "ice", "water"]
+    assert saved["water"]["WATER_SOURCE"] == "" and p.get("SURFACE_WATER_PATH") == "interim/water_mask.gpkg"
+    p.set("SURFACE_ICE_PATH", "my_ice.gpkg")                         # someone's own file: not touched
+    assert p.tiler_uses("ice") is False
+    p.remove_stage("ice")
+    assert p.get("SURFACE_ICE_PATH") == "my_ice.gpkg"
+
+
+def test_unusual_prep_file_is_left_alone(tmp_path):
+    make_project(tmp_path, variant="veg")
+    path = tmp_path / "prep.toml"
+    path.write_text(path.read_text(encoding="utf-8") + 'WATER_SOURCE_LAYER = """\n[ice]\n"""\n', encoding="utf-8")
+    p = Project(tmp_path)
+    with pytest.raises(ProjectError, match="text editor"):
+        p.remove_stage("water")
+    assert not p.modified and p.has_stage("water")
+
+
+@pytest.fixture
+def prep_tab(window, app, tmp_path):
+    """The Prep tab of a project with every kind of stage; tab.wait(condition) keeps the window going meanwhile."""
+    make_project(tmp_path / "projects" / "isle", variant="veg")
+    tab = window.prep_tab
+    tab.idle = lambda: not tab.running and tab._check is None and tab._todo is None
+
+    def wait(condition):
+        end = time.time() + 120
+        while not condition():
+            assert time.time() < end, tab.log.toPlainText()
+            app.processEvents()
+            time.sleep(0.01)
+    tab.wait = wait
+    window.show()
+    window.open_project(tmp_path / "projects" / "isle")
+    assert tab._check is None                                        # nothing is started before the tab is opened
+    window.tabs.setCurrentWidget(tab)
+    wait(tab.idle)
+    yield tab
+    tab.stop()
+
+
+def select(tab, stage):
+    tab.list.setCurrentItem(tab.items[stage])
+
+
+def test_run_from_the_prep_tab(window, prep_tab, tmp_path):
+    tab, interim = prep_tab, tmp_path / "projects" / "isle" / "interim"
+    assert tab.items["land_mask"].text(1) == "not run yet" and tab.items["unmapped"].text(1) == "not used"
+    assert not tab.buttons["result"].isEnabled()
+    tab.run("dem")                                                   # too early: says so
+    tab.wait(tab.idle)
+    assert "DEM can't run: waiting for Land mask" in tab.log.toPlainText() and not interim.exists()
+
+    labels = set()
+    tab.run()
+    tab.wait(lambda: labels.add(tab.progress_text.text()) or tab.idle())
+    assert {tab.items[s.name].text(1) for s in STAGES} == {"up to date", "not used"} and "Done in" in tab.log.toPlainText()
+    assert "\x1e" not in tab.log.toPlainText() and {"Land mask", "Forest"} <= labels
+    assert tab.buttons["result"].isEnabled() and tab.buttons["run"].text() == "Run again"
+    tab.run()
+    tab.wait(tab.idle)
+    assert "Everything is up to date" in tab.log.toPlainText()
+
+    select(tab, "forest")                                            # a changed setting: saved, and only that stage runs
+    tab.fields["FOREST_GROW_M"].setValue(0)
+    assert "unsaved" in tab.note.text() and window.isWindowModified()
+    tab.log.clear()
+    tab.run()
+    tab.wait(tab.idle)
+    log = tab.log.toPlainText()
+    assert "Forest from" in log and "Glaciers: up to date" in log and not window.isWindowModified() and tab.note.isHidden()
+    assert window.errors == []
+
+
+def test_hand_edited_result_is_asked_about(window, prep_tab, tmp_path):
+    tab, mask = prep_tab, tmp_path / "projects" / "isle" / "interim" / "ice_mask.gpkg"
+    tab.run()
+    tab.wait(tab.idle)
+    ice = gpd.read_file(mask)
+    ice.assign(geometry=ice.buffer(-50)).to_file(mask, layer="ice_mask", driver="GPKG")
+    edited = mask.read_bytes()
+    questions = []
+    window.ask = lambda *a: questions.append(a[0])
+    tab.run("ice")
+    tab.wait(tab.idle)
+    assert "ice_mask.gpkg" in questions[0] and mask.read_bytes() == edited and tab.items["ice"].text(1) == "up to date, edited by hand"
+    window.ask = lambda *a: True
+    tab.run("ice")
+    tab.wait(tab.idle)
+    assert tab.items["ice"].text(1) == "up to date" and gpd.read_file(mask).area.sum() == pytest.approx(ice.area.sum())
+
+
+def test_stop(window, prep_tab, tmp_path):
+    tab, interim = prep_tab, tmp_path / "projects" / "isle" / "interim"
+    tab.run()
+    tab.wait(lambda: tab.progress_text.text() == "Reading land cover" or tab.idle())
+    assert tab.running
+    window.ask = lambda *a: False
+    window.close_project()                                           # asked, and no
+    assert window.project is not None and tab.running
+    tab.stop_clicked()
+    assert not tab.running and "Stopped" in tab.log.toPlainText()
+    files = {f: f.stat().st_mtime_ns for f in interim.iterdir()}
+    time.sleep(2)
+    assert {f: f.stat().st_mtime_ns for f in interim.iterdir()} == files      # really ended, also behind a .venv's python.exe
+    tab.wait(tab.idle)
+    assert tab.items["dem"].text(1) == "up to date" and tab.items["water"].text(1) == "not run yet"
+    tab.run()
+    tab.wait(tab.idle)
+    assert {tab.items[s.name].text(1) for s in STAGES} == {"up to date", "not used"}
+
+
+def test_settings_of_the_stages(window, prep_tab):
+    tab, project = prep_tab, window.project
+    for s in STAGES:                                                 # looking at a stage changes nothing
+        select(tab, s.name)
+    assert not window.isWindowModified()
+    select(tab, "dem")
+    assert tab.fields["DEM_RES_M"].text() == "from the print size"
+    tab.fields["DEM_RES_M"].setValue(250)
+    tab.fields["DEM_RES_M"].setValue(0)
+    assert project.get("DEM_RES_M", which="prep") == ""
+    tab.fields["DEM_FILL_SMOOTHING"].setValue(3)
+    assert type(project.get("DEM_FILL_SMOOTHING", which="prep")) is int
+    rasters = tab.fields["DEM_SOURCES"]
+    rasters.add([project.folder / "sources" / "better.tif"])
+    rasters.list.setCurrentRow(1)
+    rasters.move_up()
+    assert project.get("DEM_SOURCES", which="prep") == ["sources/better.tif", "dem_source.tif"]
+    select(tab, "forest")
+    classes = tab.fields["FOREST_CLASSES"]
+    classes.edit.setText("41, 4x")
+    assert not classes.note.isHidden() and project.get("FOREST_CLASSES", which="prep") == [1]
+    classes.edit.setText("41, 42")
+    assert classes.note.isHidden() and project.get("FOREST_CLASSES", which="prep") == [41, 42]
+
+
+def test_add_and_remove_in_the_prep_tab(window, prep_tab):
+    tab, project = prep_tab, window.project
+    select(tab, "unmapped")
+    assert list(tab.buttons) == ["add"] and not tab.fields
+    tab.add_stage()
+    assert tab.fields["UNMAPPED_MIN_ISLAND_KM2"].value() == 3 and project.get("UNMAPPED_PATH") == "interim/unmapped_mask.gpkg"
+    assert window.save()
+    tab.wait(tab.idle)
+    assert tab.items["unmapped"].text(1) == "UNMAPPED_SOURCE is not set in the prep config"
+    tab.run()                                                        # the rest runs; the DEM needs it and has to wait
+    tab.wait(tab.idle)
+    log = tab.log.toPlainText()
+    assert "Unmapped land is left out" in log and "DEM is left out" in log and tab.items["water"].text(1) == "up to date"
+    window.ask = lambda *a: True
+    tab.remove_stage()
+    assert tab.items["unmapped"].text(1) == "not used" and project.get("UNMAPPED_PATH") == ""
+
+
+def test_prep_of_a_new_project(window, app, tmp_path):
+    """What is still missing is said in words, stage or project; a project without a prep.toml can get one."""
+    window.show()
+    window.new_project("a")
+    tab = window.prep_tab
+    window.tabs.setCurrentWidget(tab)
+
+    def wait():
+        end = time.time() + 60
+        while tab._check:
+            assert time.time() < end
+            app.processEvents()
+            time.sleep(0.01)
+    wait()
+    assert tab.note.text() == "CRS is not set in project.toml" and tab.items["dem"].text(1) == "not known"
+    make_project(tmp_path / "map")
+    for key, value in (("CRS", 3338), ("PRINT_SIZE_MM", 80.0), ("OCEAN_PATH", "../../map/ocean_border.gpkg")):
+        window.project.set(key, value)
+    assert window.save()
+    wait()
+    assert tab.items["land_mask"].text(1) == "LAND_SOURCE is not set in the prep config" and tab.note.isHidden()
+
+    (window.project.folder / "prep.toml").unlink()
+    window.open_project(window.project.folder)
+    assert tab.pages.currentIndex() == 1
+    tab.create_prep()
+    assert tab.pages.currentIndex() == 0 and (window.project.folder / "prep.toml").is_file() and not window.isWindowModified()
+    tab.stop()
+
+
+def test_open_a_result(window, prep_tab, monkeypatch, tmp_path):
+    opened = []
+    monkeypatch.setattr("tiler.ui.open_file.find_qgis", lambda: None)
+    monkeypatch.setattr("tiler.ui.open_file.QDesktopServices.openUrl", lambda url: opened.append(url.toLocalFile()))
+    monkeypatch.setattr("tiler.ui.open_file.QProcess.startDetached", lambda *a: (opened.append(a) or True, 1))
+    select(prep_tab, "ice")
+    prep_tab.open(prep_tab.stage.result)
+    assert opened[0].endswith("/interim/ice_mask.gpkg") and "Choose QGIS" in window.errors[0]
+    program = tmp_path / "qgis.exe"
+    program.touch()
+    window.settings.setValue("qgis", str(program))
+    prep_tab.open(prep_tab.stage.result)
+    assert opened[1][0] == str(program) and opened[1][1][0].endswith("ice_mask.gpkg") and len(window.errors) == 1

@@ -1,0 +1,91 @@
+# Optional prep stages: what the app puts into a project's prep.toml when one is added. Each block (heading and section) can also be
+# copied by hand; then set the matching path in project.toml too (UNMAPPED_PATH, ALL_VEG_PATH, FOREST_PATH, SURFACE_ICE_PATH,
+# SURFACE_WATER_PATH). The numbers are those of the Alaska map (about 1 : 1,900,000): good to start with, not right for every map.
+
+
+# ---------------------------------------------------------------- stage 2: unmapped land (neighbouring land)
+# Source polygons -> clipped to the ocean border, small islands dropped, the land mask cut out (it wins where the two overlap), and the
+# gaps between the two filled: areas in neither that are closed in by land all around. Water open to the sea is never filled.
+# Where the shared border runs into the sea, the two coasts rarely meet: the unmapped coast is eased into the mapped one (never the other way).
+# Leave out this whole section if the map has no neighbouring land.
+# Output: interim/unmapped_mask.gpkg, interim/unmapped_mask_debug.gpkg (filled gaps, removed overlap, dropped
+# islands, eased coast, and every coast step found with what was done about it).
+[unmapped]
+UNMAPPED_SOURCE = ""               # land polygons of the neighbouring country
+# UNMAPPED_SOURCE_LAYER = ""       # layer name inside a multi-layer gpkg; omit = first layer
+# UNMAPPED_WHERE = ""              # SQL filter on the attributes, e.g. "COUNTRY = 'Canada'"; omit = every feature that reaches the map
+UNMAPPED_MIN_ISLAND_KM2 = 3.0      # drop islands smaller than this (km2); 0 = keep all
+UNMAPPED_EASE_RATIO = 10           # coast step at the border: moved by the whole step there, fading to nothing over this many times the step; 0 = off
+UNMAPPED_EASE_MAX_M = 1000.0       # bigger steps (m) are reported and left alone: more likely real than a mismatch between the sources
+UNMAPPED_EDITS = "unmapped_edits.gpkg"   # your own changes, like LAND_EDITS. The land mask still wins: to give it less land, edit that
+
+
+# ---------------------------------------------------------------- stage 4: all vegetation
+# Made the same way as the forest layer, which the tiler paints over it.
+# 1. Land cover raster -> share of every RES_M cell that is one of CLASSES. Output: interim/<layer>_cover.tif (0 to 1); it is kept, so
+#    changing any setting below CLASSES and RES_M is quick.
+# 2. Cells with at least MIN_COVER count as covered; patches (and gaps in them) smaller than MIN_PATCH_KM2 are dropped.
+# 3. The outlines are closed up (buffered out and back in by CLOSE_GAPS_M), grown by GROW_M, small holes filled, corners rounded.
+# 4. Clipped to the land mask. The result is blotchy on purpose, not an exact map.
+# Output: interim/all_veg_mask.gpkg, interim/all_veg_mask_debug.gpkg (the patches after step 2, filled holes).
+# Leave out this section if the map doesn't need this layer.
+# NLCD classes: 41 deciduous, 42 evergreen, 43 mixed forest, 90 woody wetlands; 51 dwarf scrub, 52 shrub, 71 grassland, 72 sedge, 74 moss,
+# 95 herbaceous wetlands; 81 pasture, 82 crops, 21 developed open space. Not vegetation: 11 water, 12 ice, 22-24 developed, 31 barren.
+[all_veg]
+ALL_VEG_SOURCE = ""                # land cover raster
+ALL_VEG_CLASSES = [21, 41, 42, 43, 51, 52, 71, 72, 74, 81, 82, 90, 95]
+ALL_VEG_RES_M = 250.0              # cell size the land cover is averaged to (m)
+ALL_VEG_MIN_COVER = 0.5            # a cell counts when at least this share of it is covered
+ALL_VEG_MIN_PATCH_KM2 = 0.625      # drop patches and gaps smaller than this (km2) before closing up; 0 = keep all
+ALL_VEG_CLOSE_GAPS_M = 1000.0      # close gaps up to twice this wide (m); 0 = none
+ALL_VEG_GROW_M = 0.0               # then grow the outlines by this much (m)
+ALL_VEG_FILL_HOLES_KM2 = 5.0       # fill holes smaller than this (km2); 0 = none
+ALL_VEG_SMOOTH_PASSES = 2          # corner rounding passes (Chaikin); each one doubles the number of points; 0 = none
+ALL_VEG_EDITS = "all_veg_edits.gpkg"   # your own changes, like LAND_EDITS. Nothing is ever added outside the land mask
+
+
+# ---------------------------------------------------------------- stage 5: forest
+# Made from land cover classes like [all_veg], with its own settings; the tiler paints it over that layer.
+# Output: interim/forest_mask.gpkg, interim/forest_mask_debug.gpkg. Leave out this section if the map doesn't need this layer.
+# NLCD classes: 41 deciduous, 42 evergreen, 43 mixed forest, 90 woody wetlands.
+[forest]
+FOREST_SOURCE = ""                 # land cover raster
+FOREST_CLASSES = [41, 42, 43, 90]
+FOREST_RES_M = 150.0               # cell size the land cover is averaged to (m)
+FOREST_MIN_COVER = 0.5             # a cell counts when at least this share of it is covered
+FOREST_MIN_PATCH_KM2 = 0.225       # drop patches and gaps smaller than this (km2) before closing up; 0 = keep all
+FOREST_CLOSE_GAPS_M = 500.0        # close gaps up to twice this wide (m); 0 = none
+FOREST_GROW_M = 100.0              # then grow the outlines by this much (m)
+FOREST_FILL_HOLES_KM2 = 10.0       # fill holes smaller than this (km2); 0 = none
+FOREST_SMOOTH_PASSES = 3           # corner rounding passes (Chaikin); each one doubles the number of points; 0 = none
+FOREST_EDITS = "forest_edits.gpkg" # your own changes, like LAND_EDITS. Nothing is ever added outside the land mask
+
+
+# ---------------------------------------------------------------- stage 6: glaciers
+# Source polygons -> reprojected, repaired, dissolved, small ones dropped, clipped to the land mask. The outlines stay exact (no buffering).
+# Leave out this section if the map has no glaciers.
+# Output: interim/ice_mask.gpkg, interim/ice_mask_debug.gpkg (ice outside the land mask, dropped small glaciers).
+[ice]
+ICE_SOURCE = ""                    # glacier polygons
+# ICE_SOURCE_LAYER = ""            # layer name inside a multi-layer gpkg; omit = first layer
+ICE_MIN_AREA_KM2 = 0.0             # drop glaciers smaller than this (km2), touching ones counted as one; 0 = keep all
+ICE_EDITS = "ice_edits.gpkg"       # your own changes, like LAND_EDITS. Nothing is ever added outside the land mask
+
+
+# ---------------------------------------------------------------- stage 7: surface water (lakes and rivers)
+# 1. Source polygons picked by WATER_WHERE and WATER_MIN_SOURCE_KM2 -> dissolved, clipped to the land mask.
+# 2. Closed up (buffered out and back in by WATER_CLOSE_GAPS_M), which joins braided rivers into one ribbon.
+# 3. Pieces smaller than WATER_MIN_AREA_KM2 dropped, islands smaller than WATER_FILL_HOLES_KM2 filled, the rest widened by WATER_GROW_M.
+# The result may run a little past the coast: the tiler never paints the sea, and this keeps river mouths blue up to the shore.
+# Leave out this section if the map has no lakes or rivers to paint.
+# Output: interim/water_mask.gpkg, interim/water_mask_debug.gpkg (source water on land, dropped pieces, filled islands).
+[water]
+WATER_SOURCE = ""                  # lake and river polygons
+# WATER_SOURCE_LAYER = ""          # layer name inside a multi-layer gpkg; omit = first layer
+# WATER_WHERE = ""                 # SQL filter on the attributes, e.g. "kind IN ('Lake', 'River')"; omit = every feature
+WATER_MIN_SOURCE_KM2 = 16.0        # only source polygons at least this big (km2); 0 = all
+WATER_CLOSE_GAPS_M = 300.0         # close gaps up to twice this wide (m); 0 = none
+WATER_MIN_AREA_KM2 = 1.5           # then drop pieces smaller than this (km2); 0 = keep all
+WATER_FILL_HOLES_KM2 = 2.0         # fill islands smaller than this (km2); 0 = none
+WATER_GROW_M = 200.0               # widen everything by this much on each side (m), so rivers show on the print
+WATER_EDITS = "water_edits.gpkg"   # your own changes, like LAND_EDITS

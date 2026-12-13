@@ -14,9 +14,10 @@ class PathField(QWidget):
     """A file setting: text as it is written in the TOML file, plus a button to pick the file."""
     changed = Signal(str)
 
-    def __init__(self, title, file_filter, parent=None):
+    def __init__(self, title, file_filter, missing="not found", parent=None):
+        """missing: what to say about a file that doesn't exist."""
         super().__init__(parent)
-        self.title, self.file_filter, self.project = title, file_filter, None
+        self.title, self.file_filter, self.missing, self.project = title, file_filter, missing, None
         self.edit = QLineEdit()
         button = QPushButton("Browse...")
         self.note = QLabel()
@@ -46,7 +47,7 @@ class PathField(QWidget):
 
     def _check(self):
         path = self.project.to_path(self.edit.text().strip()) if self.project else None
-        self.note.setText("" if path is None or path.is_file() else "not found")
+        self.note.setText("" if path is None or path.is_file() else self.missing)
 
 
 class ProjectTab(QWidget):

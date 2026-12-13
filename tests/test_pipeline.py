@@ -13,6 +13,7 @@ import rasterio.features
 from shapely.geometry import MultiPolygon, Point, box
 
 from synthetic import CENTRE, CRS, H_M, NODATA, ROOT, W_M, make_project
+from tiler.core import prep_inputs
 from tiler.core.build_tiles import build
 from tiler.core.config import load_config
 from tiler.core.prep_inputs import load_config as load_prep_config
@@ -305,3 +306,86 @@ def test_projects_do_not_affect_each_other(tmp_path):
     build(cfg_a)
     assert contents(tmp_path / "a" / "tiles") == first
     assert contents(tmp_path / "b" / "tiles") != first
+
+
+# ---------------------------------------------------------------- state of the prep stages, stopped runs
+def states(prep):
+    """{stage: (state, edited)} as --status gives it."""
+    return {s["stage"]: (s["state"], s["edited"]) for s in prep_inputs.stage_status(load_prep_config(prep))}
+
+
+def test_status_changes_nothing_and_agrees_with_a_run(tmp_path):
+    _, prep = make_project(tmp_path, variant="full")
+    text = prep.read_text(encoding="utf-8").replace("[land_mask]", '[land_mask]\nLAND_EDITS = "land_edits.gpkg"')
+    prep.write_text(text + '[ice]\nICE_SOURCE = ""\nICE_MIN_AREA_KM2 = 0.0\n', encoding="utf-8")
+    files = sorted(tmp_path.rglob("*"))
+    waiting, new, off, problem, current = (("waiting", False), ("new", False), ("off", False), ("problem", False), ("current", False))
+    assert states(prep) == {"land_mask": new, "unmapped": waiting, "dem": waiting, "all_veg": off, "forest": off, "ice": problem, "water": off}
+    out = run("tiler.core.prep_inputs", prep, "--status")
+    assert "Land mask: not run yet" in out and "DEM: waiting for Land mask" in out and "Glaciers: ICE_SOURCE is not set" in out
+    assert sorted(tmp_path.rglob("*")) == files                       # no edits file, no interim folder
+
+    run("tiler.core.prep_inputs", prep, "--only", "land_mask,unmapped,dem")
+    assert [states(prep)[s] for s in ("land_mask", "unmapped", "dem")] == [current] * 3
+    (tmp_path / "land_edits.gpkg").unlink()                           # a run would make an empty one: no change
+    assert states(prep)["land_mask"] == current
+
+    mask = tmp_path / "interim" / "land_mask.gpkg"
+    land = gpd.read_file(mask)
+    land.assign(geometry=land.buffer(-100)).to_file(mask, layer="land_mask", driver="GPKG")
+    assert states(prep) | {"ice": None} == {"land_mask": ("current", True), "unmapped": ("outdated", False), "dem": ("outdated", False),
+                                            "all_veg": off, "forest": off, "ice": None, "water": off}
+    prep.write_text(prep.read_text(encoding="utf-8").replace("LAND_CLIP_PAD_KM = 20.0", "LAND_CLIP_PAD_KM = 10.0"), encoding="utf-8")
+    assert states(prep)["land_mask"] == ("outdated", True)
+    run("tiler.core.prep_inputs", prep, "--only", "land_mask", "--overwrite-edits-of", "land_mask")
+    assert states(prep)["land_mask"] == current
+
+
+@pytest.mark.parametrize("moment", ["before the result is in place", "after the result is in place"])
+def test_stopped_run(tmp_path, monkeypatch, moment):
+    """A stage stopped at its worst moments runs again next time, and what it left is not taken for a hand edit. Hand edits still are."""
+    _, prep = project(tmp_path)
+    mask, original = tmp_path / "interim" / "land_mask.gpkg", prep.read_text(encoding="utf-8")
+    prep.write_text(original.replace("[land_mask]", '[land_mask]\nLAND_EDITS = "land_edits.gpkg"'), encoding="utf-8")
+    config = load_prep_config(prep)
+    config["OVERWRITE_EDITS"] = []
+    prep_inputs.plan_land_mask(config, create=True)                   # makes the edits file
+    gpd.GeoDataFrame({"note": ["x"]}, geometry=[MultiPolygon([box(2_000, 2_000, 4_000, 4_000)])], crs=CRS).to_file(
+        tmp_path / "land_edits.gpkg", layer="add", driver="GPKG", mode="a")
+
+    class Stopped(Exception):
+        pass
+
+    def stop(*a):
+        raise Stopped
+    real = prep_inputs.replace_file
+    if moment.startswith("before"):
+        monkeypatch.setattr(prep_inputs, "replace_file", lambda tmp, out: real(tmp, out) if str(tmp) == str(out) else stop())
+    else:
+        monkeypatch.setattr(prep_inputs, "stage_done", stop)
+    with pytest.raises(Stopped):
+        prep_inputs.stage_land_mask(config, False)
+    monkeypatch.undo()
+    (tmp_path / "interim" / "land_mask.gpkg.part.gpkg-journal").write_bytes(b"left over")
+    assert states(prep)["land_mask"] == ("outdated", False)
+    prep.write_text(original, encoding="utf-8")                       # back to the settings of the last finished run: the file may be another
+    assert states(prep)["land_mask"] == ("outdated", False)
+    kept = mask.read_bytes()
+    land = gpd.read_file(mask)
+    land.assign(geometry=land.buffer(-100)).to_file(mask, layer="land_mask", driver="GPKG")
+    assert states(prep)["land_mask"] == ("outdated", True)
+    mask.write_bytes(kept)
+    assert "up to date" not in run("tiler.core.prep_inputs", prep, "--only", "land_mask")
+    assert states(prep)["land_mask"] == ("current", False)
+    assert gpd.read_file(mask).area.sum() / 1e6 == pytest.approx(380, abs=2)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows keeps open files from being replaced")
+def test_result_open_in_another_program(tmp_path):
+    """Said before the work starts, not after it."""
+    _, prep = project(tmp_path)
+    with open(tmp_path / "interim" / "land_mask_debug.gpkg", "rb"):
+        r = subprocess.run([sys.executable, "-m", "tiler.core.prep_inputs", str(prep), "--force"], cwd=ROOT, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace")
+    assert r.returncode != 0 and "land_mask_debug.gpkg can't be replaced" in r.stderr and "Reading" not in r.stdout
+    assert states(prep)["land_mask"] == ("current", False)

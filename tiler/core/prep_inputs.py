@@ -7,6 +7,7 @@ Run from the repository folder:
     python -m tiler.core.prep_inputs --only dem                   # just these stages (comma-separated)
     python -m tiler.core.prep_inputs --force                      # redo the stages even if nothing changed
     python -m tiler.core.prep_inputs --overwrite-edits            # replace results that were edited by hand
+    python -m tiler.core.prep_inputs --status                     # only say which stages are out of date; changes nothing
 
 Each stage writes its result to INTERIM_FOLDER plus a *_debug.gpkg showing what it changed. A stage is skipped when its inputs,
 settings and the outputs of the stages it depends on are unchanged since its last run (recorded in INTERIM_FOLDER/<stage>.sig.json).
@@ -21,6 +22,7 @@ import os
 import sys
 import time
 from pathlib import Path
+from typing import Callable, NamedTuple
 
 import numpy as np
 import geopandas as gpd
@@ -102,22 +104,23 @@ def load_config(path):
             raise SystemExit(f"config: {k} must be a number above 0" + (" (or 0 = off)" if k == "UNMAPPED_EASE_RATIO" else ""))
     if 0 < C["UNMAPPED_EASE_RATIO"] < 2:
         raise SystemExit("config: UNMAPPED_EASE_RATIO must be 2 or more (or 0 = off)")
+    for k in ("BUILD_CONFIG", "INTERIM_FOLDER"):
+        if not C[k]:
+            raise SystemExit(f"config: {k} is not set")
     for k in _PATH_KEYS:
-        if C[k] is not None:
+        if C[k]:                                          # an empty source stays "": only the stage that needs it stops (see need_source)
             C[k] = str((path.parent / C[k]).resolve())
     for k in _PATH_LIST_KEYS:
         if not isinstance(C[k], list):
             raise SystemExit(f"config: {k} must be a list, e.g. {k} = [\"a.tif\"]")
         C[k] = [str((path.parent / p).resolve()) for p in C[k]]
-    if not C["DEM_SOURCES"]:
-        raise SystemExit("config: DEM_SOURCES needs at least one raster")
     try:
         C["_RESAMPLING"] = Resampling[C["DEM_RESAMPLING"]]
     except KeyError:
         raise SystemExit(f"config: DEM_RESAMPLING {C['DEM_RESAMPLING']!r} is not a rasterio resampling method "
                          f"({', '.join(r.name for r in Resampling)})")
     for pre in ("ALL_VEG", "FOREST"):
-        if C[f"{pre}_SOURCE"]:
+        if C[f"{pre}_SOURCE"] is not None:
             _check_cover_settings(C, pre)
     # shared values from the tiler's config, so they are set in one place only
     bc = Path(C["BUILD_CONFIG"])
@@ -129,11 +132,16 @@ def load_config(path):
     for k in ("CRS", "OCEAN_PATH", "NODATA", "STEP", "PRINT_SIZE_MM", "PRINT_SIZE_AXIS", "NOZZLE_MM", "CELL_NOZZLE_RATIO"):
         if k not in b:
             raise SystemExit(f"{bc}: needs {k}")
+    for k in ("CRS", "OCEAN_PATH"):
+        if b[k] == "":
+            raise SystemExit(f"{k} is not set in {bc.name}")
     C["CRS"] = parse_crs(b["CRS"])
     C["CRS_WKT"] = C["CRS"].to_wkt()
     C["RIO_CRS"] = RioCRS.from_wkt(C["CRS_WKT"])
     C["NODATA"], C["STEP"] = float(b["NODATA"]), int(b["STEP"])
     C["OCEAN_PATH"] = str((bc.parent / b["OCEAN_PATH"]).resolve())
+    if not os.path.isfile(C["OCEAN_PATH"]):
+        raise SystemExit(f"OCEAN_PATH not found: {C['OCEAN_PATH']}")
     check_print_settings(b["PRINT_SIZE_MM"], b["PRINT_SIZE_AXIS"], b["NOZZLE_MM"], b["CELL_NOZZLE_RATIO"])
     for k in ("PRINT_SIZE_MM", "PRINT_SIZE_AXIS", "NOZZLE_MM", "CELL_NOZZLE_RATIO"):
         C[k] = b[k]
@@ -175,6 +183,13 @@ def _check_cover_settings(C, pre):
 
 # ---------------------------------------------------------------- console
 VERBOSE = False
+EVENTS = False                     # --events: also write lines for the app to read, see event()
+
+
+def event(**what):
+    """One line for the app: \\x1e (the 'record separator' of JSON text sequences), then JSON. Always starts a line of its own."""
+    if EVENTS:
+        print("\x1e" + json.dumps(what), flush=True)
 
 
 def info(msg):
@@ -211,6 +226,7 @@ class step:
 
 
 def chunk_progress(i, n, label):
+    event(event="progress", label=label, done=i, total=n)
     if sys.stdout.isatty():
         print(f"\r  {label}: {i}/{n}", end="" if i < n else "\n", flush=True)
 
@@ -244,8 +260,19 @@ def stage_signature(name, version, params, sources, made=()):
     return hashlib.sha256(blob.encode()).hexdigest()
 
 
+_KNOWN_CONTENT = None              # {path: fingerprint} while --status looks around: nothing changes then, and many stages read the same files
+
+
 def content_id(path):
     """Fingerprint of what a file holds. For a gpkg only the shapes of its layers count: opening one in QGIS changes the file itself."""
+    if _KNOWN_CONTENT is None:
+        return _content_id(path)
+    if str(path) not in _KNOWN_CONTENT:
+        _KNOWN_CONTENT[str(path)] = _content_id(path)
+    return _KNOWN_CONTENT[str(path)]
+
+
+def _content_id(path):
     if Path(path).suffix.lower() != ".gpkg":
         return file_bytes_id(path)
     h = hashlib.sha256()
@@ -256,6 +283,30 @@ def content_id(path):
     return h.hexdigest()
 
 
+class Plan(NamedTuple):
+    """What a stage would do now, worked out before it runs."""
+    sig: str                       # fingerprint of everything it depends on
+    out: Path                      # the result later steps use (protected when edited by hand)
+    others: list                   # files that only have to exist
+
+
+class Waiting(SystemExit):
+    """The stage can't run before another one (`stage`) has."""
+    def __init__(self, text, stage):
+        super().__init__(text)
+        self.stage = stage
+
+
+def need_source(C, key):
+    if not C[key]:
+        raise SystemExit(f"{key} is not set in the prep config")
+
+
+def need_result(path, label, stage):
+    if not Path(path).exists():
+        raise Waiting(f"{label} needs {Path(path).name}: run the {stage} stage first", stage)
+
+
 def _stage_record(C, name):
     try:
         return json.loads((Path(C["INTERIM_FOLDER"]) / f"{name}.sig.json").read_text(encoding="utf-8"))
@@ -263,33 +314,73 @@ def _stage_record(C, name):
         return {}
 
 
-def stage_is_current(C, name, label, sig, results, others, force):
+def _write_record(C, name, rec):
+    path = Path(C["INTERIM_FOLDER"]) / f"{name}.sig.json"
+    tmp = path.with_name(path.name + ".part")
+    tmp.write_text(json.dumps(rec), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def edited_by_hand(C, name, path):
+    """True if the result was changed since the stage wrote it. `unfinished` is there when the stage was stopped around that moment:
+    then the file can be the result before that run or the new one, and neither is an edit."""
+    rec, path = _stage_record(C, name), Path(path)
+    made, new = rec.get("results", {}).get(path.name), rec.get("unfinished", {}).get(path.name)
+    if not (made or new) or not path.exists():
+        return False
+    if made and made["stamp"] == [list(s[1:]) for s in _file_stamp(path, exact=True)]:
+        return False
+    return content_id(path) not in (made and made["content"], new)
+
+
+def is_current(C, name, plan):
+    return _stage_record(C, name).get("sig") == plan.sig and all(Path(p).exists() for p in [plan.out, *plan.others])
+
+
+def stage_is_current(C, name, label, plan, force):
     """True if the stage can be skipped. Stops instead of letting it overwrite a result that was edited by hand since the stage
-    wrote it. results: the files later steps use (protected); others: files that only have to exist."""
-    rec = _stage_record(C, name)
-    edited = []
-    for p in results:
-        made = rec.get("results", {}).get(Path(p).name)
-        if made and Path(p).exists() and made["stamp"] != [list(s[1:]) for s in _file_stamp(p, exact=True)] and made["content"] != content_id(p):
-            edited.append(Path(p).name)
-    current = rec.get("sig") == sig and all(Path(p).exists() for p in [*results, *others])
-    if current and not force and not (edited and C["OVERWRITE_EDITS"]):
-        info(f"{label}: up to date" + (f" (using your hand-edited {', '.join(edited)})" if edited else ""))
+    wrote it."""
+    edited = edited_by_hand(C, name, plan.out)
+    overwrite = name in C["OVERWRITE_EDITS"]
+    if is_current(C, name, plan) and not force and not (edited and overwrite):
+        info(f"{label}: up to date" + (f" (using your hand-edited {plan.out.name})" if edited else ""))
         return True
-    if edited and not C["OVERWRITE_EDITS"]:
+    if edited and not overwrite:
         key = {"land_mask": "LAND_EDITS", "unmapped": "UNMAPPED_EDITS", "all_veg": "ALL_VEG_EDITS", "forest": "FOREST_EDITS",
                "ice": "ICE_EDITS", "water": "WATER_EDITS"}.get(name)
-        raise SystemExit(f"{label}: stopped. {', '.join(edited)} in {C['INTERIM_FOLDER']} was edited by hand, and this stage has to run "
+        raise SystemExit(f"{label}: stopped. {plan.out.name} in {C['INTERIM_FOLDER']} was edited by hand, and this stage has to run "
                          f"again, which would overwrite it.\n"
                          + (f"  To keep the changes: draw them in the edits file ({key} in the config), which is applied on every run.\n" if key
                             else "  To keep the changes: copy the file somewhere else.\n")
                          + "  To throw them away: run again with --overwrite-edits.")
+    for p in (plan.out, *plan.others):                    # before the work, not after it: some stages take many minutes
+        if Path(p).exists():
+            replace_file(p, p)
     return False
 
 
-def stage_done(C, name, sig, results):
-    made = {Path(p).name: {"stamp": [s[1:] for s in _file_stamp(p, exact=True)], "content": content_id(p)} for p in results}
-    (Path(C["INTERIM_FOLDER"]) / f"{name}.sig.json").write_text(json.dumps({"sig": sig, "time": time.ctime(), "results": made}), encoding="utf-8")
+def replace_file(tmp, out):
+    """os.replace, with a readable message where the system doesn't allow it (Windows, while another program has the file open)."""
+    try:
+        os.replace(tmp, out)
+    except PermissionError:
+        raise SystemExit(f"{out} can't be replaced. It is probably open in another program, such as QGIS: close it there and run again.")
+
+
+def put_result(C, name, tmp, out):
+    """Move a finished result to its place. The stage's record says so first: if the run is stopped before stage_done, the stage runs
+    again, and the new file isn't taken for one edited by hand."""
+    rec = _stage_record(C, name)
+    rec.update(sig=None, unfinished={Path(out).name: content_id(tmp)})
+    _write_record(C, name, rec)
+    replace_file(tmp, out)
+
+
+def stage_done(C, name, plan):
+    out = plan.out
+    content = _stage_record(C, name)["unfinished"][out.name]
+    _write_record(C, name, {"sig": plan.sig, "time": time.ctime(),
+                            "results": {out.name: {"stamp": [s[1:] for s in _file_stamp(out, exact=True)], "content": content}}})
 
 
 # ---------------------------------------------------------------- geometry helpers
@@ -321,11 +412,18 @@ def read_union(path, crs, layer=None, where=None, touching=None, min_km2=0.0):
     return polys_only(shapely.union_all(shapely.make_valid(gdf.geometry.values))), len(gdf)
 
 
-def write_layers(path, layers, crs):
-    """Write {layer name: GeoDataFrame} to one gpkg (replaced as a whole; empty layers are left out)."""
+def part_gpkg(path):
+    """Name to write a gpkg under until it is finished, without leftovers of a stopped run (SQLite would take over an old journal)."""
     tmp = str(path) + ".part.gpkg"
-    if os.path.exists(tmp):
-        os.remove(tmp)
+    for end in ("", "-journal", "-wal", "-shm"):
+        if os.path.exists(tmp + end):
+            os.remove(tmp + end)
+    return tmp
+
+
+def write_layers(path, layers, crs, put=replace_file):
+    """Write {layer name: GeoDataFrame} to one gpkg (replaced as a whole; empty layers are left out)."""
+    tmp = part_gpkg(path)
     n = 0
     for name, gdf in layers.items():
         if len(gdf):
@@ -333,7 +431,11 @@ def write_layers(path, layers, crs):
             n += 1
     if n == 0:                         # nothing to show: still write a valid (empty) file
         gpd.GeoDataFrame({"note": []}, geometry=[], crs=crs).to_file(tmp, layer="empty", driver="GPKG")
-    os.replace(tmp, path)
+    put(tmp, path)
+
+
+def write_result(C, name, plan, geoms):
+    write_layers(plan.out, {plan.out.stem: parts_gdf(geoms, C["CRS"])}, C["CRS"], put=lambda tmp, out: put_result(C, name, tmp, out))
 
 
 def parts_gdf(geoms, crs, **cols):
@@ -355,15 +457,20 @@ def ocean_border(C):
 EDIT_LAYERS = ("add", "remove")
 
 
-def edits_id(C, key):
-    """Fingerprint of the edits file set under `key` (None if not set). A file that doesn't exist yet is created, empty, to draw in."""
+def edits_id(C, key, create):
+    """Fingerprint of the edits file set under `key` (None if not set). A file that doesn't exist yet is created, empty, to draw in;
+    without `create` it only counts as empty."""
     path = C[key]
     if path is None:
         return None
     if not os.path.exists(path):
+        if not create:
+            return hashlib.sha256("".join(sorted(EDIT_LAYERS)).encode()).hexdigest()        # what content_id says of an empty one
+        tmp = part_gpkg(path)
         for layer in EDIT_LAYERS:
             gpd.GeoDataFrame({"note": np.array([], dtype=str)}, geometry=[], crs=C["CRS"]).to_file(
-                path, layer=layer, driver="GPKG", geometry_type="MultiPolygon")
+                tmp, layer=layer, driver="GPKG", geometry_type="MultiPolygon")
+        os.replace(tmp, path)
         info(f"Created {path}: draw polygons in its 'add' and 'remove' layers to change the result by hand")
     missing = set(EDIT_LAYERS) - set(gpd.list_layers(path).name)
     if missing:
@@ -391,14 +498,20 @@ def edits_note(added, removed):
 LAND_VERSION = "land-mask-v2"
 
 
-def stage_land_mask(C, force):
-    out = Path(C["INTERIM_FOLDER"]) / "land_mask.gpkg"
-    dbg = Path(C["INTERIM_FOLDER"]) / "land_mask_debug.gpkg"
+def plan_land_mask(C, create=False):
+    need_source(C, "LAND_SOURCE")
     params = {k: C[k] for k in ("LAND_SOURCE_LAYER", "LAND_MIN_ISLAND_KM2", "LAND_FILL_HOLES_KM2", "LAND_CLIP_PAD_KM", "CRS_WKT")}
-    params["edits"] = edits_id(C, "LAND_EDITS")
-    sig = stage_signature("land_mask", LAND_VERSION, params, [C["LAND_SOURCE"], C["OCEAN_PATH"]])
-    if stage_is_current(C, "land_mask", "Land mask", sig, [out], [dbg], force):
+    params["edits"] = edits_id(C, "LAND_EDITS", create)
+    folder = Path(C["INTERIM_FOLDER"])
+    return Plan(stage_signature("land_mask", LAND_VERSION, params, [C["LAND_SOURCE"], C["OCEAN_PATH"]]),
+                folder / "land_mask.gpkg", [folder / "land_mask_debug.gpkg"])
+
+
+def stage_land_mask(C, force):
+    plan = plan_land_mask(C, create=True)
+    if stage_is_current(C, "land_mask", "Land mask", plan, force):
         return
+    out, (dbg,) = plan.out, plan.others
     info(f"Land mask from {os.path.basename(C['LAND_SOURCE'])}")
     crs = C["CRS"]
     with step("Reading and dissolving the land polygons"):
@@ -433,7 +546,7 @@ def stage_land_mask(C, force):
         kept = [p for p in shapely.get_parts(edited) if not p.is_empty]
 
     with step(f"Writing {out.name}"):
-        write_layers(out, {"land_mask": parts_gdf(kept, crs)}, crs)
+        write_result(C, "land_mask", plan, kept)
         write_layers(dbg, {"clipped_away": parts_gdf(clipped, crs), "dropped_islands": parts_gdf(dropped, crs),
                            "filled_holes": parts_gdf(filled, crs), "edits_added": parts_gdf(shapely.get_parts(added), crs),
                            "edits_removed": parts_gdf(shapely.get_parts(removed), crs)}, crs)
@@ -445,7 +558,7 @@ def stage_land_mask(C, force):
     if clipped:
         info(f"  left out {len(clipped):,} pieces of land ({sum(p.area for p in clipped) / 1e6:,.0f} km2) more than "
              f"{C['LAND_CLIP_PAD_KM']:g} km outside the ocean border (clipped_away layer in {dbg.name})")
-    stage_done(C, "land_mask", sig, [out])
+    stage_done(C, "land_mask", plan)
 
 
 # ---------------------------------------------------------------- stage 2: unmapped land (neighbouring land, e.g. Canada)
@@ -454,23 +567,29 @@ UNMAPPED_VERSION = "unmapped-v2"
 
 def unmapped_path(C):
     """The unmapped mask this config builds, or None if it has no [unmapped] section."""
-    return Path(C["INTERIM_FOLDER"]) / "unmapped_mask.gpkg" if C["UNMAPPED_SOURCE"] else None
+    return Path(C["INTERIM_FOLDER"]) / "unmapped_mask.gpkg" if C["UNMAPPED_SOURCE"] is not None else None
+
+
+def plan_unmapped(C, create=False):
+    need_source(C, "UNMAPPED_SOURCE")
+    out = unmapped_path(C)
+    land_path = out.with_name("land_mask.gpkg")
+    need_result(land_path, "Unmapped land", "land_mask")
+    params = {k: C[k] for k in ("UNMAPPED_SOURCE_LAYER", "UNMAPPED_WHERE", "UNMAPPED_MIN_ISLAND_KM2", "UNMAPPED_EASE_RATIO", "UNMAPPED_EASE_MAX_M", "CRS_WKT")}
+    params["edits"] = edits_id(C, "UNMAPPED_EDITS", create)
+    return Plan(stage_signature("unmapped", UNMAPPED_VERSION, params, [C["UNMAPPED_SOURCE"], C["OCEAN_PATH"]], [land_path]),
+                out, [out.with_name("unmapped_mask_debug.gpkg")])
 
 
 def stage_unmapped(C, force):
-    if not C["UNMAPPED_SOURCE"]:
+    if C["UNMAPPED_SOURCE"] is None:
         info("Unmapped land: none (no [unmapped] section)")
         return
-    out = unmapped_path(C)
-    dbg = out.with_name("unmapped_mask_debug.gpkg")
-    land_path = out.with_name("land_mask.gpkg")
-    if not land_path.exists():
-        raise SystemExit("unmapped stage needs interim/land_mask.gpkg: run the land_mask stage first")
-    params = {k: C[k] for k in ("UNMAPPED_SOURCE_LAYER", "UNMAPPED_WHERE", "UNMAPPED_MIN_ISLAND_KM2", "UNMAPPED_EASE_RATIO", "UNMAPPED_EASE_MAX_M", "CRS_WKT")}
-    params["edits"] = edits_id(C, "UNMAPPED_EDITS")
-    sig = stage_signature("unmapped", UNMAPPED_VERSION, params, [C["UNMAPPED_SOURCE"], C["OCEAN_PATH"]], [land_path])
-    if stage_is_current(C, "unmapped", "Unmapped land", sig, [out], [dbg], force):
+    plan = plan_unmapped(C, create=True)
+    if stage_is_current(C, "unmapped", "Unmapped land", plan, force):
         return
+    out, (dbg,) = plan.out, plan.others
+    land_path = out.with_name("land_mask.gpkg")
     info(f"Unmapped land from {os.path.basename(C['UNMAPPED_SOURCE'])}")
     crs, border = C["CRS"], ocean_border(C)
     with step("Reading and dissolving the neighbouring land"):
@@ -509,7 +628,7 @@ def stage_unmapped(C, force):
     eased = parts_gdf([r["shape"] for r in done], crs, change=[r["how"] for r in done], step_m=[r["step_m"] for r in done])
     steps = gpd.GeoDataFrame({k: [r[k] for r in joins] for k in ("how", "step_m", "why")}, geometry=[r["point"] for r in joins], crs=crs)
     with step(f"Writing {out.name}"):
-        write_layers(out, {"unmapped_mask": parts_gdf(final, crs)}, crs)
+        write_result(C, "unmapped", plan, final)
         write_layers(dbg, {"filled_gaps": parts_gdf(gaps, crs), "overlap_removed": parts_gdf(shapely.get_parts(overlap), crs),
                            "dropped_islands": parts_gdf(dropped, crs), "coast_eased": eased, "coast_steps": steps, "edits_added": parts_gdf(shapely.get_parts(added), crs),
                            "edits_removed": parts_gdf(shapely.get_parts(removed), crs)}, crs)
@@ -525,7 +644,7 @@ def stage_unmapped(C, force):
              f"{'added' if r['how'] == 'add' else 'trimmed'} {r['shape'].area / 1e6:,.3f} km2 of unmapped land to ease it into the mapped coast")
     for where, why in {(round(r["point"].x), round(r["point"].y)): r["why"] for r in joins if r["how"] == "skipped"}.items():
         info(f"  possible coast step at {where[0]}, {where[1]} left alone: {why}")
-    stage_done(C, "unmapped", sig, [out])
+    stage_done(C, "unmapped", plan)
 
 
 # ---------------------------------------------------------------- stage 3: DEM
@@ -562,20 +681,28 @@ def _mask_to_gdf(mask, transform, crs):
     return parts_gdf(list(shapely.get_parts(shapely.union_all(geoms))), crs)
 
 
-def stage_dem(C, force):
-    folder = Path(C["INTERIM_FOLDER"])
-    mosaic_path, out, dbg = folder / "dem_mosaic.tif", folder / "dem.tif", folder / "dem_debug.gpkg"
-    land_path = folder / "land_mask.gpkg"
-    if not land_path.exists():
-        raise SystemExit("DEM stage needs interim/land_mask.gpkg: run the land_mask stage first")
-    masks = [str(p) for p in (land_path, unmapped_path(C)) if p]       # together: what counts as land
-    if not os.path.exists(masks[-1]):
-        raise SystemExit("DEM stage needs interim/unmapped_mask.gpkg: run the unmapped stage first")
+def dem_masks(C):
+    """The masks that together say what counts as land."""
+    return [str(p) for p in (Path(C["INTERIM_FOLDER"]) / "land_mask.gpkg", unmapped_path(C)) if p]
+
+
+def plan_dem(C, create=False):
+    need_source(C, "DEM_SOURCES")
+    masks = dem_masks(C)
+    for p, stage in zip(masks, ("land_mask", "unmapped")):
+        need_result(p, "DEM", stage)
     params = {k: C[k] for k in ("DEM_RES_M", "DEM_RESAMPLING", "DEM_FILL_MAX_DIST_KM", "DEM_FILL_SMOOTHING", "CRS_WKT", "NODATA")}
-    sig = stage_signature("dem", DEM_VERSION, params,       # the sources in priority order: that order matters too
-                          C["DEM_SOURCES"] + [C["OCEAN_PATH"]], masks)
-    if stage_is_current(C, "dem", "DEM", sig, [out], [mosaic_path, dbg], force):
+    folder = Path(C["INTERIM_FOLDER"])
+    return Plan(stage_signature("dem", DEM_VERSION, params,       # the sources in priority order: that order matters too
+                                C["DEM_SOURCES"] + [C["OCEAN_PATH"]], masks),
+                folder / "dem.tif", [folder / "dem_mosaic.tif", folder / "dem_debug.gpkg"])
+
+
+def stage_dem(C, force):
+    plan = plan_dem(C, create=True)
+    if stage_is_current(C, "dem", "DEM", plan, force):
         return
+    out, (mosaic_path, dbg), masks = plan.out, plan.others, dem_masks(C)
     crs, nd = C["CRS"], np.float32(C["NODATA"])
     rcrs = C["RIO_CRS"]
     transform, W, H = dem_grid(C)
@@ -615,7 +742,7 @@ def stage_dem(C, force):
                     counts[k] += int(take.sum())
                 dst.write(z, 1, window=win)
                 chunk_progress(i, len(windows), "Mosaicking")
-        os.replace(tmp, mosaic_path)
+        replace_file(tmp, mosaic_path)
     finally:
         for v in vrts:
             v.close()
@@ -665,7 +792,7 @@ def stage_dem(C, force):
                 empty_all[whole] = (z == nd) & in_border[inner]
             dst.write(z, 1, window=win)
             chunk_progress(i, len(windows), "Clipping and filling")
-    os.replace(tmp, out)
+    put_result(C, "dem", tmp, out)
     n_f, n_e = int(filled_all.sum()), int(empty_all.sum())
     info(f"  filled {n_f:,} empty cells ({n_f * res * res / 1e6:,.0f} km2) on land")
 
@@ -676,7 +803,7 @@ def stage_dem(C, force):
         warn(f"{n_e:,} cells ({n_e * res * res / 1e6:,.0f} km2) of land are still empty: farther than "
              f"DEM_FILL_MAX_DIST_KM from any data (see the still_empty layer in {dbg.name}); add a source that covers them "
              f"or raise DEM_FILL_MAX_DIST_KM")
-    stage_done(C, "dem", sig, [out])
+    stage_done(C, "dem", plan)
 
 
 # ---------------------------------------------------------------- stages 4 and 5: vegetation (land cover classes -> smooth outlines)
@@ -758,25 +885,35 @@ def cover_raster(C, pre, path, force):
     with rasterio.open(tmp, "w", **_profile(transform, W, H, None, C["RIO_CRS"])) as dst:
         dst.write(out, 1)
         dst.update_tags(PREP_SIGNATURE=sig)
-    os.replace(tmp, path)
+    replace_file(tmp, path)
     return out, transform
+
+
+def _cover_params(C, pre):
+    return {k: C[f"{pre}_{k}"] for k in _COVER_KEYS[1:]}
+
+
+def _plan_cover(C, create, name, pre, label):
+    need_source(C, f"{pre}_SOURCE")
+    folder = Path(C["INTERIM_FOLDER"])
+    land_path = folder / "land_mask.gpkg"
+    need_result(land_path, label, "land_mask")
+    params = _cover_params(C, pre)
+    params.update(CRS_WKT=C["CRS_WKT"], cover=COVER_VERSION, edits=edits_id(C, f"{pre}_EDITS", create))
+    return Plan(stage_signature(name, VEG_VERSION, params, [C[f"{pre}_SOURCE"], C["OCEAN_PATH"]], [land_path]),
+                folder / f"{name}_mask.gpkg", [folder / f"{name}_mask_debug.gpkg", folder / f"{name}_cover.tif"])
 
 
 def _stage_cover(C, force, name, pre, label):
     """One land cover layer: classes -> share of each cell -> patches -> closed up, holes filled, smoothed, clipped to the land mask."""
-    if not C[f"{pre}_SOURCE"]:
+    if C[f"{pre}_SOURCE"] is None:
         info(f"{label}: none (no [{name}] section)")
         return
-    folder, crs = Path(C["INTERIM_FOLDER"]), C["CRS"]
-    out, dbg, cover_path = folder / f"{name}_mask.gpkg", folder / f"{name}_mask_debug.gpkg", folder / f"{name}_cover.tif"
-    land_path = folder / "land_mask.gpkg"
-    if not land_path.exists():
-        raise SystemExit(f"{name} stage needs interim/land_mask.gpkg: run the land_mask stage first")
-    params = {k: C[f"{pre}_{k}"] for k in _COVER_KEYS[1:]}
-    params.update(CRS_WKT=C["CRS_WKT"], cover=COVER_VERSION, edits=edits_id(C, f"{pre}_EDITS"))
-    sig = stage_signature(name, VEG_VERSION, params, [C[f"{pre}_SOURCE"], C["OCEAN_PATH"]], [land_path])
-    if stage_is_current(C, name, label, sig, [out], [dbg, cover_path], force):
+    plan = _plan_cover(C, True, name, pre, label)
+    if stage_is_current(C, name, label, plan, force):
         return
+    out, (dbg, cover_path), params, crs = plan.out, plan.others, _cover_params(C, pre), C["CRS"]
+    land_path = out.with_name("land_mask.gpkg")
     res, close, grow = float(params["RES_M"]), params["CLOSE_GAPS_M"], params["GROW_M"]
     info(f"{label} from {os.path.basename(C[f'{pre}_SOURCE'])}: classes {', '.join(map(str, params['CLASSES']))}, {res:g} m cells")
     cover, transform = cover_raster(C, pre, cover_path, force)
@@ -814,13 +951,21 @@ def _stage_cover(C, force, name, pre, label):
             added, removed, veg = polys_only(edited.difference(veg)), polys_only(veg.difference(edited)), edited
     final = [p for p in shapely.get_parts(veg) if not p.is_empty]
     with step(f"Writing {out.name}"):
-        write_layers(out, {f"{name}_mask": parts_gdf(final, crs)}, crs)
+        write_result(C, name, plan, final)
         write_layers(dbg, {"patches": parts_gdf(patches, crs), "filled_holes": parts_gdf(filled, crs),
                            "edits_added": parts_gdf(shapely.get_parts(added), crs),
                            "edits_removed": parts_gdf(shapely.get_parts(removed), crs)}, crs)
     info(f"  {sum(p.area for p in patches) / 1e6:,.0f} km2 of patches -> {len(final):,} polygons, {veg.area / 1e6:,.0f} km2"
          + (f"; filled {len(filled):,} holes < {params['FILL_HOLES_KM2']:g} km2" if filled else "") + edits_note(added, removed))
-    stage_done(C, name, sig, [out])
+    stage_done(C, name, plan)
+
+
+def plan_all_veg(C, create=False):
+    return _plan_cover(C, create, "all_veg", "ALL_VEG", "All vegetation")
+
+
+def plan_forest(C, create=False):
+    return _plan_cover(C, create, "forest", "FOREST", "Forest")
 
 
 def stage_all_veg(C, force):
@@ -835,20 +980,27 @@ def stage_forest(C, force):
 ICE_VERSION = "ice-v1"
 
 
+def plan_ice(C, create=False):
+    need_source(C, "ICE_SOURCE")
+    folder = Path(C["INTERIM_FOLDER"])
+    land_path = folder / "land_mask.gpkg"
+    need_result(land_path, "Glaciers", "land_mask")
+    params = {k: C[k] for k in ("ICE_SOURCE_LAYER", "ICE_MIN_AREA_KM2", "CRS_WKT")}
+    params["edits"] = edits_id(C, "ICE_EDITS", create)
+    return Plan(stage_signature("ice", ICE_VERSION, params, [C["ICE_SOURCE"], C["OCEAN_PATH"]], [land_path]),
+                folder / "ice_mask.gpkg", [folder / "ice_mask_debug.gpkg"])
+
+
 def stage_ice(C, force):
     """Glacier polygons -> dissolved, small ones dropped, clipped to the land mask. The outlines are kept as they are."""
-    if not C["ICE_SOURCE"]:
+    if C["ICE_SOURCE"] is None:
         info("Glaciers: none (no [ice] section)")
         return
-    folder, crs = Path(C["INTERIM_FOLDER"]), C["CRS"]
-    out, dbg, land_path = folder / "ice_mask.gpkg", folder / "ice_mask_debug.gpkg", folder / "land_mask.gpkg"
-    if not land_path.exists():
-        raise SystemExit("ice stage needs interim/land_mask.gpkg: run the land_mask stage first")
-    params = {k: C[k] for k in ("ICE_SOURCE_LAYER", "ICE_MIN_AREA_KM2", "CRS_WKT")}
-    params["edits"] = edits_id(C, "ICE_EDITS")
-    sig = stage_signature("ice", ICE_VERSION, params, [C["ICE_SOURCE"], C["OCEAN_PATH"]], [land_path])
-    if stage_is_current(C, "ice", "Glaciers", sig, [out], [dbg], force):
+    plan = plan_ice(C, create=True)
+    if stage_is_current(C, "ice", "Glaciers", plan, force):
         return
+    out, (dbg,), crs = plan.out, plan.others, C["CRS"]
+    land_path = out.with_name("land_mask.gpkg")
     info(f"Glaciers from {os.path.basename(C['ICE_SOURCE'])}")
     with step("Reading and dissolving the glaciers"):
         ice, n_src = read_union(C["ICE_SOURCE"], crs, C["ICE_SOURCE_LAYER"], touching=ocean_border(C))
@@ -868,38 +1020,45 @@ def stage_ice(C, force):
             added, removed, ice = polys_only(edited.difference(ice)), polys_only(ice.difference(edited)), edited
     final = [p for p in shapely.get_parts(ice) if not p.is_empty]
     with step(f"Writing {out.name}"):
-        write_layers(out, {"ice_mask": parts_gdf(final, crs)}, crs)
+        write_result(C, "ice", plan, final)
         write_layers(dbg, {"off_land": parts_gdf(shapely.get_parts(off_land), crs), "dropped_small": parts_gdf(dropped, crs),
                            "edits_added": parts_gdf(shapely.get_parts(added), crs),
                            "edits_removed": parts_gdf(shapely.get_parts(removed), crs)}, crs)
     info(f"  {n_src:,} glaciers -> {len(final):,} polygons, {ice.area / 1e6:,.0f} km2; left out {off_land.area / 1e6:,.1f} km2 outside the land mask"
          + (f"; dropped {len(dropped):,} smaller than {C['ICE_MIN_AREA_KM2']:g} km2 ({sum(p.area for p in dropped) / 1e6:,.1f} km2)" if dropped else "")
          + edits_note(added, removed))
-    stage_done(C, "ice", sig, [out])
+    stage_done(C, "ice", plan)
 
 
 # ---------------------------------------------------------------- stage 7: surface water (lakes and rivers)
 WATER_VERSION = "water-v1"
 
 
-def stage_water(C, force):
-    """Lake and river polygons -> the big ones, joined up, small pieces and islands dropped, widened so they show on the print."""
-    if not C["WATER_SOURCE"]:
-        info("Surface water: none (no [water] section)")
-        return
-    folder, crs = Path(C["INTERIM_FOLDER"]), C["CRS"]
-    out, dbg, land_path = folder / "water_mask.gpkg", folder / "water_mask_debug.gpkg", folder / "land_mask.gpkg"
-    if not land_path.exists():
-        raise SystemExit("water stage needs interim/land_mask.gpkg: run the land_mask stage first")
+def plan_water(C, create=False):
+    need_source(C, "WATER_SOURCE")
+    folder = Path(C["INTERIM_FOLDER"])
+    land_path = folder / "land_mask.gpkg"
+    need_result(land_path, "Surface water", "land_mask")
     numbers = _OPTIONAL_STAGES["water"][1:]
     for k in numbers:
         if not isinstance(C[k], (int, float)) or isinstance(C[k], bool) or not 0 <= C[k] < math.inf:
             raise SystemExit(f"config: {k} must be a number, 0 or more")
     params = {k: C[k] for k in (*numbers, "WATER_SOURCE_LAYER", "WATER_WHERE", "CRS_WKT")}
-    params["edits"] = edits_id(C, "WATER_EDITS")
-    sig = stage_signature("water", WATER_VERSION, params, [C["WATER_SOURCE"], C["OCEAN_PATH"]], [land_path])
-    if stage_is_current(C, "water", "Surface water", sig, [out], [dbg], force):
+    params["edits"] = edits_id(C, "WATER_EDITS", create)
+    return Plan(stage_signature("water", WATER_VERSION, params, [C["WATER_SOURCE"], C["OCEAN_PATH"]], [land_path]),
+                folder / "water_mask.gpkg", [folder / "water_mask_debug.gpkg"])
+
+
+def stage_water(C, force):
+    """Lake and river polygons -> the big ones, joined up, small pieces and islands dropped, widened so they show on the print."""
+    if C["WATER_SOURCE"] is None:
+        info("Surface water: none (no [water] section)")
         return
+    plan = plan_water(C, create=True)
+    if stage_is_current(C, "water", "Surface water", plan, force):
+        return
+    out, (dbg,), crs = plan.out, plan.others, C["CRS"]
+    land_path = out.with_name("land_mask.gpkg")
     info(f"Surface water from {os.path.basename(C['WATER_SOURCE'])}")
     with step("Reading and dissolving the lakes and rivers"):
         water, n_src = read_union(C["WATER_SOURCE"], crs, C["WATER_SOURCE_LAYER"], C["WATER_WHERE"], touching=ocean_border(C),
@@ -927,38 +1086,104 @@ def stage_water(C, force):
         water, added, removed = apply_edits(C, "WATER_EDITS", water)
     final = [p for p in shapely.get_parts(water) if not p.is_empty]
     with step(f"Writing {out.name}"):
-        write_layers(out, {"water_mask": parts_gdf(final, crs)}, crs)
+        write_result(C, "water", plan, final)
         write_layers(dbg, {"source_on_land": parts_gdf(source, crs), "dropped_small": parts_gdf(dropped, crs),
                            "filled_islands": parts_gdf(filled, crs), "edits_added": parts_gdf(shapely.get_parts(added), crs),
                            "edits_removed": parts_gdf(shapely.get_parts(removed), crs)}, crs)
     info(f"  {n_src:,} lakes and rivers of {C['WATER_MIN_SOURCE_KM2']:g} km2 and up ({sum(p.area for p in source) / 1e6:,.0f} km2 on land) -> "
          f"{len(final):,} polygons, {water.area / 1e6:,.0f} km2; dropped {len(dropped):,} small pieces, filled {len(filled):,} islands"
          + edits_note(added, removed))
-    stage_done(C, "water", sig, [out])
+    stage_done(C, "water", plan)
 
 
 # ---------------------------------------------------------------- main
-STAGES = [("land_mask", stage_land_mask), ("unmapped", stage_unmapped), ("dem", stage_dem), ("all_veg", stage_all_veg),
-          ("forest", stage_forest), ("ice", stage_ice), ("water", stage_water)]
+class Stage(NamedTuple):
+    name: str
+    label: str
+    run: Callable
+    plan: Callable
+    source: str                    # the setting that is None when the stage is not used
+    after: tuple                   # stages whose results it reads
+
+
+STAGES = [Stage("land_mask", "Land mask", stage_land_mask, plan_land_mask, "LAND_SOURCE", ()),
+          Stage("unmapped", "Unmapped land", stage_unmapped, plan_unmapped, "UNMAPPED_SOURCE", ("land_mask",)),
+          Stage("dem", "DEM", stage_dem, plan_dem, "DEM_SOURCES", ("land_mask", "unmapped")),
+          Stage("all_veg", "All vegetation", stage_all_veg, plan_all_veg, "ALL_VEG_SOURCE", ("land_mask",)),
+          Stage("forest", "Forest", stage_forest, plan_forest, "FOREST_SOURCE", ("land_mask",)),
+          Stage("ice", "Glaciers", stage_ice, plan_ice, "ICE_SOURCE", ("land_mask",)),
+          Stage("water", "Surface water", stage_water, plan_water, "WATER_SOURCE", ("land_mask",))]
+
+
+def stage_status(C):
+    """What a run would do, without changing anything: one dict per stage with
+    state:  off (not used), problem (can't run, text says why), waiting (another stage has to run first), new (never finished),
+            outdated, current
+    edited: the result was edited by hand; when the stage is not current, running it stops unless the edits may be overwritten
+    text:   the same in words."""
+    global _KNOWN_CONTENT
+    out, stale = [], set()                                # stale: stages whose result may still change
+    _KNOWN_CONTENT = {}
+    try:
+        for s in STAGES:
+            edited, after = False, [x.label for x in STAGES if x.name in stale and x.name in s.after]
+            if C[s.source] is None:
+                out.append({"stage": s.name, "state": "off", "edited": False, "text": "not used"})
+                continue
+            try:
+                plan = s.plan(C)
+                edited = edited_by_hand(C, s.name, plan.out)
+                rec = _stage_record(C, s.name)
+                state = "current" if is_current(C, s.name, plan) else "outdated" if rec.get("results") else "new"
+                text = {"current": "up to date", "outdated": "out of date", "new": "not finished yet" if rec else "not run yet"}[state]
+                if edited:
+                    text += ", edited by hand"
+                if state == "current" and after:
+                    text += f" for now ({' and '.join(after)} first)"
+            except Waiting as e:
+                state, text = "waiting", f"waiting for {next(x.label for x in STAGES if x.name == e.stage)}"
+            except SystemExit as e:
+                state, text = "problem", str(e)
+            if state != "current" or after:
+                stale.add(s.name)
+            out.append({"stage": s.name, "state": state, "edited": edited, "text": text})
+    finally:
+        _KNOWN_CONTENT = None
+    return out
 
 
 def main():
-    global VERBOSE
+    global VERBOSE, EVENTS
     utf8_output()
     ap = argparse.ArgumentParser(description="Rebuild the tiler's input layers from the raw source data.")
     ap.add_argument("config", nargs="?", default=str(ROOT / "projects" / "alaska" / "prep.toml"))
-    ap.add_argument("--only", help="comma-separated stages to run: " + ", ".join(n for n, _ in STAGES))
+    ap.add_argument("--only", help="comma-separated stages to run: " + ", ".join(s.name for s in STAGES))
     ap.add_argument("--force", action="store_true", help="redo the stages even if nothing changed")
     ap.add_argument("--overwrite-edits", action="store_true", help="replace results that were edited by hand (normally a stage stops)")
+    ap.add_argument("--overwrite-edits-of", metavar="STAGES", help="the same for these stages only (comma-separated)")
+    ap.add_argument("--status", action="store_true", help="only say which stages are out of date; changes nothing")
+    ap.add_argument("--events", action="store_true", help="also write the status and progress in a form the app can read")
     a = ap.parse_args()
+    EVENTS = a.events
     C = load_config(Path(a.config).resolve())
     VERBOSE = C["VERBOSE"]
-    C["OVERWRITE_EDITS"] = a.overwrite_edits
-    names = [n for n, _ in STAGES]
-    only = [s.strip() for s in a.only.split(",")] if a.only else names
-    bad = [s for s in only if s not in names]
+    names = [s.name for s in STAGES]
+
+    def stages(text):
+        return [s.strip() for s in text.split(",")]
+    only = stages(a.only) if a.only else names
+    of = stages(a.overwrite_edits_of) if a.overwrite_edits_of else []
+    C["OVERWRITE_EDITS"] = names if a.overwrite_edits else of
+    bad = [s for s in [*only, *of] if s not in names]
     if bad:
         raise SystemExit(f"unknown stage(s): {', '.join(bad)} (stages: {', '.join(names)})")
+    if a.status:
+        status = stage_status(C)
+        event(event="status", stages=status)
+        if not EVENTS:
+            for s, r in zip(STAGES, status):
+                info(f"{s.label}: {r['text']}")
+        return
     os.makedirs(C["INTERIM_FOLDER"], exist_ok=True)
     t0 = time.time()
     info(f"prep_inputs.py: {Path(a.config).name} -> {C['INTERIM_FOLDER']}")
@@ -967,9 +1192,10 @@ def main():
     if C["STEP"] != 1:
         warn(f"STEP = {C['STEP']} in {os.path.basename(C['BUILD_CONFIG'])}: this DEM is already at the mesh cell size, so set STEP = 1 "
              f"(otherwise the tiler averages it down another {C['STEP']}x)")
-    for name, fn in STAGES:          # always in pipeline order; a changed upstream output makes the later stage rerun
-        if name in only:
-            fn(C, a.force)
+    for s in STAGES:                 # always in pipeline order; a changed upstream output makes the later stage rerun
+        if s.name in only:
+            event(event="stage", stage=s.name)
+            s.run(C, a.force)
     info(f"Done in {_fmt_dur(time.time() - t0)}.")
 
 

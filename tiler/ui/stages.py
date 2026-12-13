@@ -1,0 +1,121 @@
+"""The prep stages as the Prep tab shows them: what each one does, its files and its settings. No Qt in here.
+
+Only names and texts: what the settings do is in tiler/core/prep_inputs.py, starting values are in configs/prep_*.toml."""
+from typing import NamedTuple
+
+
+class Setting(NamedTuple):
+    key: str
+    label: str
+    kind: str                      # vector, raster, rasters (a list), edits, text, number, whole, classes or one of CHOICES
+    help: str = ""
+    unit: str = ""
+    zero: str = ""                 # what 0 means, shown instead of it
+    default: float = 0.0           # what the stage uses when the setting is not in the file
+    maximum: float = 1e6
+
+
+class Stage(NamedTuple):
+    name: str                      # as on the command line, and its section in prep.toml
+    label: str
+    about: str
+    result: str                    # files in INTERIM_FOLDER
+    changes: str
+    settings: tuple
+    after: tuple = ("land_mask",)  # stages whose results it reads
+    optional: bool = True
+
+
+CHOICES = {"resampling": ("average", "bilinear", "cubic", "cubic_spline", "lanczos", "nearest", "med", "mode", "min", "max")}
+
+
+def _layer(prefix):
+    return Setting(f"{prefix}_SOURCE_LAYER", "Layer", "text", "Name of the layer, for a file with several; empty = the first one")
+
+
+def _where(prefix):
+    return Setting(f"{prefix}_WHERE", "Filter", "text", "SQL filter on the attributes, e.g. kind IN ('Lake', 'River'); empty = everything")
+
+
+def _edits(prefix, more=""):
+    return Setting(f"{prefix}_EDITS", "Hand edits", "edits",
+                   "Your own changes, applied on every run: polygons in the add and remove layers of this file. " + more)
+
+
+def _cover(prefix):
+    return (Setting(f"{prefix}_SOURCE", "Land cover", "raster", "Raster with a class number in every cell"),
+            Setting(f"{prefix}_CLASSES", "Classes", "classes", "Numbers of the classes that count, separated by commas"),
+            Setting(f"{prefix}_RES_M", "Cell size", "number", "The land cover is averaged to cells of this size", "m", default=250),
+            Setting(f"{prefix}_MIN_COVER", "Share of a cell", "number", "A cell counts when at least this share of it is covered (0.5 = half)",
+                    default=0.5, maximum=1),
+            Setting(f"{prefix}_MIN_PATCH_KM2", "Smallest patch", "number", "Smaller patches, and smaller gaps in them, are dropped", "km²", "keep all"),
+            Setting(f"{prefix}_CLOSE_GAPS_M", "Close gaps", "number", "Gaps up to twice this wide are closed", "m", "none"),
+            Setting(f"{prefix}_GROW_M", "Grow", "number", "Then the outlines are grown by this much", "m", "none"),
+            Setting(f"{prefix}_FILL_HOLES_KM2", "Fill holes below", "number", "Smaller holes are filled", "km²", "none"),
+            Setting(f"{prefix}_SMOOTH_PASSES", "Smoothing passes", "whole", "Each pass rounds the corners and doubles the points", "", "none", maximum=5),
+            _edits(prefix, "Nothing is added outside the land mask."))
+
+
+STAGES = (
+    Stage("land_mask", "Land mask", "What is land and what is sea: the land polygons, clipped to the ocean border.",
+          "land_mask.gpkg", "land_mask_debug.gpkg",
+          (Setting("LAND_SOURCE", "Land polygons", "vector", "A coastline file"),
+           _layer("LAND"),
+           Setting("LAND_MIN_ISLAND_KM2", "Smallest island", "number", "Smaller islands are dropped", "km²", "keep all"),
+           Setting("LAND_FILL_HOLES_KM2", "Fill holes below", "number", "Smaller holes (lagoons, lakes) are filled", "km²", "none"),
+           Setting("LAND_CLIP_PAD_KM", "Margin", "number", "Land is kept up to this far outside the ocean border", "km"),
+           _edits("LAND")), after=(), optional=False),
+    Stage("unmapped", "Unmapped land", "Neighbouring land that is on the map but not its subject: real terrain in one plain colour. It is fitted "
+          "to the land mask, which wins where the two overlap.",
+          "unmapped_mask.gpkg", "unmapped_mask_debug.gpkg",
+          (Setting("UNMAPPED_SOURCE", "Land polygons", "vector", "Land of the neighbouring country"),
+           _layer("UNMAPPED"), _where("UNMAPPED"),
+           Setting("UNMAPPED_MIN_ISLAND_KM2", "Smallest island", "number", "Smaller islands are dropped", "km²", "keep all"),
+           Setting("UNMAPPED_EASE_RATIO", "Ease coast steps over", "number",
+                   "Where the two coasts don't meet at the border, the unmapped one is bent to the mapped one over this many times the step (2 or more)",
+                   "x the step", "off", 10),
+           Setting("UNMAPPED_EASE_MAX_M", "Biggest step to ease", "number", "Bigger steps are reported and left alone", "m", default=1000),
+           _edits("UNMAPPED", "The land mask still wins."))),
+    Stage("dem", "DEM", "The terrain: the height rasters on one grid, 0 m at sea, holes on land filled.",
+          "dem.tif", "dem_debug.gpkg",
+          (Setting("DEM_SOURCES", "Height rasters", "rasters", "The first one with data wins; the next ones fill its gaps"),
+           Setting("DEM_RES_M", "Cell size", "number", "Normally worked out from the print size and the nozzle", "m", "from the print size"),
+           Setting("DEM_RESAMPLING", "Resampling", "resampling", "Average is best when the source is finer than the print"),
+           Setting("DEM_FILL_MAX_DIST_KM", "Fill holes up to", "number", "Holes are filled up to this far from the nearest data", "km"),
+           Setting("DEM_FILL_SMOOTHING", "Smoothing passes", "whole", "Over the filled cells only; none leaves streaks in big holes", "", "none", maximum=100)),
+          after=("land_mask", "unmapped"), optional=False),
+    Stage("all_veg", "All vegetation", "Everything green, forest included, as smooth patches from a land cover raster.",
+          "all_veg_mask.gpkg", "all_veg_mask_debug.gpkg", _cover("ALL_VEG")),
+    Stage("forest", "Forest", "Forest as smooth patches from a land cover raster, painted over the other vegetation.",
+          "forest_mask.gpkg", "forest_mask_debug.gpkg", _cover("FOREST")),
+    Stage("ice", "Glaciers", "Glacier outlines, kept as they are and clipped to the land mask.",
+          "ice_mask.gpkg", "ice_mask_debug.gpkg",
+          (Setting("ICE_SOURCE", "Glacier polygons", "vector"),
+           _layer("ICE"),
+           Setting("ICE_MIN_AREA_KM2", "Smallest glacier", "number", "Smaller ones are dropped; touching ones count as one", "km²", "keep all"),
+           _edits("ICE", "Nothing is added outside the land mask."))),
+    Stage("water", "Surface water", "Lakes and rivers big enough to print, joined up and widened.",
+          "water_mask.gpkg", "water_mask_debug.gpkg",
+          (Setting("WATER_SOURCE", "Water polygons", "vector", "Lakes and rivers"),
+           _layer("WATER"), _where("WATER"),
+           Setting("WATER_MIN_SOURCE_KM2", "Smallest in the source", "number", "Smaller source polygons are left out", "km²", "keep all"),
+           Setting("WATER_CLOSE_GAPS_M", "Close gaps", "number", "Gaps up to twice this wide are closed", "m", "none"),
+           Setting("WATER_MIN_AREA_KM2", "Smallest piece", "number", "Then smaller pieces are dropped", "km²", "keep all"),
+           Setting("WATER_FILL_HOLES_KM2", "Fill islands below", "number", "Smaller islands are filled", "km²", "none"),
+           Setting("WATER_GROW_M", "Widen", "number", "On each side, so rivers show on the print", "m", "none"),
+           _edits("WATER"))),
+)
+BY_NAME = {s.name: s for s in STAGES}
+
+
+def can_run(status):
+    """(stages a full run can do, stages that have to be left out) from the status the core reported. Left out: what has a problem, and
+    what waits for one of those."""
+    run, left_out = [], []
+    for s in STAGES:
+        state = status[s.name]["state"]
+        if state == "problem" or (state == "waiting" and any(a in left_out for a in s.after)):
+            left_out.append(s.name)
+        elif state != "off":
+            run.append(s.name)
+    return run, left_out

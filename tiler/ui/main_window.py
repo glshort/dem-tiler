@@ -6,6 +6,7 @@ from PySide6.QtGui import QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
                                QPushButton, QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
 
+from tiler.ui.prep_tab import PrepTab
 from tiler.ui.project import PROJECTS, Project, ProjectError, list_projects
 from tiler.ui.project_tab import ProjectTab
 
@@ -46,7 +47,9 @@ class MainWindow(QMainWindow):
         self.project_tab.changed.connect(self._update)
         self.tabs = QTabWidget()
         self.tabs.addTab(self.project_tab, "Project")
-        self.tabs.addTab(_placeholder("The prep stages will be here."), "Prep")
+        self.prep_tab = PrepTab(self)
+        self.prep_tab.changed.connect(self._update)
+        self.tabs.addTab(self.prep_tab, "Prep")
         self.tabs.addTab(_placeholder("Building the tiles will be here."), "Generate")
 
         self.pages = QStackedWidget()
@@ -61,6 +64,8 @@ class MainWindow(QMainWindow):
         menu.addSeparator()
         self.folder_action = menu.addAction("Show project &folder", self.show_folder)
         self.close_action = menu.addAction("&Close project", self.close_project)
+        menu.addSeparator()
+        menu.addAction("Choose &QGIS program...", self.prep_tab.choose_qgis)
         menu.addSeparator()
         menu.addAction("&Quit", QKeySequence.StandardKey.Quit, self.close)
 
@@ -114,6 +119,7 @@ class MainWindow(QMainWindow):
             self.error("The project can't be saved", str(e))
             return False
         self._update()
+        self.prep_tab.refresh()
         self.statusBar().showMessage("Saved", 3000)
         return True
 
@@ -123,6 +129,7 @@ class MainWindow(QMainWindow):
     # ---------------------------------------------------------------- what is on screen
     def _show_start(self):
         self.project = None
+        self.prep_tab.show_project(None)
         self.list.clear()
         for folder in list_projects(self.projects_folder):
             item = QListWidgetItem(folder.name)
@@ -134,6 +141,7 @@ class MainWindow(QMainWindow):
     def _show_project(self, project):
         self.project = project
         self.project_tab.show_project(project)
+        self.prep_tab.show_project(project)
         self.tabs.setCurrentIndex(0)
         self.pages.setCurrentIndex(1)
         self._update()
@@ -144,14 +152,20 @@ class MainWindow(QMainWindow):
         self.save_action.setEnabled(self.isWindowModified())
         self.folder_action.setEnabled(self.project is not None)
         self.close_action.setEnabled(self.project is not None)
+        self.prep_tab.show_saved()
 
     # ---------------------------------------------------------------- questions
     def may_leave(self):
-        """True if the open project can be left: nothing to save, saved now, or the changes may go."""
-        if not (self.project and self.project.modified):
-            return True
-        choice = self.ask_unsaved()
-        return choice == "discard" or (choice == "save" and self.save())
+        """True if the open project can be left: nothing to save, saved now, or the changes may go; and nothing is running any more."""
+        if self.project and self.project.modified:
+            choice = self.ask_unsaved()
+            if choice != "discard" and not (choice == "save" and self.save()):
+                return False
+        if self.prep_tab.running:
+            if not self.ask("The prep stages are still running.", "Stop them? Finished stages keep their results.", "Stop"):
+                return False
+        self.prep_tab.stop()
+        return True
 
     def ask_unsaved(self):
         b = QMessageBox.StandardButton

@@ -41,7 +41,9 @@ python -m tiler.core.prep_inputs projects/alaska/prep.toml        # raw sources 
 python -m tiler.core.build_tiles projects/alaska/project.toml     # interim layers -> one 3MF per tile
 ```
 
-Or use the app (in progress: for now it creates projects and edits their main settings):
+`prep_inputs` with `--status` only says which stages are out of date.
+
+Or use the app (in progress: it creates projects, edits their settings and runs the prep stages, but doesn't build tiles yet):
 
 ```
 python -m tiler.ui
@@ -59,6 +61,6 @@ when copying, or the prep stages run again.
 |---|---|
 | `tiler/core/` | `prep_inputs.py`, `build_tiles.py`, `config.py` (tiler settings), `common.py` (shared rules) |
 | `tiler/ui/` | the desktop app (PySide6) |
-| `configs/defaults.toml` | every tiler setting, project-specific ones left empty; what a new project starts with (`prep_defaults.toml`: the same for the prep stages) |
+| `configs/defaults.toml` | every tiler setting, project-specific ones left empty; what a new project starts with (`prep_defaults.toml`: the same for the prep stages, `prep_optional.toml`: the ones a map may not need) |
 | `projects/<name>/` | one project: `project.toml` (tiler settings), `prep.toml` (prep stages), and its sources, interim layers, masks and tiles (data not in git) |
 | `tests/` | config checks and end-to-end builds of a small synthetic map (a few minutes) |
