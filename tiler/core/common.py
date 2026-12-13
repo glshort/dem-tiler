@@ -1,6 +1,4 @@
 """Shared by build_tiles.py and prep_inputs.py: projection and print-scale rules, so both scripts always agree."""
-import os
-
 from pyproj import CRS as _ProjCRS
 
 _SIZE_AXES = ("long", "width", "height")
@@ -48,18 +46,12 @@ def check_print_settings(size_mm, axis, nozzle_mm, ratio):
         raise SystemExit("config: CELL_NOZZLE_RATIO must be from 0.1 to 4")
 
 
-def print_scale(ocean_path, crs, size_mm, axis, env_key=None):
+def print_scale(ocean_path, crs, size_mm, axis):
     """SCALE (1 : SCALE) that makes the ocean border's bounding box PRINT_SIZE_MM along `axis`:
-    long = the longer of width and height, width = east-west, height = north-south.
-    env_key: cache the result in this environment variable, so worker processes (which re-import the script) reuse it."""
-    if env_key and os.environ.get(env_key):
-        return float(os.environ[env_key])
+    long = the longer of width and height, width = east-west, height = north-south."""
     w, h = map_extent_m(ocean_path, crs)
     real_m = {"long": max(w, h), "width": w, "height": h}[axis]
-    scale = real_m * 1000.0 / float(size_mm)
-    if env_key:
-        os.environ[env_key] = repr(scale)
-    return scale
+    return real_m * 1000.0 / float(size_mm)
 
 
 def cell_size_m(scale, nozzle_mm, ratio):

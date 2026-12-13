@@ -2,8 +2,8 @@
 
 Run from the repository folder:
 
-    python -m tiler.core.prep_inputs                              # projects/alaska_prep.toml, every stage that is out of date
-    python -m tiler.core.prep_inputs projects/my_prep.toml        # another config
+    python -m tiler.core.prep_inputs                              # projects/alaska/prep.toml, every stage that is out of date
+    python -m tiler.core.prep_inputs projects/other/prep.toml        # another config
     python -m tiler.core.prep_inputs --only dem                   # just these stages (comma-separated)
     python -m tiler.core.prep_inputs --force                      # redo the stages even if nothing changed
 
@@ -452,7 +452,7 @@ STAGES = [("land_mask", stage_land_mask), ("dem", stage_dem)]
 def main():
     global VERBOSE
     ap = argparse.ArgumentParser(description="Rebuild the tiler's input layers from the raw source data.")
-    ap.add_argument("config", nargs="?", default=str(ROOT / "projects" / "alaska_prep.toml"))
+    ap.add_argument("config", nargs="?", default=str(ROOT / "projects" / "alaska" / "prep.toml"))
     ap.add_argument("--only", help="comma-separated stages to run: " + ", ".join(n for n, _ in STAGES))
     ap.add_argument("--force", action="store_true", help="redo the stages even if nothing changed")
     a = ap.parse_args()

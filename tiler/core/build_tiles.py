@@ -1,3 +1,4 @@
+import argparse
 import gc
 import re
 import contextlib
@@ -26,96 +27,20 @@ try:
     import manifold3d as m3d
 except Exception:
     m3d = None
+from dataclasses import dataclass, field
 from pathlib import Path
-try:
-    import tomllib
-except ModuleNotFoundError:        # Python < 3.11: pip install tomli
-    import tomli as tomllib
 
 ROOT = Path(__file__).resolve().parents[2]   # repository folder
-from tiler.core.common import parse_crs, crs_label, check_print_settings, print_scale, cell_size_m, map_extent_m
-
-# --- CONFIGURATION ---
-# Every tunable value lives in the project's TOML file (see configs/defaults.toml for what each one does). Run from the repository folder:
-#     python -m tiler.core.build_tiles projects/alaska.toml        (no argument = projects/alaska.toml)
-# This runs at import time on purpose: Windows worker processes ("spawn") re-import this file and need the same values.
-CONFIG_PATH = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT / "projects" / "alaska.toml"
-
-_REQUIRED_KEYS = (
-    "DEM_PATH", "GRID_PATH", "OCEAN_PATH", "OVERHANG_PATH", "OUTPUT_FOLDER", "CRS", "STEP",
-    "PRINT_SIZE_MM", "PRINT_SIZE_AXIS", "NOZZLE_MM", "CELL_NOZZLE_RATIO",
-    "OCEAN_LAYER_MM", "BASE_MM", "VERT_EXAG", "COAST_STEP_MM", "NODATA", "SEA_THRESHOLD_M", "OUTPUT_FORMAT",
-    "SEA_COLOR", "LAND_MODIFIER_ENABLED", "LAND_TOP_PATTERN", "LAND_BASE_FILAMENT", "MODIFIER_ABOVE_SEA_MM",
-    "MODIFIER_PAD_MM", "BAMBU_APP_VERSION", "BAMBU_SEA_FILAMENT", "VARIABLE_LAYER_HEIGHT",
-    "LAYER_HEIGHT_ABOVE_SEA_MM", "BED_W_MM", "BED_D_MM", "DUAL_W_MM", "DUAL_D_MM", "PRIME_TOWER_AUTOPLACE",
-    "PRIME_TOWER_DEPTH_MM", "PRIME_TOWER_GAP_MM", "PRIME_TOWER_CORNER", "TILE_SHIFT_FOR_TOWER", "TILE_SHIFT_STEP_MM",
-    "ROTATE_FOR_BALANCE", "ROTATE_MIN_GAIN_MM", "PLATE_MARGIN_MM", "DOVETAIL_ENABLED", "DOVETAIL_WIDTH_MM", "DOVETAIL_WAIST_MM",
-    "DOVETAIL_LENGTH_MM", "DOVETAIL_HEIGHT_MM", "DOVETAIL_CLEARANCE_MM", "DOVETAIL_HEIGHT_CLEARANCE_MM",
-    "DOVETAIL_EDGE_MARGIN_MM", "DOVETAIL_KEYS_FILE", "KEYS_SPACING_MM",
-    "DOVETAIL_TWO_KEY_RATIO", "DOVETAIL_FALLBACK_SCALES", "MARKS_ENABLED", "ID_TEXT_HEIGHT_MM", "ARROW_LENGTH_MM",
-    "ARROW_WIDTH_MM", "MARK_FILAMENT", "MARK_EDGE_MARGIN_MM", "MARK_GAP_MM", "MARK_SCALES", "MARK_SEARCH_STEP_MM", "BULLNOSE_ROWS", "FILLET_PAD_MM", "CUT_TOP_MM",
-    "SIMPLIFY_MM", "FLAT_TOL_MM", "MAX_MERGE_CELLS", "N_WORKERS", "RESUME", "TEMPLATES_HEIGHT_MM", "TEMPLATES_DOVETAILS",
-    "MOUNT_HOLE_DIAMETER_MM", "TEMPLATES_MOUNT_HOLE_DIAMETER_MM",
-    "PAINT_SPLIT_MIN_EDGE_MM", "MIN_LAND_ELEV_M",
-)
-_OPTIONAL_KEYS = ("SCALE", "VERBOSE", "TILE_ID_FIELD", "MARK_DEPTH_MM", "LAND_WALL_SEQUENCE", "DOVETAIL_TWO_KEY_INSET", "COMBINED_3MF", "BAMBU_TEMPLATE_3MF", "TEMPLATES_3MF", "TEMPLATES_BAMBU_TEMPLATE_3MF", "MOUNT_POINTS_PATH", "MOUNT_HOLE_DEPTH_MM", "SURFACE_ICE_PATH", "LAND_MASK_PATH", "SURFACE_WATER_PATH", "SURFACE_WATER_FILAMENT", "PAINT_LEAF_MM", "PAINT_MAX_DEPTH", "SURFACE_WATER_MIN_WIDTH_MM", "BULLNOSE_ENABLED", "UNMAPPED_PATH", "UNMAPPED_FILAMENT", "SURFACE_ICE_FILAMENT", "ALL_VEG_PATH", "ALL_VEG_FILAMENT", "FOREST_PATH", "FOREST_FILAMENT", "WALL_COLOR_DEPTH_MM", "KEYS_PLATE_WIDTH_MM",)   # may be omitted in the file -> None
-_PATH_KEYS = ("DEM_PATH", "GRID_PATH", "OCEAN_PATH", "OVERHANG_PATH", "OUTPUT_FOLDER", "BAMBU_TEMPLATE_3MF", "TEMPLATES_3MF", "TEMPLATES_BAMBU_TEMPLATE_3MF", "MOUNT_POINTS_PATH", "SURFACE_ICE_PATH", "LAND_MASK_PATH", "SURFACE_WATER_PATH", "UNMAPPED_PATH", "ALL_VEG_PATH", "FOREST_PATH",)   # relative paths are resolved against the config file's folder
-
-
-def _load_config(path):
-    try:
-        with open(path, "rb") as fh:
-            raw = tomllib.load(fh)
-    except FileNotFoundError:
-        raise SystemExit(f"Config file not found: {path}")
-    except tomllib.TOMLDecodeError as e:
-        raise SystemExit(f"Config file {path} is not valid TOML: {e}")
-    flat = {}
-    for section, table in raw.items():
-        if not isinstance(table, dict):
-            raise SystemExit(f"{path}: '{section}' must be inside a [section] header")
-        for key, value in table.items():
-            if key in flat:
-                raise SystemExit(f"{path}: key {key} appears more than once")
-            flat[key] = value
-    known = set(_REQUIRED_KEYS) | set(_OPTIONAL_KEYS)
-    missing, unknown = sorted(set(_REQUIRED_KEYS) - set(flat)), sorted(set(flat) - known)
-    if missing or unknown:
-        raise SystemExit(f"Config file {path}:" + (f" missing keys: {', '.join(missing)}." if missing else "")
-                         + (f" unknown keys (typo?): {', '.join(unknown)}." if unknown else ""))
-    for key in _OPTIONAL_KEYS:
-        if flat.get(key) in (None, ""):
-            flat[key] = None
-    for key in _PATH_KEYS:
-        if flat[key]:
-            flat[key] = str(path.parent / flat[key])
-    return {k: (tuple(v) if isinstance(v, list) else v) for k, v in flat.items()}
-
-
-globals().update(_load_config(CONFIG_PATH))
-if VERBOSE is None:
-    VERBOSE = False                              # omitted -> short output (see [logging] in the config)
-
-# Projection and print scale (rules shared with prep_inputs.py). SCALE omitted -> worked out from PRINT_SIZE_MM; the main process
-# computes it once and hands it to the workers through an environment variable (they re-import this file).
-CRS = parse_crs(CRS)
-check_print_settings(PRINT_SIZE_MM, PRINT_SIZE_AXIS, NOZZLE_MM, CELL_NOZZLE_RATIO)
-SCALE_FROM_SIZE = SCALE is None
-if SCALE_FROM_SIZE:
-    SCALE = print_scale(OCEAN_PATH, CRS, PRINT_SIZE_MM, PRINT_SIZE_AXIS, env_key="BUILD_TILES_SCALE")
-elif not SCALE > 0:
-    raise SystemExit("config: SCALE must be > 0 (or omit it to work it out from PRINT_SIZE_MM)")
-TARGET_CELL_M = cell_size_m(SCALE, NOZZLE_MM, CELL_NOZZLE_RATIO)
-# Old keys that are still accepted but no longer do anything: every tile 3MF is now its own fitted one-plate project.
-_IGNORED_KEYS = [k for k in ("COMBINED_3MF", "KEYS_PLATE_WIDTH_MM") if globals().get(k) is not None]
-
+from tiler.core.common import crs_label, map_extent_m
+from tiler.core.config import load_config
 
 # ---------------------------------------------------------------- console output
 # info(): always shown. detail(): only with VERBOSE = true. warn(): always shown, each distinct message once.
-# Only the main process prints: Windows workers re-import this file and would otherwise repeat every note.
+# Only the main process prints; a tile's messages come back from the workers with its result (see captured()).
 # While a progress bar is on screen, messages are printed above it and the bar is redrawn underneath.
 _IS_MAIN = multiprocessing.current_process().name == "MainProcess"
 _TTY = sys.stdout.isatty()
+_VERBOSE = False                                 # show detail() messages; set by build() from the config
 _BAR = None                                      # the progress bar currently on screen
 _STEP = None                                     # [text, interrupted] of a step() line still waiting for its "done"
 _SEEN_WARN = set()
@@ -163,7 +88,7 @@ def detail(msg):
     if _CAPTURE is not None:
         _CAPTURE.append(("detail", msg))
         return
-    if VERBOSE:
+    if _VERBOSE:
         _emit(msg)
 
 
@@ -299,73 +224,11 @@ def progress_iter(items, label, name=None):
             bar.update(1)
 
 
-if MARK_DEPTH_MM is None:
-    MARK_DEPTH_MM = OCEAN_LAYER_MM               # inlay depth = exactly 1 layer (OCEAN_LAYER_MM, see BELOW_SEA_LAYER_PROFILE)
-
-if MOUNT_HOLE_DEPTH_MM is None:
-    MOUNT_HOLE_DEPTH_MM = DOVETAIL_HEIGHT_MM     # mounting holes as deep as the bow-tie pockets
-
 # Colouring: every tile is ONE mesh. The object's default filament is the sea (BAMBU_SEA_FILAMENT). Everything above sea level is then
 # PAINTED per triangle (paint_color), each layer over the one before:
 #   stone (LAND_BASE_FILAMENT, every face above sea level, walls included) -> all vegetation -> forest -> surface water -> glaciers -> unmapped land
 # (tiles only; never the layout templates or the dovetail keys). Faces that cross sea level are first cut exactly at sea level, so the
 # stone paint starts on the sea-level layer boundary. The land modifier box only sets the top surface pattern / wall order, not the colour.
-if OUTPUT_FORMAT not in ("3mf", "stl"):
-    raise SystemExit(f"config: OUTPUT_FORMAT must be '3mf' or 'stl', got {OUTPUT_FORMAT!r} (the 'stl_pair' sea/land split no longer exists).")
-if PAINT_LEAF_MM is None:
-    PAINT_LEAF_MM = 0.05                         # target size of the smallest painted sub-triangle (mm)
-if PAINT_MAX_DEPTH is None:
-    PAINT_MAX_DEPTH = 8                          # deepest subdivision level written (Studio's own brush goes to 8)
-if SURFACE_WATER_MIN_WIDTH_MM is None:
-    SURFACE_WATER_MIN_WIDTH_MM = 0.0
-if not (isinstance(PAINT_MAX_DEPTH, int) and 0 <= PAINT_MAX_DEPTH <= 12):
-    raise SystemExit("config: PAINT_MAX_DEPTH must be a whole number from 0 to 12 (0 = whole triangles only, the old behaviour).")
-if not PAINT_LEAF_MM > 0:
-    raise SystemExit("config: PAINT_LEAF_MM must be > 0.")
-if PAINT_SPLIT_MIN_EDGE_MM < 0:
-    raise SystemExit("config: PAINT_SPLIT_MIN_EDGE_MM must be >= 0 (0 = cut every triangle along the contours).")
-if SURFACE_ICE_PATH and not (isinstance(SURFACE_ICE_FILAMENT, int) and 1 <= SURFACE_ICE_FILAMENT <= 18):
-    raise SystemExit("config: SURFACE_ICE_PATH needs SURFACE_ICE_FILAMENT, a filament slot from 1 to 18.")
-GLACIER_FILAMENT = SURFACE_ICE_FILAMENT
-for _p, _k in (("ALL_VEG_PATH", "ALL_VEG_FILAMENT"), ("FOREST_PATH", "FOREST_FILAMENT")):
-    if globals()[_p] and not (isinstance(globals()[_k], int) and 1 <= globals()[_k] <= 18):
-        raise SystemExit(f"config: {_p} needs {_k}, a filament slot number from 1 to 18.")
-if SURFACE_WATER_FILAMENT is None:
-    SURFACE_WATER_FILAMENT = BAMBU_SEA_FILAMENT  # lakes and rivers default to the sea colour
-if not (isinstance(SURFACE_WATER_FILAMENT, int) and 1 <= SURFACE_WATER_FILAMENT <= 18):
-    raise SystemExit("config: SURFACE_WATER_FILAMENT must be a filament slot number from 1 to 18.")
-if not (isinstance(LAND_BASE_FILAMENT, int) and 1 <= LAND_BASE_FILAMENT <= 18):
-    raise SystemExit("config: LAND_BASE_FILAMENT must be a filament slot number from 1 to 18.")
-if WALL_COLOR_DEPTH_MM is None:
-    WALL_COLOR_DEPTH_MM = 0.4                    # the top colour runs this far down vertical walls (5 x 0.08 mm land layers); 0 = off
-if not WALL_COLOR_DEPTH_MM >= 0:
-    raise SystemExit("config: WALL_COLOR_DEPTH_MM must be >= 0 (0 = walls stay stone).")
-if UNMAPPED_FILAMENT is None:
-    UNMAPPED_FILAMENT = LAND_BASE_FILAMENT       # unmapped land colour: omitted -> stone
-if UNMAPPED_PATH and not (isinstance(UNMAPPED_FILAMENT, int) and 1 <= UNMAPPED_FILAMENT <= 18):
-    raise SystemExit("config: UNMAPPED_FILAMENT must be a filament slot number from 1 to 18.")
-if LAND_MODIFIER_ENABLED:
-    # Studio slices each layer at its middle. The modifier floor must sit ABOVE sea level (so the sea keeps the default top pattern) and
-    # BELOW the slice plane of the lowest land's top layer (land is always at least COAST_STEP_MM above sea), so every top surface of the
-    # relief gets LAND_TOP_PATTERN.
-    _mod_hi = COAST_STEP_MM - LAYER_HEIGHT_ABOVE_SEA_MM / 2
-    if not 0.0 < MODIFIER_ABOVE_SEA_MM < _mod_hi:
-        raise SystemExit(f"config: MODIFIER_ABOVE_SEA_MM ({MODIFIER_ABOVE_SEA_MM:g}) must be above 0 and below {_mod_hi:g}: Studio slices "
-                         f"each layer at its middle, so the lowest land's top layer (sliced at {_mod_hi:g} mm above sea level) must be "
-                         f"inside the modifier.")
-if BULLNOSE_ENABLED is None:
-    BULLNOSE_ENABLED = True                      # omitted -> bullnose on (the old behaviour)
-if not isinstance(BULLNOSE_ENABLED, bool):
-    raise SystemExit("config: BULLNOSE_ENABLED must be true or false.")
-if not (isinstance(BULLNOSE_ROWS, int) and 2 <= BULLNOSE_ROWS <= 40):
-    raise SystemExit("config: BULLNOSE_ROWS must be a whole number from 2 to 40.")
-if LAND_MASK_PATH and not MIN_LAND_ELEV_M > SEA_THRESHOLD_M:
-    raise SystemExit(f"config: MIN_LAND_ELEV_M ({MIN_LAND_ELEV_M}) must be greater than SEA_THRESHOLD_M ({SEA_THRESHOLD_M}), otherwise masked land would be flattened back to sea.")
-
-
-if (SURFACE_ICE_PATH or SURFACE_WATER_PATH or ALL_VEG_PATH or FOREST_PATH or UNMAPPED_PATH) and OUTPUT_FORMAT != "3mf":
-    info("config: note - painting only exists in 3MF output; OUTPUT_FORMAT = 'stl' ignores every paint mask.")
-
 
 def paint_code(filament):
     """Bambu/Prusa TriangleSelector encoding of ONE un-split triangle painted with filament slot n (n = 1..18), as written in
@@ -402,18 +265,24 @@ def paint_tree_code(state, child0, root):
     return "".join("0123456789ABCDEF"[v] for v in reversed(nib))
 
 
-
-MM_TO_M = SCALE / 1000.0
-PAINT_SLOTS = ({LAND_BASE_FILAMENT, SURFACE_WATER_FILAMENT, GLACIER_FILAMENT}
-               | ({UNMAPPED_FILAMENT} if UNMAPPED_PATH else set()) | ({ALL_VEG_FILAMENT} if ALL_VEG_PATH else set())
-               | ({FOREST_FILAMENT} if FOREST_PATH else set())) - {None}
-LANDMASK_BY_TILE = {}                            # tile index -> land-mask polygons near that tile cell (projected metres); filled in main(). A tile missing from it has no land
-UNMAPPED_BY_TILE = {}                            # tile index -> unmapped-land polygons (e.g. Canada) clipped to that tile cell, painted UNMAPPED_FILAMENT; filled in main()
-GLACIER_BY_TILE = {}                             # tile index -> glacier polygons clipped to that tile cell (projected metres); filled in main()
-WATER_BY_TILE = {}                               # tile index -> lake/river polygons clipped to that tile cell (projected metres); filled in main()
-ALLVEG_BY_TILE = {}                              # tile index -> all-vegetation polygons clipped to that tile cell; filled in main()
-FOREST_BY_TILE = {}                              # tile index -> forest polygons clipped to that tile cell; filled in main()
-MOUNT_POINTS = []                                # shapely Points (projected metres); filled in main()
+# ---------------------------------------------------------------- one run's loaded inputs
+# Every function gets what it needs as arguments: cfg = the settings (tiler.core.config.Config, read-only), job = the inputs loaded by
+# build(). Nothing project-specific is kept in module globals, so several projects can be built one after the other in one process.
+@dataclass
+class Job:
+    grid: object = None                                    # tile grid (GeoDataFrame in cfg.CRS)
+    ocean_union: object = None                             # ocean border polygon (projected metres, like everything below)
+    outline_union: object = None                           # tile outline: the ocean border, grown by the bullnose if it is on
+    id_field: object = None                                # grid column holding the tile ID, or None
+    tile_tags: dict = field(default_factory=dict)          # tile index -> file stem
+    landmask_by_tile: dict = field(default_factory=dict)   # tile index -> land-mask polygons near that tile cell; a tile missing from it has no land
+    unmapped_by_tile: dict = field(default_factory=dict)   # tile index -> unmapped land (e.g. Canada) clipped to the cell
+    glacier_by_tile: dict = field(default_factory=dict)    # the same for every paint mask
+    water_by_tile: dict = field(default_factory=dict)
+    allveg_by_tile: dict = field(default_factory=dict)
+    forest_by_tile: dict = field(default_factory=dict)
+    mount_points: list = field(default_factory=list)       # shapely Points
+    dovetail_pockets: dict = field(default_factory=dict)   # tile index -> list of pocket polygons
 
 
 # ---------------------------------------------------------------- helpers
@@ -429,7 +298,7 @@ def polys_only(g):
 BULLNOSE_ANGLE_DEG = 45.0   # the bullnose arc meets the flat top and bottom at this angle (45 -> R = BASE_MM / sqrt(2))
 
 
-def bullnose_levels(angle_deg=BULLNOSE_ANGLE_DEG):
+def bullnose_levels(cfg, angle_deg=BULLNOSE_ANGLE_DEG):
     """Full bullnose on a wall of height H = BASE_MM: one circular arc centred at mid-height (H/2), whose apex touches the
     border at z = H/2. It meets the flat top and the flat bottom at `angle_deg` to the horizontal, so
     R = (H/2) / sin(90 - angle) (45 deg -> R = H / sqrt(2)); the arc reaches both flats d_c = R (1 - cos(90 - angle)) inward.
@@ -439,9 +308,9 @@ def bullnose_levels(angle_deg=BULLNOSE_ANGLE_DEG):
     if not (0.0 < angle_deg < 90.0):
         raise ValueError("BULLNOSE_ANGLE_DEG must be in (0, 90)")
     phi = np.radians(90.0 - angle_deg)                  # radius direction above horizontal where the arc meets a flat
-    R = (BASE_MM / 2.0) / np.sin(phi)
+    R = (cfg.BASE_MM / 2.0) / np.sin(phi)
     d_c = R * (1.0 - np.cos(phi))
-    n = max(1, -(-int(BULLNOSE_ROWS) // 2))             # rows per half
+    n = max(1, -(-int(cfg.BULLNOSE_ROWS) // 2))             # rows per half
     d = R * (1.0 - np.cos(np.linspace(0.0, phi, n + 1)))
     d[-1] = d_c
     return R, d_c, d
@@ -451,12 +320,12 @@ BULLNOSE_APEX_MM = 0.01    # the cutters leave a vertical wall of 2 x this at th
 BULLNOSE_FLAT_MM = 0.01    # the cutters reach this far past the flat top/bottom at d_c, so they never graze those faces exactly
 
 
-def bullnose_profile(R, d):
+def bullnose_profile(cfg, R, d):
     """Cutter half-height f (mm above/below H/2) at each breakpoint d: the exact arc, nudged at the two ends (see the two
     constants above). Between breakpoints the profile is a straight facet."""
     f = np.sqrt(np.maximum(2.0 * R * d - d * d, 0.0))
     f[0] = BULLNOSE_APEX_MM
-    f[-1] = BASE_MM / 2.0 + BULLNOSE_FLAT_MM
+    f[-1] = cfg.BASE_MM / 2.0 + BULLNOSE_FLAT_MM
     return f
 
 
@@ -469,7 +338,7 @@ def bullnose_height(dist_mm, d, f):
     return np.where(x > d[-1], f[-1] + (x - d[-1]) * (f[-1] - f[-2]) / (d[-1] - d[-2]), y)
 
 
-def _signed_border_dist(ocean_local, minx, miny):
+def _signed_border_dist(cfg, ocean_local, minx, miny):
     """f(x_mm, y_mm) -> signed distance in model mm from tile-local points to the ocean border (negative outside the ocean)."""
     segs = []
     for g in shapely.get_parts(ocean_local.boundary):
@@ -482,22 +351,22 @@ def _signed_border_dist(ocean_local, minx, miny):
     shapely.prepare(ocean_local)
 
     def f(x, y):
-        xm = np.asarray(x, dtype=np.float64) * MM_TO_M + minx
-        ym = np.asarray(y, dtype=np.float64) * MM_TO_M + miny
+        xm = np.asarray(x, dtype=np.float64) * cfg.MM_TO_M + minx
+        ym = np.asarray(y, dtype=np.float64) * cfg.MM_TO_M + miny
         _, dist = tree.query_nearest(shapely.points(xm, ym), return_distance=True, all_matches=False)
-        dist = np.asarray(dist, dtype=np.float64) / MM_TO_M
+        dist = np.asarray(dist, dtype=np.float64) / cfg.MM_TO_M
         return np.where(shapely.contains_xy(ocean_local, xm, ym), dist, -dist)
     return f
 
 
-def sloped_cutter(ring_m, minx, miny, upper, sdist, d, f):
+def sloped_cutter(cfg, ring_m, minx, miny, upper, sdist, d, f):
     """One bullnose cutter: the ring (projected metres) extruded as a prism whose cutting face is not flat but follows the facet
     profile. upper=True: removes everything above z = H/2 + h(dist) (bottom face sloped, top flat at CUT_TOP_MM);
     upper=False: removes everything below z = H/2 - h(dist) (top face sloped, bottom flat at -1). The height of every vertex
     depends only on its distance from the border, so neighbouring rings meet exactly and the cut surface has no risers."""
-    geom = to_local_mm(ring_m, minx, miny)
+    geom = to_local_mm(cfg, ring_m, minx, miny)
     polys = [g for g in getattr(geom, "geoms", [geom]) if g.geom_type == "Polygon" and not g.is_empty and g.area > 1e-4]
-    h2 = BASE_MM / 2.0
+    h2 = cfg.BASE_MM / 2.0
     meshes = []
     for p in polys:
         m = trimesh.creation.extrude_polygon(p, height=1.0)          # bottom vertices at z = 0, top vertices at z = 1
@@ -505,7 +374,7 @@ def sloped_cutter(ring_m, minx, miny, upper, sdist, d, f):
         low = V[:, 2] < 0.5
         h = bullnose_height(sdist(V[:, 0], V[:, 1]), d, f)
         if upper:
-            V[:, 2] = np.where(low, h2 + h, CUT_TOP_MM)
+            V[:, 2] = np.where(low, h2 + h, cfg.CUT_TOP_MM)
         else:
             V[:, 2] = np.where(low, -1.0, h2 - h)
         meshes.append(trimesh.Trimesh(vertices=V, faces=np.asarray(m.faces), process=False))
@@ -517,7 +386,7 @@ def sloped_cutter(ring_m, minx, miny, upper, sdist, d, f):
 BULLNOSE_SKIRT_EPS_MM = 0.001   # the skirt is cut flat this far above sea level, so the cut never sits exactly on the flat sea surface
 
 
-def build_bullnose_cutters(tile_area, minx, miny):
+def build_bullnose_cutters(cfg, job, tile_area, minx, miny):
     """Bullnose along the whole outer edge, applied to every tile. It GROWS OUT from the ocean border: the tile outline is the ocean
     border pushed out by d_c (OUTLINE_UNION), and the arc runs from that outer edge (d = 0) back in to the ocean border itself (d = d_c),
     where it meets the flat top. So the top edge of the bullnose lies exactly on ocean_border.
@@ -525,39 +394,38 @@ def build_bullnose_cutters(tile_area, minx, miny):
     above, one from below) have sloped faces following the arc's facet for that row, so the boolean itself produces the smooth facets.
     One more cutter flattens the whole skirt (outside the ocean border) to sea level, so terrain that runs off the map edge stops in a
     vertical cliff on the ocean border and never reaches the bullnose."""
-    R, d_c, d = bullnose_levels()
-    f = bullnose_profile(R, d)
-    m = (d_c + FILLET_PAD_MM + 2.0) * MM_TO_M
+    R, d_c, d = bullnose_levels(cfg)
+    f = bullnose_profile(cfg, R, d)
+    m = (d_c + cfg.FILLET_PAD_MM + 2.0) * cfg.MM_TO_M
     bx0, by0, bx1, by1 = tile_area.bounds
-    ocean_local = polys_only(shapely.clip_by_rect(ocean_union, bx0 - m, by0 - m, bx1 + m, by1 + m))
-    if ocean_local.is_empty or ocean_local.boundary.distance(tile_area) > (d_c + FILLET_PAD_MM) * MM_TO_M:
+    ocean_local = polys_only(shapely.clip_by_rect(job.ocean_union, bx0 - m, by0 - m, bx1 + m, by1 + m))
+    if ocean_local.is_empty or ocean_local.boundary.distance(tile_area) > (d_c + cfg.FILLET_PAD_MM) * cfg.MM_TO_M:
         return []
-    sdist_ocean = _signed_border_dist(ocean_local, minx, miny)            # + inside the ocean border, - outside
+    sdist_ocean = _signed_border_dist(cfg, ocean_local, minx, miny)            # + inside the ocean border, - outside
     sdist = lambda x, y: sdist_ocean(x, y) + d_c                          # d coordinate: 0 at the outer (grown) edge, d_c on the ocean border
-    grown = [ocean_local.buffer((d_c + FILLET_PAD_MM) * MM_TO_M, join_style=1)]
+    grown = [ocean_local.buffer((d_c + cfg.FILLET_PAD_MM) * cfg.MM_TO_M, join_style=1)]
     for k in range(1, len(d)):
         out = d_c - d[k]
-        grown.append(ocean_local.buffer(out * MM_TO_M, join_style=1) if out > 1e-9 else ocean_local)
+        grown.append(ocean_local.buffer(out * cfg.MM_TO_M, join_style=1) if out > 1e-9 else ocean_local)
     cutters = []
     for j in range(len(d) - 1):
         ring = polys_only(grown[j].difference(grown[j + 1]).intersection(tile_area))
         if ring.is_empty:
             continue
         for upper in (True, False):
-            c = sloped_cutter(ring, minx, miny, upper, sdist, d, f)
+            c = sloped_cutter(cfg, ring, minx, miny, upper, sdist, d, f)
             if c is not None:
                 cutters.append(c)
     skirt = polys_only(grown[0].difference(ocean_local).intersection(tile_area))
     if not skirt.is_empty:
-        top = SEA_Z + BULLNOSE_SKIRT_EPS_MM
-        c = extrude_any_poly(skirt, minx, miny, height=CUT_TOP_MM - top, z_offset=top)
+        top = cfg.SEA_Z + BULLNOSE_SKIRT_EPS_MM
+        c = extrude_any_poly(cfg, skirt, minx, miny, height=cfg.CUT_TOP_MM - top, z_offset=top)
         if c is not None:
             cutters.append(c)
     return cutters
 
 
 # ---- adaptive top surface: flat areas merge into big triangles, detail stays full-res ----
-
 
 
 def _loop_ccw(used, lat, i0, i1, j0, j1):
@@ -574,7 +442,7 @@ def _loop_ccw(used, lat, i0, i1, j0, j1):
     ])
 
 
-def build_adaptive_block(col_coords, row_coords, z_mm):
+def build_adaptive_block(cfg, col_coords, row_coords, z_mm):
     rows, cols = z_mm.shape
     R, C = rows - 1, cols - 1
     n_pts = rows * cols
@@ -584,8 +452,8 @@ def build_adaptive_block(col_coords, row_coords, z_mm):
     # ---- flatness pyramid (aligned power-of-two blocks) ----
     cur_max = np.maximum.reduce([z[:-1, :-1], z[:-1, 1:], z[1:, :-1], z[1:, 1:]])
     cur_min = np.minimum.reduce([z[:-1, :-1], z[:-1, 1:], z[1:, :-1], z[1:, 1:]])
-    flats = [(cur_max - cur_min) <= FLAT_TOL_MM]
-    max_level = int(np.log2(MAX_MERGE_CELLS))
+    flats = [(cur_max - cur_min) <= cfg.FLAT_TOL_MM]
+    max_level = int(np.log2(cfg.MAX_MERGE_CELLS))
     for k in range(1, max_level + 1):
         nr, nc = cur_max.shape[0] // 2, cur_max.shape[1] // 2
         if nr == 0 or nc == 0:
@@ -596,7 +464,7 @@ def build_adaptive_block(col_coords, row_coords, z_mm):
         b = cur_min
         cur_min = np.minimum.reduce([b[0:2*nr:2, 0:2*nc:2], b[1:2*nr:2, 0:2*nc:2],
                                      b[0:2*nr:2, 1:2*nc:2], b[1:2*nr:2, 1:2*nc:2]])
-        flats.append((cur_max - cur_min) <= FLAT_TOL_MM)
+        flats.append((cur_max - cur_min) <= cfg.FLAT_TOL_MM)
     del cur_max, cur_min
 
     # ---- maximal flat blocks ----
@@ -696,27 +564,27 @@ def build_adaptive_block(col_coords, row_coords, z_mm):
     return verts, faces
 
 
-def mount_circles(footprint, diameter_mm):
+def mount_circles(cfg, job, footprint, diameter_mm):
     """Circles (projected metres) of the given diameter around every mounting point that touches `footprint`."""
-    if not MOUNT_POINTS or diameter_mm <= 0:
+    if not job.mount_points or diameter_mm <= 0:
         return []
-    r = diameter_mm / 2.0 * MM_TO_M
+    r = diameter_mm / 2.0 * cfg.MM_TO_M
     out = []
-    for p in MOUNT_POINTS:
+    for p in job.mount_points:
         c = p.buffer(r, quad_segs=32)
         if footprint.intersects(c):
             out.append(c)
     return out
 
 
-def to_local_mm(g_m, minx, miny):
+def to_local_mm(cfg, g_m, minx, miny):
     """Projected metres -> tile-local mm (origin at the tile's lower-left bound)."""
     return shp_scale(translate(g_m, xoff=-minx, yoff=-miny),
-                     xfact=1000.0 / SCALE, yfact=1000.0 / SCALE, origin=(0, 0))
+                     xfact=1000.0 / cfg.SCALE, yfact=1000.0 / cfg.SCALE, origin=(0, 0))
 
 
-def extrude_any_poly(geom_m, minx, miny, height, z_offset):
-    return extrude_local_mm(to_local_mm(geom_m, minx, miny), height, z_offset)
+def extrude_any_poly(cfg, geom_m, minx, miny, height, z_offset):
+    return extrude_local_mm(to_local_mm(cfg, geom_m, minx, miny), height, z_offset)
 
 
 def extrude_local_mm(geom_mm, height, z_offset):
@@ -764,12 +632,12 @@ def from_final(g_mm, rot, shift):
     return shp_rotate(translate(g_mm, xoff=-shift[0], yoff=-shift[1]), -rot, origin=(0, 0), use_radians=True)
 
 
-def pick_id_field():
-    cols = [c for c in grid.columns if c != grid.geometry.name]
-    if TILE_ID_FIELD:
-        if TILE_ID_FIELD not in cols:
-            raise ValueError(f"TILE_ID_FIELD {TILE_ID_FIELD!r} not found; grid columns are {cols}")
-        return TILE_ID_FIELD
+def pick_id_field(cfg, job):
+    cols = [c for c in job.grid.columns if c != job.grid.geometry.name]
+    if cfg.TILE_ID_FIELD:
+        if cfg.TILE_ID_FIELD not in cols:
+            raise ValueError(f"TILE_ID_FIELD {cfg.TILE_ID_FIELD!r} not found; grid columns are {cols}")
+        return cfg.TILE_ID_FIELD
     lower = {str(c).lower(): c for c in cols}
     for cand in ("tile_id", "tileid", "tile_no", "tile", "grid_id", "id", "fid"):
         if cand in lower:
@@ -777,10 +645,10 @@ def pick_id_field():
     return None
 
 
-def tile_label(idx):
-    if ID_FIELD is None:
+def tile_label(job, idx):
+    if job.id_field is None:
         return str(idx + 1)
-    v = grid.at[idx, ID_FIELD]
+    v = job.grid.at[idx, job.id_field]
     if pd.isna(v):
         return str(idx + 1)
     if isinstance(v, (float, np.floating)) and float(v).is_integer():
@@ -792,11 +660,11 @@ def _safe_name(label):
     return re.sub(r"[^A-Za-z0-9_.-]+", "_", label).strip("._") or "x"
 
 
-def _tile_tags():
+def _tile_tags(job):
     """File stem per tile from its ID (numeric IDs zero-padded to 2 digits); duplicates get the row number appended."""
     tags, seen = {}, {}
-    for i in grid.index:
-        lab = tile_label(i)
+    for i in job.grid.index:
+        lab = tile_label(job, i)
         base = "tile_" + (f"{int(lab):02d}" if lab.isdigit() else _safe_name(lab))
         tags[i] = base
         seen.setdefault(base, []).append(i)
@@ -829,9 +697,9 @@ def id_text_mm(text, height_mm, mirror=True):
     return translate(g, xoff=-(x0 + x1) / 2, yoff=-(y0 + y1) / 2)
 
 
-def north_arrow_mm(f, rot):
+def north_arrow_mm(cfg, f, rot):
     """Block arrow pointing at map north (+Y of the pre-rotation frame) as seen in the final frame; centred on the origin."""
-    L, W = ARROW_LENGTH_MM * f, ARROW_WIDTH_MM * f
+    L, W = cfg.ARROW_LENGTH_MM * f, cfg.ARROW_WIDTH_MM * f
     sw, hl = 0.4 * W, 0.5 * L
     pts = [(-sw / 2, -L / 2), (sw / 2, -L / 2), (sw / 2, L / 2 - hl), (W / 2, L / 2 - hl),
            (0.0, L / 2), (-W / 2, L / 2 - hl), (-sw / 2, L / 2 - hl)]
@@ -840,13 +708,13 @@ def north_arrow_mm(f, rot):
     return translate(g, xoff=-(x0 + x1) / 2, yoff=-(y0 + y1) / 2)
 
 
-def find_mark_spot(zone, w, h, ref):
+def find_mark_spot(cfg, zone, w, h, ref):
     """Centre of the axis-aligned w x h box that fits inside `zone`, nearest to `ref`; None if none fits."""
     if zone.is_empty:
         return None
     x0, y0, x1, y1 = zone.bounds
-    xs = np.arange(x0 + w / 2, x1 - w / 2 + 1e-9, MARK_SEARCH_STEP_MM)
-    ys = np.arange(y0 + h / 2, y1 - h / 2 + 1e-9, MARK_SEARCH_STEP_MM)
+    xs = np.arange(x0 + w / 2, x1 - w / 2 + 1e-9, cfg.MARK_SEARCH_STEP_MM)
+    ys = np.arange(y0 + h / 2, y1 - h / 2 + 1e-9, cfg.MARK_SEARCH_STEP_MM)
     if xs.size == 0 or ys.size == 0:
         return None
     X, Y = (a.ravel() for a in np.meshgrid(xs, ys))
@@ -858,67 +726,67 @@ def find_mark_spot(zone, w, h, ref):
     return float(X[k]), float(Y[k])
 
 
-def place_mark(make, zone, ref):
+def place_mark(cfg, make, zone, ref):
     """Largest size in MARK_SCALES whose bounding box fits in `zone`; returns the placed polygon or None."""
-    for f in MARK_SCALES:
+    for f in cfg.MARK_SCALES:
         g = make(f)
         if g.is_empty:
             return None
         x0, y0, x1, y1 = g.bounds
-        spot = find_mark_spot(zone, x1 - x0, y1 - y0, ref)
+        spot = find_mark_spot(cfg, zone, x1 - x0, y1 - y0, ref)
         if spot is not None:
             return translate(g, xoff=spot[0], yoff=spot[1])
     return None
 
 
-def build_marks(idx, footprint, footprint_mm, rot, shift, minx, miny, label):
+def build_marks(cfg, job, idx, footprint, footprint_mm, rot, shift, minx, miny, label):
     """(cutter, inlay, note), tile-local mm, pre-rotation frame. The cutter recesses the tile ID and north arrow;
     the inlay is the matching separate mesh that fills the recess flush (printed in the MARK_FILAMENT part colour)."""
     solid = footprint
-    zone_m = polys_only(solid.buffer(-MARK_EDGE_MARGIN_MM * MM_TO_M, join_style=1))
-    pockets = DOVETAIL_POCKETS.get(idx, [])
+    zone_m = polys_only(solid.buffer(-cfg.MARK_EDGE_MARGIN_MM * cfg.MM_TO_M, join_style=1))
+    pockets = job.dovetail_pockets.get(idx, [])
     if pockets:
         zone_m = polys_only(zone_m.difference(
-            shapely.union_all(pockets).buffer(MARK_EDGE_MARGIN_MM * MM_TO_M, join_style=2)))
-    holes = mount_circles(footprint, MOUNT_HOLE_DIAMETER_MM)
+            shapely.union_all(pockets).buffer(cfg.MARK_EDGE_MARGIN_MM * cfg.MM_TO_M, join_style=2)))
+    holes = mount_circles(cfg, job, footprint, cfg.MOUNT_HOLE_DIAMETER_MM)
     if holes:
-        zone_m = polys_only(zone_m.difference(shapely.union_all(holes).buffer(MARK_EDGE_MARGIN_MM * MM_TO_M, join_style=1)))
-    zone = polys_only(to_final(to_local_mm(zone_m, minx, miny), rot, shift))   # work in the final frame
+        zone_m = polys_only(zone_m.difference(shapely.union_all(holes).buffer(cfg.MARK_EDGE_MARGIN_MM * cfg.MM_TO_M, join_style=1)))
+    zone = polys_only(to_final(to_local_mm(cfg, zone_m, minx, miny), rot, shift))   # work in the final frame
     if zone.is_empty:
         return None, None, " [no solid back area for ID/arrow]"
     shapely.prepare(zone)
     c = to_final(footprint_mm, rot, shift).centroid
     ref = (c.x, c.y)
-    text = place_mark(lambda f: id_text_mm(label, ID_TEXT_HEIGHT_MM * f), zone, ref)
-    arrow_zone = polys_only(zone.difference(text.envelope.buffer(MARK_GAP_MM))) if text is not None else zone
+    text = place_mark(cfg, lambda f: id_text_mm(label, cfg.ID_TEXT_HEIGHT_MM * f), zone, ref)
+    arrow_zone = polys_only(zone.difference(text.envelope.buffer(cfg.MARK_GAP_MM))) if text is not None else zone
     if not arrow_zone.is_empty:
         shapely.prepare(arrow_zone)
-    arrow = place_mark(lambda f: north_arrow_mm(f, rot), arrow_zone, ref)
+    arrow = place_mark(cfg, lambda f: north_arrow_mm(cfg, f, rot), arrow_zone, ref)
     missing = [n for n, g in (("ID", text), ("arrow", arrow)) if g is None]
     note = f" [no room for {' + '.join(missing)} on back]" if missing else ""
     placed = [g for g in (text, arrow) if g is not None]
     if not placed:
         return None, None, note
     marks_local = from_final(shapely.union_all(placed), rot, shift)
-    cut = extrude_local_mm(marks_local, MARK_DEPTH_MM + 1.0, -1.0)      # recess (overshoots the back face)
-    inlay = extrude_local_mm(marks_local, MARK_DEPTH_MM, 0.0)            # exact fill: z = 0 .. MARK_DEPTH_MM
+    cut = extrude_local_mm(marks_local, cfg.MARK_DEPTH_MM + 1.0, -1.0)      # recess (overshoots the back face)
+    inlay = extrude_local_mm(marks_local, cfg.MARK_DEPTH_MM, 0.0)            # exact fill: z = 0 .. MARK_DEPTH_MM
     return cut, inlay, note
 
 
-def template_marks_mm(area_mm, rot, label):
+def template_marks_mm(cfg, area_mm, rot, label):
     """Tile ID + north arrow as a through-cut for a template, in the template's rotated frame (same sizes as the tile's back marks; the ID is NOT mirrored, so it reads from the top). `area_mm` already has pockets and holes removed, so shrinking it by MARK_EDGE_MARGIN_MM also keeps
     the marks that far from them. Returns (polygon or None, note)."""
-    zone = polys_only(area_mm.buffer(-MARK_EDGE_MARGIN_MM, join_style=1))
+    zone = polys_only(area_mm.buffer(-cfg.MARK_EDGE_MARGIN_MM, join_style=1))
     if zone.is_empty:
         return None, " [no room for ID/arrow]"
     shapely.prepare(zone)
     c = area_mm.centroid
     ref = (c.x, c.y)
-    text = place_mark(lambda f: id_text_mm(label, ID_TEXT_HEIGHT_MM * f, mirror=False), zone, ref)
-    arrow_zone = polys_only(zone.difference(text.envelope.buffer(MARK_GAP_MM))) if text is not None else zone
+    text = place_mark(cfg, lambda f: id_text_mm(label, cfg.ID_TEXT_HEIGHT_MM * f, mirror=False), zone, ref)
+    arrow_zone = polys_only(zone.difference(text.envelope.buffer(cfg.MARK_GAP_MM))) if text is not None else zone
     if not arrow_zone.is_empty:
         shapely.prepare(arrow_zone)
-    arrow = place_mark(lambda f: north_arrow_mm(f, rot), arrow_zone, ref)
+    arrow = place_mark(cfg, lambda f: north_arrow_mm(cfg, f, rot), arrow_zone, ref)
     missing = [n for n, g in (("ID", text), ("arrow", arrow)) if g is None]
     note = f" [no room for {' + '.join(missing)}]" if missing else ""
     placed = [g for g in (text, arrow) if g is not None]
@@ -971,7 +839,7 @@ def boolean_chain(verts, faces, prism, cutters, pre_cuts=(), flat_fill=None):
     return res, note
 
 
-def read_dem_lattice(src, minx, miny, maxx, maxy):
+def read_dem_lattice(cfg, src, minx, miny, maxx, maxy):
     """Read the DEM on a lattice aligned to the DEM's own pixel grid (identical for every tile,
     so neighbouring tiles match at shared edges) and block-average STEP x STEP pixels."""
     t = src.transform
@@ -979,33 +847,33 @@ def read_dem_lattice(src, minx, miny, maxx, maxy):
         raise ValueError("DEM must be north-up")
     ox, oy = t.c, t.f
     rx, ry = abs(t.a), abs(t.e)
-    pad_px = (2 + LAND_FILL_RINGS + FLAT_BAND_RINGS) * STEP     # every fill/extrapolation sees the same cells in neighbouring tiles
+    pad_px = (2 + LAND_FILL_RINGS + FLAT_BAND_RINGS) * cfg.STEP     # every fill/extrapolation sees the same cells in neighbouring tiles
     c0 = int(np.floor((minx - ox) / rx)) - pad_px
     c1 = int(np.ceil((maxx - ox) / rx)) + pad_px
     r0 = int(np.floor((oy - maxy) / ry)) - pad_px
     r1 = int(np.ceil((oy - miny) / ry)) + pad_px
-    c0, r0 = (c0 // STEP) * STEP, (r0 // STEP) * STEP
-    c1, r1 = -(-c1 // STEP) * STEP, -(-r1 // STEP) * STEP
+    c0, r0 = (c0 // cfg.STEP) * cfg.STEP, (r0 // cfg.STEP) * cfg.STEP
+    c1, r1 = -(-c1 // cfg.STEP) * cfg.STEP, -(-r1 // cfg.STEP) * cfg.STEP
 
     z = src.read(1, window=Window(c0, r0, c1 - c0, r1 - r0), boundless=True,
-                 fill_value=NODATA).astype(np.float32)
-    valid = (z != NODATA) & np.isfinite(z)
+                 fill_value=cfg.NODATA).astype(np.float32)
+    valid = (z != cfg.NODATA) & np.isfinite(z)
     if src.nodata is not None and np.isfinite(src.nodata):
         valid &= (z != np.float32(src.nodata))
 
-    nr, nc = z.shape[0] // STEP, z.shape[1] // STEP
-    zb = np.where(valid, z, 0.0).reshape(nr, STEP, nc, STEP)
-    vb = valid.reshape(nr, STEP, nc, STEP)
+    nr, nc = z.shape[0] // cfg.STEP, z.shape[1] // cfg.STEP
+    zb = np.where(valid, z, 0.0).reshape(nr, cfg.STEP, nc, cfg.STEP)
+    vb = valid.reshape(nr, cfg.STEP, nc, cfg.STEP)
     cnt = vb.sum(axis=(1, 3))
     z_avg = (zb.sum(axis=(1, 3)) / np.maximum(cnt, 1)).astype(np.float32)   # no-data blocks -> 0
     # the same average over LAND pixels only (valid and above sea level): used inside the land mask, so a block that straddles the
     # DEM's own edge (no-data or 0 m pixels just inside the mask, e.g. along the Canadian border) is not dragged down towards 0 m
-    pos = valid & (z > SEA_THRESHOLD_M)
-    pb = pos.reshape(nr, STEP, nc, STEP)
+    pos = valid & (z > cfg.SEA_THRESHOLD_M)
+    pb = pos.reshape(nr, cfg.STEP, nc, cfg.STEP)
     cnt_pos = pb.sum(axis=(1, 3))
-    z_land = (np.where(pos, z, 0.0).reshape(nr, STEP, nc, STEP).sum(axis=(1, 3)) / np.maximum(cnt_pos, 1)).astype(np.float32)
-    xs_m = ox + (c0 + STEP * (np.arange(nc) + 0.5)) * rx
-    ys_m = oy - (r0 + STEP * (np.arange(nr) + 0.5)) * ry
+    z_land = (np.where(pos, z, 0.0).reshape(nr, cfg.STEP, nc, cfg.STEP).sum(axis=(1, 3)) / np.maximum(cnt_pos, 1)).astype(np.float32)
+    xs_m = ox + (c0 + cfg.STEP * (np.arange(nc) + 0.5)) * rx
+    ys_m = oy - (r0 + cfg.STEP * (np.arange(nr) + 0.5)) * ry
     return z_avg, bool(cnt.any()), xs_m, ys_m, z_land, cnt_pos > 0
 
 
@@ -1014,13 +882,12 @@ def read_dem_lattice(src, minx, miny, maxx, maxy):
 # level is a layer boundary, and colour comes only from painting (see paint_tile):
 #   - everything unpainted prints in the object's default filament, BAMBU_SEA_FILAMENT (flat ocean, bullnose, back, lower walls)
 #   - every face above sea level is painted LAND_BASE_FILAMENT (stone), then vegetation, forest, water and ice on top
-SEA_Z = BASE_MM
 SEA_EPS = 1e-4
 
 
-def has_land(V):
+def has_land(cfg, V):
     """True if the mesh rises above sea level anywhere (a tile that is all ocean gets no layer ranges and no top-surface modifier)."""
-    return float(np.asarray(V)[:, 2].max()) > SEA_Z + SEA_EPS
+    return float(np.asarray(V)[:, 2].max()) > cfg.SEA_Z + SEA_EPS
 
 
 # Bambu Studio only skips its colour-import wizard for 3MFs it believes it wrote itself, so we mimic its package:
@@ -1036,21 +903,20 @@ def has_land(V):
 # Pairs are (z from the bottom of the object in mm, layer height in mm). Keep this in step with the printer profile:
 # min_layer_height <= LAYER_HEIGHT_ABOVE_SEA_MM and max_layer_height >= OCEAN_LAYER_MM.
 # VARIABLE_LAYER_HEIGHT, LAYER_HEIGHT_ABOVE_SEA_MM: set in the config
-BELOW_SEA_LAYER_PROFILE = [(0.0, OCEAN_LAYER_MM), (BASE_MM, OCEAN_LAYER_MM)]
 
 
-def layer_profile_pairs(height):
+def layer_profile_pairs(cfg, height):
     """Layer-height profile [(z, h), ...] for an object `height` mm tall (bottom at z = 0).
     Bambu discards a profile whose last z is not the object's height (1e-3 tolerance), so the last pair is exactly that."""
     height = float(height)
-    pts = [(z, h) for z, h in BELOW_SEA_LAYER_PROFILE if z < min(height, SEA_Z) - 1e-6]
-    if height > SEA_Z + 1e-6:
-        pts += [(SEA_Z, BELOW_SEA_LAYER_PROFILE[-1][1]),        # sharp step: ocean layers up to sea level ...
-                (SEA_Z, LAYER_HEIGHT_ABOVE_SEA_MM),             # ... then the fine land layers
-                (height, LAYER_HEIGHT_ABOVE_SEA_MM)]
+    pts = [(z, h) for z, h in cfg.BELOW_SEA_LAYER_PROFILE if z < min(height, cfg.SEA_Z) - 1e-6]
+    if height > cfg.SEA_Z + 1e-6:
+        pts += [(cfg.SEA_Z, cfg.BELOW_SEA_LAYER_PROFILE[-1][1]),        # sharp step: ocean layers up to sea level ...
+                (cfg.SEA_Z, cfg.LAYER_HEIGHT_ABOVE_SEA_MM),             # ... then the fine land layers
+                (height, cfg.LAYER_HEIGHT_ABOVE_SEA_MM)]
     else:                                   # object ends below sea level: cut the example profile off at the top
-        h_top = BELOW_SEA_LAYER_PROFILE[-1][1]
-        for (z1, h1), (z2, h2) in zip(BELOW_SEA_LAYER_PROFILE, BELOW_SEA_LAYER_PROFILE[1:]):
+        h_top = cfg.BELOW_SEA_LAYER_PROFILE[-1][1]
+        for (z1, h1), (z2, h2) in zip(cfg.BELOW_SEA_LAYER_PROFILE, cfg.BELOW_SEA_LAYER_PROFILE[1:]):
             if z1 <= height <= z2:
                 h_top = h1 + (h2 - h1) * (height - z1) / (z2 - z1)
                 break
@@ -1058,20 +924,20 @@ def layer_profile_pairs(height):
     return pts
 
 
-def layer_profile_text(profiles):
+def layer_profile_text(cfg, profiles):
     """profiles = [height_mm of object 1, of object 2, ...] (object index = order of the model objects, 1-based)
     -> text of Metadata/layer_heights_profile.txt."""
     lines = []
     for i, height in enumerate(profiles, start=1):
-        flat = ";".join(f"{v:.6f}" for z, h in layer_profile_pairs(height) for v in (z, h))
+        flat = ";".join(f"{v:.6f}" for z, h in layer_profile_pairs(cfg, height) for v in (z, h))
         lines.append(f"object_id={i}|{flat}")
     return "\n".join(lines) + "\n"
 
 
-def read_template_app_version(template=None):
+def read_template_app_version(cfg, template=None):
     """The Application string (e.g. 'BambuStudio-02.09.01.70') from the template's 3D/3dmodel.model, or None."""
     import zipfile
-    template = template or BAMBU_TEMPLATE_3MF
+    template = template or cfg.BAMBU_TEMPLATE_3MF
     if not (template and os.path.exists(template)):
         return None
     try:
@@ -1083,11 +949,11 @@ def read_template_app_version(template=None):
         return None
 
 
-def _bambu_model_header(app_version=None):
+def _bambu_model_header(cfg, app_version=None):
     return ('<?xml version="1.0" encoding="UTF-8"?>\n'
             '<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" '
             'xmlns:BambuStudio="http://schemas.bambulab.com/package/2021">\n'
-            f'<metadata name="Application">{app_version or BAMBU_APP_VERSION}</metadata>\n'
+            f'<metadata name="Application">{app_version or cfg.BAMBU_APP_VERSION}</metadata>\n'
             '<metadata name="BambuStudio:3mfVersion">1</metadata>\n')
 
 
@@ -1104,18 +970,18 @@ def _bambu_ct_rels():
     return ct, rels
 
 
-def _tile_extruder():
+def _tile_extruder(cfg):
     """Object (default) filament of a tile: the sea. Everything above sea level is painted."""
-    return BAMBU_SEA_FILAMENT
+    return cfg.BAMBU_SEA_FILAMENT
 
 
-def _modifier_box(V):
+def _modifier_box(cfg, V):
     """Box covering the tile footprint from SEA_Z + MODIFIER_ABOVE_SEA_MM up past the highest terrain -> (verts, faces).
     It sets only the land's top surface pattern and wall order; the land colour is painted (paint_tile)."""
     lo, hi = np.asarray(V).min(axis=0), np.asarray(V).max(axis=0)
-    x0, y0 = lo[0] - MODIFIER_PAD_MM, lo[1] - MODIFIER_PAD_MM
-    x1, y1 = hi[0] + MODIFIER_PAD_MM, hi[1] + MODIFIER_PAD_MM
-    z0, z1 = SEA_Z + MODIFIER_ABOVE_SEA_MM, max(hi[2], SEA_Z) + 1.0
+    x0, y0 = lo[0] - cfg.MODIFIER_PAD_MM, lo[1] - cfg.MODIFIER_PAD_MM
+    x1, y1 = hi[0] + cfg.MODIFIER_PAD_MM, hi[1] + cfg.MODIFIER_PAD_MM
+    z0, z1 = cfg.SEA_Z + cfg.MODIFIER_ABOVE_SEA_MM, max(hi[2], cfg.SEA_Z) + 1.0
     Vb = [(x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0), (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)]
     Fb = [(0, 2, 1), (0, 3, 2), (4, 5, 6), (4, 6, 7), (0, 1, 5), (0, 5, 4),
           (1, 2, 6), (1, 6, 5), (2, 3, 7), (2, 7, 6), (3, 0, 4), (3, 4, 7)]
@@ -1155,7 +1021,7 @@ def _assembly_object_xml(oid, tile_id, mod_id=None, inlay_id=None):
             '</components></object>\n')
 
 
-def _bambu_multipart_cfg(oid, name, ext, tile_id=1, mod_id=None, inlay_id=None):
+def _bambu_multipart_cfg(cfg, oid, name, ext, tile_id=1, mod_id=None, inlay_id=None):
     """model_settings.config <object> for tile (+ marks inlay) (+ modifier) parts (part ids = component object ids)."""
     from xml.sax.saxutils import quoteattr
     ident = "1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"
@@ -1170,14 +1036,14 @@ def _bambu_multipart_cfg(oid, name, ext, tile_id=1, mod_id=None, inlay_id=None):
         out += (f'  <part id="{inlay_id}" subtype="normal_part">\n'
                 f'   <metadata key="name" value="marks"/>\n'
                 f'   <metadata key="matrix" value="{ident}"/>\n'
-                f'   <metadata key="extruder" value="{MARK_FILAMENT}"/>\n'
+                f'   <metadata key="extruder" value="{cfg.MARK_FILAMENT}"/>\n'
                 f'  </part>\n')
     if mod_id:
         out += (f'  <part id="{mod_id}" subtype="modifier_part">\n'
                 f'   <metadata key="name" value="land_top_surface"/>\n'
                 f'   <metadata key="matrix" value="{ident}"/>\n'
-                f'   <metadata key="top_surface_pattern" value="{LAND_TOP_PATTERN}"/>\n'
-                + (f'   <metadata key="wall_sequence" value="{LAND_WALL_SEQUENCE}"/>\n' if LAND_WALL_SEQUENCE else "") +
+                f'   <metadata key="top_surface_pattern" value="{cfg.LAND_TOP_PATTERN}"/>\n'
+                + (f'   <metadata key="wall_sequence" value="{cfg.LAND_WALL_SEQUENCE}"/>\n' if cfg.LAND_WALL_SEQUENCE else "") +
                 f'  </part>\n')
     return out + ' </object>'
 
@@ -1203,11 +1069,11 @@ def read_tile_3mf(path):
     return V, T, flag, (mask if any(mask) else None)
 
 
-def read_tile_angle(path):
+def read_tile_angle(cfg, path):
     """Turn (rad, CCW) the tile got on its plate, read from the build item transform of its 3MF; None if there is no such file.
     The build section is at the very end of the model, so only the tail of the (large) model part is kept while reading."""
     import zipfile
-    if OUTPUT_FORMAT != "3mf" or not os.path.exists(path):
+    if cfg.OUTPUT_FORMAT != "3mf" or not os.path.exists(path):
         return None
     try:
         tail = b""
@@ -1226,25 +1092,25 @@ def read_tile_angle(path):
         return None
 
 
-def write_tile_project(path, name, V, F, inlay=None, paint=None):
+def write_tile_project(cfg, path, name, V, F, inlay=None, paint=None):
     """One tile as a complete, ready-to-print Bambu project with ONE plate: the template's settings, the plate's filament-to-nozzle
     map, the variable layer height, the tile turned/centred inside the dual-nozzle zone and the prime tower moved clear of it
     (sliding the tile if needed) -- exactly what the old combined project did per plate.
     inlay = (V, F) of the marks inlay or None; paint = paint_color string per triangle of F or None."""
-    bed_w, bed_d = template_bed_size(parse_template_settings(read_template_raw()), BED_W_MM, BED_D_MM)
+    bed_w, bed_d = template_bed_size(parse_template_settings(read_template_raw(cfg)), cfg.BED_W_MM, cfg.BED_D_MM)
     flag = inlay if inlay is not None else True
     plate = dict(name=name, items=[dict(name=name, load=lambda: (V, F, flag, paint))])
-    write_bambu_project(path, [plate], bed_w, bed_d, bar_label=None)
+    write_bambu_project(cfg, path, [plate], bed_w, bed_d, bar_label=None)
 
 
-def write_keys_project(path, groups):
+def write_keys_project(cfg, path, groups):
     """Every dovetail key on as many plates as needed (centred, near-square blocks), with the template's settings."""
-    bed_w, bed_d = template_bed_size(parse_template_settings(read_template_raw()), BED_W_MM, BED_D_MM)
-    key_plates = layout_key_plates(groups, bed_w, bed_d, PLATE_MARGIN_MM, KEYS_SPACING_MM)
+    bed_w, bed_d = template_bed_size(parse_template_settings(read_template_raw(cfg)), cfg.BED_W_MM, cfg.BED_D_MM)
+    key_plates = layout_key_plates(groups, bed_w, bed_d, cfg.PLATE_MARGIN_MM, cfg.KEYS_SPACING_MM)
     plates = [dict(name="dovetail_keys" if len(key_plates) == 1 else f"dovetail_keys_{i + 1}", items=items)
               for i, items in enumerate(key_plates)]
     tmp = path + ".part"
-    write_bambu_project(tmp, plates, bed_w, bed_d, bar_label=None)
+    write_bambu_project(cfg, tmp, plates, bed_w, bed_d, bar_label=None)
     os.replace(tmp, path)
     return len(plates)
 
@@ -1335,10 +1201,10 @@ def layout_key_plates(groups, bed_w, bed_d, margin, gap):
     return plates
 
 
-def read_template_raw(template=None):
+def read_template_raw(cfg, template=None):
     """Raw bytes of Metadata/project_settings.config from BAMBU_TEMPLATE_3MF; None if there is no usable template."""
     import zipfile
-    template = template or BAMBU_TEMPLATE_3MF
+    template = template or cfg.BAMBU_TEMPLATE_3MF
     if not (template and os.path.exists(template)):
         return None
     try:
@@ -1363,11 +1229,11 @@ def parse_template_settings(raw):
         return {}
 
 
-def read_template_plate_meta(template=None):
+def read_template_plate_meta(cfg, template=None):
     """The filament-to-nozzle metadata Studio keeps on each plate (filament_map_mode, filament_maps, filament_volume_maps),
     taken from the first plate of the template's model_settings.config -> [(key, value)] ([] if absent)."""
     import zipfile
-    template = template or BAMBU_TEMPLATE_3MF
+    template = template or cfg.BAMBU_TEMPLATE_3MF
     if not (template and os.path.exists(template)):
         return []
     try:
@@ -1380,9 +1246,9 @@ def read_template_plate_meta(template=None):
         return []
 
 
-def _tpl_values(cfg, key):
+def _tpl_values(tpl, key):
     """All numeric values of a template setting (per-extruder settings are lists); [] if missing or non-numeric."""
-    v = cfg.get(key)
+    v = tpl.get(key)
     out = []
     for x in (v if isinstance(v, list) else [v]):
         try:
@@ -1392,10 +1258,10 @@ def _tpl_values(cfg, key):
     return out
 
 
-def template_bed_size(cfg, default_w, default_d):
+def template_bed_size(tpl, default_w, default_d):
     """Bed size from the template's printable_area (e.g. ["0x0","350x0","350x320","0x320"]); falls back to the defaults."""
     try:
-        pts = [tuple(float(c) for c in str(q).lower().split("x")) for q in cfg["printable_area"]]
+        pts = [tuple(float(c) for c in str(q).lower().split("x")) for q in tpl["printable_area"]]
         return (max(x for x, _ in pts) - min(x for x, _ in pts), max(y for _, y in pts) - min(y for _, y in pts))
     except Exception:
         return default_w, default_d
@@ -1472,15 +1338,15 @@ def _item_tf(r, ox, oy, dx, dy):
             f"{ox + px - mnx:.4f} {oy + py - mny:.4f} {-lo[2]:.4f}")
 
 
-def find_prime_tower_spot(footprints, bed_w, bed_d, label, w, d, clearance, quiet=False, movable=()):
+def find_prime_tower_spot(cfg, footprints, bed_w, bed_d, label, w, d, clearance, quiet=False, movable=()):
     """Lower-left corner (plate-local mm) of a w x d prime-tower box (clearance = brim + gap) inside the dual-nozzle zone that stays clear of every
     footprint polygon, as near as possible to PRIME_TOWER_CORNER. footprints[k] with k in `movable` (the tiles) may be slid sideways, staying
     inside the dual-nozzle zone, if that is the only way to clear the tower; the smallest such shift is used.
     Returns (x, y, dx, dy): tower corner and the shift to apply to the movable footprints. If nothing is clear, returns the spot
     farthest from the footprints with no shift."""
-    zx0 = (bed_w - DUAL_W_MM) / 2.0 + PLATE_MARGIN_MM
-    zx1 = (bed_w + DUAL_W_MM) / 2.0 - PLATE_MARGIN_MM
-    zy0, zy1 = PLATE_MARGIN_MM, DUAL_D_MM - PLATE_MARGIN_MM
+    zx0 = (bed_w - cfg.DUAL_W_MM) / 2.0 + cfg.PLATE_MARGIN_MM
+    zx1 = (bed_w + cfg.DUAL_W_MM) / 2.0 - cfg.PLATE_MARGIN_MM
+    zy0, zy1 = cfg.PLATE_MARGIN_MM, cfg.DUAL_D_MM - cfg.PLATE_MARGIN_MM
     xs = np.arange(zx0, zx1 - w + 1e-6, 2.5)
     ys = np.arange(zy0, zy1 - d + 1e-6, 2.5)
     if len(xs) == 0 or len(ys) == 0:
@@ -1493,17 +1359,17 @@ def find_prime_tower_spot(footprints, bed_w, bed_d, label, w, d, clearance, quie
     obs_fix = shapely.union_all(fix).buffer(clearance) if fix else Polygon()
     shapely.prepare(obs_mov)
     shapely.prepare(obs_fix)
-    right, rear = "right" in PRIME_TOWER_CORNER, "rear" in PRIME_TOWER_CORNER
+    right, rear = "right" in cfg.PRIME_TOWER_CORNER, "rear" in cfg.PRIME_TOWER_CORNER
     cx, cy = (zx1 if right else zx0), (zy1 if rear else zy0)
     dist = np.hypot((X + (w if right else 0.0)) - cx, (Y + (d if rear else 0.0)) - cy)
 
     # candidate tile shifts: none first, then growing in length; limited so the tile stays inside the dual-nozzle zone
     shifts = [(0.0, 0.0)]
-    if TILE_SHIFT_FOR_TOWER and mov:
+    if cfg.TILE_SHIFT_FOR_TOWER and mov:
         bx0, by0, bx1, by1 = shapely.total_bounds(shapely.union_all(mov))
-        lim_x0, lim_x1 = (bed_w - DUAL_W_MM) / 2.0 - bx0, (bed_w + DUAL_W_MM) / 2.0 - bx1     # allowed dx range (<= 0 .. >= 0)
-        lim_y0, lim_y1 = (bed_d - DUAL_D_MM) / 2.0 - by0, (bed_d + DUAL_D_MM) / 2.0 - by1
-        st = TILE_SHIFT_STEP_MM
+        lim_x0, lim_x1 = (bed_w - cfg.DUAL_W_MM) / 2.0 - bx0, (bed_w + cfg.DUAL_W_MM) / 2.0 - bx1     # allowed dx range (<= 0 .. >= 0)
+        lim_y0, lim_y1 = (bed_d - cfg.DUAL_D_MM) / 2.0 - by0, (bed_d + cfg.DUAL_D_MM) / 2.0 - by1
+        st = cfg.TILE_SHIFT_STEP_MM
         dxv = sorted({round(v, 6) for v in list(np.arange(0.0, lim_x1 + 1e-9, st)) + list(-np.arange(0.0, -lim_x0 + 1e-9, st))})
         dyv = sorted({round(v, 6) for v in list(np.arange(0.0, lim_y1 + 1e-9, st)) + list(-np.arange(0.0, -lim_y0 + 1e-9, st))})
         cand = [(dx, dy) for dx in dxv for dy in dyv if (dx, dy) != (0.0, 0.0)]
@@ -1526,7 +1392,7 @@ def find_prime_tower_spot(footprints, bed_w, bed_d, label, w, d, clearance, quie
     return float(X.flat[k]), float(Y.flat[k]), 0.0, 0.0
 
 
-def write_bambu_project(path, plates, bed_w, bed_d, template=None, profile=True, tower=True, bar_label="Writing plates"):
+def write_bambu_project(cfg, path, plates, bed_w, bed_d, template=None, profile=True, tower=True, bar_label="Writing plates"):
     """plates = [dict(name, items=[dict(name, load()->(V, F, is_tile|None), place=(x, y)|None)])]. is_tile True = a tile (dual-nozzle zone, layer ranges, modifier).
     Streams one multi-plate Bambu-style 3MF; each item is its own object on its own plate (place None = centred).
     template = project 3MF to take the settings from (None = BAMBU_TEMPLATE_3MF); profile = write the variable layer height
@@ -1536,16 +1402,16 @@ def write_bambu_project(path, plates, bed_w, bed_d, template=None, profile=True,
     from xml.sax.saxutils import quoteattr
     n = len(plates)
     builds, objs_cfg, plates_cfg = [], [], []
-    tpl_raw = read_template_raw(template)                     # global settings (prime tower, printer, filaments, ...) come from the template
+    tpl_raw = read_template_raw(cfg, template)                     # global settings (prime tower, printer, filaments, ...) come from the template
     tpl = parse_template_settings(tpl_raw)
-    plate_meta = read_template_plate_meta(template)
-    tower_on = tower and PRIME_TOWER_AUTOPLACE and bool(tpl) and str(tpl.get("enable_prime_tower", "1")).lower() not in ("0", "false")
+    plate_meta = read_template_plate_meta(cfg, template)
+    tower_on = tower and cfg.PRIME_TOWER_AUTOPLACE and bool(tpl) and str(tpl.get("enable_prime_tower", "1")).lower() not in ("0", "false")
     tower_w = (_tpl_values(tpl, "prime_tower_width") or [35.0])[0]
     tower_brim = max((_tpl_values(tpl, "prime_tower_brim_width") or [3.0])[0], 3.0)   # template uses -1 for "auto" brim; assume >= 3 mm
-    if tower and PRIME_TOWER_AUTOPLACE and tpl and not tower_on:
+    if tower and cfg.PRIME_TOWER_AUTOPLACE and tpl and not tower_on:
         detail("  prime tower is disabled in the template: positions left as in the template")
-    if profile and VARIABLE_LAYER_HEIGHT and tpl:      # the layer profile must stay inside the template's layer-height limits
-        lo_ok, hi_need = LAYER_HEIGHT_ABOVE_SEA_MM, max(h for _, h in BELOW_SEA_LAYER_PROFILE)
+    if profile and cfg.VARIABLE_LAYER_HEIGHT and tpl:      # the layer profile must stay inside the template's layer-height limits
+        lo_ok, hi_need = cfg.LAYER_HEIGHT_ABOVE_SEA_MM, max(h for _, h in cfg.BELOW_SEA_LAYER_PROFILE)
         if _tpl_values(tpl, "min_layer_height") and max(_tpl_values(tpl, "min_layer_height")) > lo_ok + 1e-9:
             warn(f"template min_layer_height {max(_tpl_values(tpl, 'min_layer_height')):g} is above the {lo_ok:g} mm layers used above sea level")
         if _tpl_values(tpl, "max_layer_height") and min(_tpl_values(tpl, "max_layer_height")) < hi_need - 1e-9:
@@ -1563,7 +1429,7 @@ def write_bambu_project(path, plates, bed_w, bed_d, template=None, profile=True,
         with z.open("3D/3dmodel.model", "w", force_zip64=True) as f:
             def w(txt):
                 f.write(txt.encode("utf-8"))
-            w(_bambu_model_header(read_template_app_version(template)))   # same Studio version as the template, so Studio doesn't treat it as an older file
+            w(_bambu_model_header(cfg, read_template_app_version(cfg, template)))   # same Studio version as the template, so Studio doesn't treat it as an older file
             w("<resources>\n")
             plate_iter = plates if bar_label is None else progress_iter(plates, bar_label, name=lambda p: p["name"])
             for pi, plate in enumerate(plate_iter):
@@ -1587,11 +1453,11 @@ def write_bambu_project(path, plates, bed_w, bed_d, template=None, profile=True,
                     Fl = F.tolist()
                     ml = list(paint) if paint is not None else None
                     if ml is not None:
-                        used_paint.update(PAINT_SLOTS)
+                        used_paint.update(cfg.PAINT_SLOTS)
                     for a in range(0, len(Fl), CH):
                         w(_triangle_lines(Fl, ml, a, a + CH) + "\n")
                     w("</triangles>\n</mesh></object>\n")
-                    with_mod = LAND_MODIFIER_ENABLED and tile_obj and has_land(V)
+                    with_mod = cfg.LAND_MODIFIER_ENABLED and tile_obj and has_land(cfg, V)
                     inlay_id = mod_id = None
                     if inlay is not None:             # marks inlay: its own part with its own filament
                         oid += 1
@@ -1600,7 +1466,7 @@ def write_bambu_project(path, plates, bed_w, bed_d, template=None, profile=True,
                     if with_mod:                      # modifier part
                         oid += 1
                         mod_id = oid
-                        Vb, Fb = _modifier_box(V)
+                        Vb, Fb = _modifier_box(cfg, V)
                         w(_mesh_object_xml(mod_id, Vb, Fb, otype="other"))
                     multi = with_mod or inlay is not None
                     if multi:                         # assembly object (tile + inlay + modifier)
@@ -1613,7 +1479,7 @@ def write_bambu_project(path, plates, bed_w, bed_d, template=None, profile=True,
                     xy = V[:, :2]
                     hull_xy = np.asarray(shapely.convex_hull(shapely.multipoints(xy)).exterior.coords)[:-1]
                     # tiles use both nozzles -> dual-nozzle zone; keys are single-filament -> whole bed
-                    zw, zd = (DUAL_W_MM, DUAL_D_MM) if tile_obj else (bed_w, bed_d)
+                    zw, zd = (cfg.DUAL_W_MM, cfg.DUAL_D_MM) if tile_obj else (bed_w, bed_d)
                     has_tile = has_tile or tile_obj
                     is_tile = tile_obj and it.get("place") is None      # centred tiles may be turned for balance and slid for the tower
                     zone_name = "dual-nozzle zone" if tile_obj else "bed"
@@ -1624,8 +1490,8 @@ def write_bambu_project(path, plates, bed_w, bed_d, template=None, profile=True,
                     else:
                         # any angle: the turn that leaves the most room, then the most even margins on all four sides
                         # (placed items, i.e. keys, and ROTATE_FOR_BALANCE = false: turned only when they don't fit as is)
-                        ang, mx, my, fits = best_plate_angle(hull_xy, zw, zd, balance=ROTATE_FOR_BALANCE and is_tile,
-                                                             min_gain=ROTATE_MIN_GAIN_MM)
+                        ang, mx, my, fits = best_plate_angle(hull_xy, zw, zd, balance=cfg.ROTATE_FOR_BALANCE and is_tile,
+                                                             min_gain=cfg.ROTATE_MIN_GAIN_MM)
                         if tile_obj:
                             detail(f"  {it['name']}: turned {np.degrees(ang):+.1f} deg; margins in the {zone_name}: "
                                    f"{mx:.1f} mm left/right, {my:.1f} mm front/back")
@@ -1647,9 +1513,9 @@ def write_bambu_project(path, plates, bed_w, bed_d, template=None, profile=True,
                     tf = _item_tf(recs[-1], ox, oy, 0.0, 0.0)
                     builds.append(f'<item objectid="{oid}" printable="1" transform="{tf}"/>')
                     if multi:
-                        objs_cfg.append(_bambu_multipart_cfg(oid, it["name"], _tile_extruder(), mesh_id, mod_id, inlay_id))
+                        objs_cfg.append(_bambu_multipart_cfg(cfg, oid, it["name"], _tile_extruder(cfg), mesh_id, mod_id, inlay_id))
                     else:
-                        ext = BAMBU_SEA_FILAMENT                  # keys / templates stay single colour
+                        ext = cfg.BAMBU_SEA_FILAMENT                  # keys / templates stay single colour
                         objs_cfg.append(f' <object id="{oid}">\n  <metadata key="name" value={quoteattr(it["name"])}/>\n'
                                         f'  <metadata key="extruder" value="{ext}"/>\n </object>')
                     inst.append(f'  <model_instance>\n   <metadata key="object_id" value="{oid}"/>\n'
@@ -1657,8 +1523,8 @@ def write_bambu_project(path, plates, bed_w, bed_d, template=None, profile=True,
                                 f'   <metadata key="identify_id" value="{1000 + oid}"/>\n  </model_instance>')
                     del V, F, Fl, inlay
                 if tower_on:
-                    tx, ty, sdx, sdy = find_prime_tower_spot(fp, bed_w, bed_d, plate["name"], tower_w, max(PRIME_TOWER_DEPTH_MM, tower_w),
-                                                             tower_brim + PRIME_TOWER_GAP_MM, quiet=not has_tile,
+                    tx, ty, sdx, sdy = find_prime_tower_spot(cfg, fp, bed_w, bed_d, plate["name"], tower_w, max(cfg.PRIME_TOWER_DEPTH_MM, tower_w),
+                                                             tower_brim + cfg.PRIME_TOWER_GAP_MM, quiet=not has_tile,
                                                              movable={r["fi"] for r in recs if r["tile"]})
                     tower_xy.append((tx, ty))
                     if sdx or sdy:                    # slide the tiles; the tower spot was chosen for the shifted position
@@ -1675,17 +1541,17 @@ def write_bambu_project(path, plates, bed_w, bed_d, template=None, profile=True,
         z.writestr("Metadata/model_settings.config",
                    '<?xml version="1.0" encoding="UTF-8"?>\n<config>\n' + "\n".join(objs_cfg) + "\n" +
                    "\n".join(plates_cfg) + "\n</config>")
-        if profile and VARIABLE_LAYER_HEIGHT and obj_heights:
-            z.writestr("Metadata/layer_heights_profile.txt", layer_profile_text(obj_heights))
+        if profile and cfg.VARIABLE_LAYER_HEIGHT and obj_heights:
+            z.writestr("Metadata/layer_heights_profile.txt", layer_profile_text(cfg, obj_heights))
         if tpl_raw is not None:
             out = tpl_raw                                 # default: the template's settings byte for byte
             if used_paint and tpl:                        # colours come from the template; just check it has enough filament slots
                 cols = tpl.get("filament_colour")
-                need = max(used_paint | {BAMBU_SEA_FILAMENT})
+                need = max(used_paint | {cfg.BAMBU_SEA_FILAMENT})
                 if not (isinstance(cols, list) and len(cols) >= need):
                     warn(f"painting uses filament slots up to {need}, but the template has "
                          f"{len(cols) if isinstance(cols, list) else 'no'} filaments. Add filaments in Studio and re-save the template "
-                         f"(slot {BAMBU_SEA_FILAMENT} = sea, slots {sorted(used_paint)} = painted, slot {LAND_BASE_FILAMENT} = stone).")
+                         f"(slot {cfg.BAMBU_SEA_FILAMENT} = sea, slots {sorted(used_paint)} = painted, slot {cfg.LAND_BASE_FILAMENT} = stone).")
             if tower_xy and tpl:                          # only the tower position changes; every other setting is kept
                 import json
                 tpl["wipe_tower_x"] = [f"{x:.2f}" for x, _ in tower_xy]      # one entry per plate
@@ -1693,65 +1559,65 @@ def write_bambu_project(path, plates, bed_w, bed_d, template=None, profile=True,
                 out = json.dumps(tpl, indent=4, ensure_ascii=False).encode("utf-8")
                 detail(f"  prime tower ({tower_w:g} mm wide, brim {tower_brim:g} mm, from the template) placed clear of the tile on {len(tower_xy)} plates")
             z.writestr("Metadata/project_settings.config", out)
-            detail(f"  project settings (printer, filaments, prime tower, ...) taken from {template or BAMBU_TEMPLATE_3MF}")
+            detail(f"  project settings (printer, filaments, prime tower, ...) taken from {template or cfg.BAMBU_TEMPLATE_3MF}")
         else:
             warn("no template 3MF found, so Studio may load the objects without creating the plates")
     return placed_angles
 
 
-def build_templates(ov, pockets):
+def build_templates(cfg, job, ov, pockets, key_groups):
     """Mounting templates (with the bow-tie pockets cut through): every tile's grid cell clipped to overhang_border, extruded straight up TEMPLATES_HEIGHT_MM
     (plain vertical walls, nothing cut). One plate per tile in TEMPLATES_3MF, settings from TEMPLATES_BAMBU_TEMPLATE_3MF.
     Always uses the overhang border; the tiles themselves never do."""
-    if not TEMPLATES_3MF:
+    if not cfg.TEMPLATES_3MF:
         return
     plates, skipped, no_marks, n_cut, n_holes, n_marks = [], [], [], 0, 0, 0
-    for idx in progress_iter(grid.index, "Template shapes", name=lambda i: TILE_TAGS[i]):
-        cell = grid.at[idx, "geometry"]
+    for idx in progress_iter(job.grid.index, "Template shapes", name=lambda i: job.tile_tags[i]):
+        cell = job.grid.at[idx, "geometry"]
         if cell is None or cell.is_empty:
             continue
         area = polys_only(cell.intersection(ov))
         if area.is_empty:
-            skipped.append(TILE_TAGS[idx])
+            skipped.append(job.tile_tags[idx])
             continue
-        if TEMPLATES_DOVETAILS and pockets.get(idx):               # bow-tie pockets, cut all the way through
+        if cfg.TEMPLATES_DOVETAILS and pockets.get(idx):               # bow-tie pockets, cut all the way through
             area = polys_only(area.difference(shapely.union_all(pockets[idx])))
             if area.is_empty:
-                skipped.append(TILE_TAGS[idx])
+                skipped.append(job.tile_tags[idx])
                 continue
             n_cut += len(pockets[idx])
-        holes = mount_circles(cell, TEMPLATES_MOUNT_HOLE_DIAMETER_MM)   # mounting holes, all the way through
+        holes = mount_circles(cfg, job, cell, cfg.TEMPLATES_MOUNT_HOLE_DIAMETER_MM)   # mounting holes, all the way through
         if holes:
             area = polys_only(area.difference(shapely.union_all(holes)))
             if area.is_empty:
-                skipped.append(TILE_TAGS[idx])
+                skipped.append(job.tile_tags[idx])
                 continue
             n_holes += len(holes)
-        tile_poly = cell.intersection(OUTLINE_UNION)               # the tile's own footprint (bullnose skirt included) decides its orientation
+        tile_poly = cell.intersection(job.outline_union)               # the tile's own footprint (bullnose skirt included) decides its orientation
         minx, miny, _, _ = (tile_poly if not tile_poly.is_empty else area).bounds
-        foot_mm = to_local_mm(polys_only(tile_poly if not tile_poly.is_empty else area), minx, miny)
+        foot_mm = to_local_mm(cfg, polys_only(tile_poly if not tile_poly.is_empty else area), minx, miny)
         rot, _ = min_mbr_frame(foot_mm)                            # same turn as the matching tile, so they line up
-        area_mm = shp_rotate(to_local_mm(area, minx, miny), rot, origin=(0, 0), use_radians=True)
-        if MARKS_ENABLED:                                          # tile ID + north arrow, cut straight through
-            marks_mm, mnote = template_marks_mm(area_mm, rot, tile_label(idx))
+        area_mm = shp_rotate(to_local_mm(cfg, area, minx, miny), rot, origin=(0, 0), use_radians=True)
+        if cfg.MARKS_ENABLED:                                          # tile ID + north arrow, cut straight through
+            marks_mm, mnote = template_marks_mm(cfg, area_mm, rot, tile_label(job, idx))
             if marks_mm is not None:
                 area_mm = polys_only(area_mm.difference(marks_mm))
                 n_marks += 1
             if mnote:
-                no_marks.append(TILE_TAGS[idx])
-                detail(f"  {TILE_TAGS[idx]}_template:{mnote}")
+                no_marks.append(job.tile_tags[idx])
+                detail(f"  {job.tile_tags[idx]}_template:{mnote}")
             if area_mm.is_empty:
-                skipped.append(TILE_TAGS[idx])
+                skipped.append(job.tile_tags[idx])
                 continue
 
         def load(g=area_mm):
-            m = extrude_local_mm(g, TEMPLATES_HEIGHT_MM, 0.0)
+            m = extrude_local_mm(g, cfg.TEMPLATES_HEIGHT_MM, 0.0)
             lo = m.bounds[0]
             m.apply_translation([-lo[0], -lo[1], 0.0])
             return np.asarray(m.vertices, dtype=np.float64), np.asarray(m.faces, dtype=np.int32), None
 
-        name = TILE_TAGS[idx] + "_template"
-        tile_ang = read_tile_angle(os.path.join(OUTPUT_FOLDER, TILE_TAGS[idx] + ".3mf"))   # same turn as the tile got on its own plate
+        name = job.tile_tags[idx] + "_template"
+        tile_ang = read_tile_angle(cfg, os.path.join(cfg.OUTPUT_FOLDER, job.tile_tags[idx] + ".3mf"))   # same turn as the tile got on its own plate
         plates.append(dict(name=name, items=[dict(name=name, load=load, force_ang=tile_ang)]))
     if skipped:
         detail("Templates: no overhang area in " + ", ".join(skipped) + " (no template made)")
@@ -1760,37 +1626,36 @@ def build_templates(ov, pockets):
     if not plates:
         info("Templates: nothing to package.")
         return
-    tpl_path = TEMPLATES_BAMBU_TEMPLATE_3MF
+    tpl_path = cfg.TEMPLATES_BAMBU_TEMPLATE_3MF
     if tpl_path and not os.path.exists(tpl_path):
         warn(f"{tpl_path} not found; templates are written without project settings")
         tpl_path = None
-    bed_w, bed_d = template_bed_size(parse_template_settings(read_template_raw(tpl_path)), BED_W_MM, BED_D_MM)
+    bed_w, bed_d = template_bed_size(parse_template_settings(read_template_raw(cfg, tpl_path)), cfg.BED_W_MM, cfg.BED_D_MM)
     n_tpl_keys = n_key_plates = 0
-    tpl_key_groups = globals().get("TEMPLATE_KEY_GROUPS") or []
-    if TEMPLATES_DOVETAILS and tpl_key_groups:        # extra plate(s) with the bow-tie keys, as thick as the templates
-        key_plates = layout_key_plates(tpl_key_groups, bed_w, bed_d, PLATE_MARGIN_MM, KEYS_SPACING_MM)
+    if cfg.TEMPLATES_DOVETAILS and key_groups:        # extra plate(s) with the bow-tie keys, as thick as the templates
+        key_plates = layout_key_plates(key_groups, bed_w, bed_d, cfg.PLATE_MARGIN_MM, cfg.KEYS_SPACING_MM)
         for i, items in enumerate(key_plates):
             plates.append(dict(name="template_keys" if len(key_plates) == 1 else f"template_keys_{i + 1}", items=items))
-        n_key_plates, n_tpl_keys = len(key_plates), sum(c for _, _, c in tpl_key_groups)
-    tmp = TEMPLATES_3MF + ".part"
-    write_bambu_project(tmp, plates, bed_w, bed_d, template=tpl_path, profile=False, tower=False, bar_label="Templates")
-    os.replace(tmp, TEMPLATES_3MF)
+        n_key_plates, n_tpl_keys = len(key_plates), sum(c for _, _, c in key_groups)
+    tmp = cfg.TEMPLATES_3MF + ".part"
+    write_bambu_project(cfg, tmp, plates, bed_w, bed_d, template=tpl_path, profile=False, tower=False, bar_label="Templates")
+    os.replace(tmp, cfg.TEMPLATES_3MF)
     if n_tpl_keys:
-        detail(f"  {n_tpl_keys} template keys ({TEMPLATES_HEIGHT_MM:g} mm thick) on {n_key_plates} extra plate(s)")
-    detail(f"  templates: {TEMPLATES_HEIGHT_MM:g} mm tall, {n_cut} bow-tie cut-outs, {n_holes} mounting holes, {n_marks} ID/arrow cut-outs (all through)")
-    info(f"  -> {os.path.basename(TEMPLATES_3MF)}: {len(plates)} plates, {os.path.getsize(TEMPLATES_3MF) / 1e6:.1f} MB")
+        detail(f"  {n_tpl_keys} template keys ({cfg.TEMPLATES_HEIGHT_MM:g} mm thick) on {n_key_plates} extra plate(s)")
+    detail(f"  templates: {cfg.TEMPLATES_HEIGHT_MM:g} mm tall, {n_cut} bow-tie cut-outs, {n_holes} mounting holes, {n_marks} ID/arrow cut-outs (all through)")
+    info(f"  -> {os.path.basename(cfg.TEMPLATES_3MF)}: {len(plates)} plates, {os.path.getsize(cfg.TEMPLATES_3MF) / 1e6:.1f} MB")
 
 
-def export_tile(mesh, out_base, inlay=None, paint=None):
+def export_tile(cfg, mesh, out_base, inlay=None, paint=None):
     """Write the tile in OUTPUT_FORMAT. The tile is one mesh; the marks inlay (if any) is a separate closed shell.
     3MF: a complete one-plate Bambu project (write_tile_project)."""
-    if OUTPUT_FORMAT == "stl":
+    if cfg.OUTPUT_FORMAT == "stl":
         tmp = out_base + ".stl.part"
         (trimesh.util.concatenate([mesh, inlay]) if inlay is not None else mesh).export(tmp, file_type="stl")
         os.replace(tmp, out_base + ".stl")
     else:
         tmp = out_base + ".3mf.part"
-        write_tile_project(tmp, os.path.basename(out_base), np.asarray(mesh.vertices, dtype=np.float32),
+        write_tile_project(cfg, tmp, os.path.basename(out_base), np.asarray(mesh.vertices, dtype=np.float32),
                            np.asarray(mesh.faces, dtype=np.int32),
                            None if inlay is None else (np.asarray(inlay.vertices, dtype=np.float32),
                                                        np.asarray(inlay.faces, dtype=np.int32)),
@@ -1798,17 +1663,17 @@ def export_tile(mesh, out_base, inlay=None, paint=None):
         os.replace(tmp, out_base + ".3mf")
 
 
-def output_exists(out_base):
-    return os.path.exists(out_base + (".3mf" if OUTPUT_FORMAT == "3mf" else ".stl"))
+def output_exists(cfg, out_base):
+    return os.path.exists(out_base + (".3mf" if cfg.OUTPUT_FORMAT == "3mf" else ".stl"))
 
 
-def paint_eligible(mesh):
+def paint_eligible(cfg, mesh):
     """bool array per face: upward-facing LAND triangles, the only ones lakes, rivers and glaciers may be painted on.
     Walls, the back, the bullnose and the flat sea are never painted with them."""
     if len(mesh.faces) == 0:
         return np.zeros(0, dtype=bool)
     ctr = mesh.triangles_center
-    z_min = SEA_Z + max(COAST_STEP_MM * 0.5, 0.01)
+    z_min = cfg.SEA_Z + max(cfg.COAST_STEP_MM * 0.5, 0.01)
     return (ctr[:, 2] > z_min) & (mesh.face_normals[:, 2] > 0.1)
 
 
@@ -1844,11 +1709,11 @@ STONE_MIN_ABOVE_SEA_MM = 0.01   # a face is stone if it lies at/above sea level 
                                 # only 0.001 mm above sea level and must stay sea-coloured; the first land layer is sliced 0.04 mm up)   # a contour cut closer than this to an existing vertex reuses that vertex (no near-duplicate vertices or sliver triangles)
 
 
-def _upward_land(P, F, chunk=1000000):
+def _upward_land(cfg, P, F, chunk=1000000):
     """bool per face: upward-facing land (the only faces painting can touch), same test as paint_eligible.
     Worked out `chunk` faces at a time, so a big tile never holds a full (faces x 3 x 3) array."""
     out = np.empty(len(F), dtype=bool)
-    z_min = SEA_Z + max(COAST_STEP_MM * 0.5, 0.01)
+    z_min = cfg.SEA_Z + max(cfg.COAST_STEP_MM * 0.5, 0.01)
     for a in range(0, len(F), chunk):
         tri = P[F[a:a + chunk]]
         nz = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
@@ -1857,7 +1722,7 @@ def _upward_land(P, F, chunk=1000000):
     return out
 
 
-def _split_by_field(P, Fld, F, col, min_edge=0.0, land_only=True):
+def _split_by_field(cfg, P, Fld, F, col, min_edge=0.0, land_only=True):
     """Cut triangles of F along the zero contour of Fld[:, col] (sides: > 0 and <= 0). Only triangles whose longest edge exceeds
     min_edge (mm; 0 = all) are cut along the contour; the neighbours that share a cut edge are subdivided just enough to use the
     same new vertex (a fan from it), so the mesh stays watertight (no T-junctions) and the cutting never spreads along the contour.
@@ -1882,7 +1747,7 @@ def _split_by_field(P, Fld, F, col, min_edge=0.0, land_only=True):
     else:
         big = np.ones(len(sel), dtype=bool)
     if land_only:
-        big &= _upward_land(P, F[sel])                                            # only paintable land is cut (never walls, bottom, sea)
+        big &= _upward_land(cfg, P, F[sel])                                            # only paintable land is cut (never walls, bottom, sea)
     if not big.any():
         return P, Fld, F
     key = lambda u, v: np.minimum(u, v).astype(np.int64) * n + np.maximum(u, v)
@@ -1947,7 +1812,7 @@ def _polygon_field(P, F, poly, min_edge):
     return fld
 
 
-def paint_trees(P, F, layers, base=None, chunk=200000):
+def paint_trees(cfg, P, F, layers, base=None, chunk=200000):
     """Paint every triangle as a TriangleSelector tree (see paint_tree_code), so colour borders run THROUGH triangles instead of
     stepping from one whole triangle to the next. layers = [(polygon, filament, eligible-per-face)] in paint order (later wins). A triangle (or sub-triangle) is split 4 ways while a colour border
     crosses it, down to PAINT_LEAF_MM (at most PAINT_MAX_DEPTH levels); each leaf takes the colour at its centre, or the face's
@@ -1965,18 +1830,18 @@ def paint_trees(P, F, layers, base=None, chunk=200000):
     n_trees = n_leaves = 0
     for a in range(0, len(F), chunk):
         sub = slice(a, a + chunk)
-        c, t, l = _paint_trees_chunk(P, F[sub], [(g, slot, e[sub], d) for g, slot, e, d in lay], base[sub])
+        c, t, l = _paint_trees_chunk(cfg, P, F[sub], [(g, slot, e[sub], d) for g, slot, e, d in lay], base[sub])
         codes[sub] = c
         n_trees += t
         n_leaves += l
     return codes, n_trees, n_leaves
 
 
-def _paint_trees_chunk(P, F, lay, base):
+def _paint_trees_chunk(cfg, P, F, lay, base):
     nf = len(F)
     tri = P[F]                                                    # (nf, 3, 3)
     edge = np.max(np.linalg.norm(tri - np.roll(tri, -1, axis=1), axis=2), axis=1)
-    maxd = np.clip(np.ceil(np.log2(np.maximum(edge, 1e-9) / PAINT_LEAF_MM)), 0, PAINT_MAX_DEPTH).astype(np.int32)
+    maxd = np.clip(np.ceil(np.log2(np.maximum(edge, 1e-9) / cfg.PAINT_LEAF_MM)), 0, cfg.PAINT_MAX_DEPTH).astype(np.int32)
     del tri, edge
 
     ids = np.arange(nf)
@@ -2037,14 +1902,14 @@ def _paint_trees_chunk(P, F, lay, base):
     return codes, n_trees, int((state_all >= 0).sum())
 
 
-def _tree_paint(P, F, node_state):
+def _tree_paint(cfg, P, F, node_state):
     """Generic TriangleSelector painting: node_state(X, cx, R, root) -> (state per node, clear per node), where X = node corners (n, 3, 3),
     cx = node centres (n, 3), R = node radius (n,), root = face index of each node. A node is split 4 ways unless `clear` (its colour cannot
     change inside it) or it is PAINT_LEAF_MM small / PAINT_MAX_DEPTH deep. Returns (codes per face, n_trees, n_leaves)."""
     nf = len(F)
     tri = P[F]
     edge = np.max(np.linalg.norm(tri - np.roll(tri, -1, axis=1), axis=2), axis=1)
-    maxd = np.clip(np.ceil(np.log2(np.maximum(edge, 1e-9) / PAINT_LEAF_MM)), 0, PAINT_MAX_DEPTH).astype(np.int32)
+    maxd = np.clip(np.ceil(np.log2(np.maximum(edge, 1e-9) / cfg.PAINT_LEAF_MM)), 0, cfg.PAINT_MAX_DEPTH).astype(np.int32)
     del tri, edge
     ids, root = np.arange(nf), np.arange(nf)
     bc = np.broadcast_to(np.eye(3), (nf, 3, 3)).copy()
@@ -2089,7 +1954,7 @@ WALL_SAMPLE_IN_MM = 0.05  # wall colours are read this far inside the solid (see
 WALL_TOP_TOL_MM = 0.02   # a wall point takes the colour on top only if a top edge lies within this distance of it (seen from above)
 
 
-def paint_walls(P, F, walls, up, layers, unmapped):
+def paint_walls(cfg, P, F, walls, up, layers, unmapped):
     """Vertical walls (tile seams, coast and cliff walls): the colour on top runs straight down the wall for WALL_COLOR_DEPTH_MM, stone
     below, so the slicer never pulls a knife-edge of stone up to the top surface. The top of a wall = the edges it shares with upward
     land faces; the colour at a wall point = the topmost paint layer containing it (seen from above), the same test the top uses.
@@ -2140,7 +2005,7 @@ def paint_walls(P, F, walls, up, layers, unmapped):
 
     def node_state(X, cx, Rn, root):
         n = len(cx)
-        col = np.full(n, LAND_BASE_FILAMENT, dtype=np.int32)      # the colour on top at this point (seen from above)
+        col = np.full(n, cfg.LAND_BASE_FILAMENT, dtype=np.int32)      # the colour on top at this point (seen from above)
         clear = np.ones(n, dtype=bool)
         R2 = np.max(np.linalg.norm(X[:, :, :2] - cx[:, None, :2], axis=2), axis=1)
         sx, sy = cx[:, 0] + inward[root, 0], cx[:, 1] + inward[root, 1]    # sample point just inside the solid
@@ -2148,10 +2013,10 @@ def paint_walls(P, F, walls, up, layers, unmapped):
             col[shapely.contains_xy(g, sx, sy)] = slot
             clear &= dist(sx, sy) > R2
         zt = z_top(cx[:, 0], cx[:, 1])
-        line = zt - WALL_COLOR_DEPTH_MM                             # the top colour runs down to here
+        line = zt - cfg.WALL_COLOR_DEPTH_MM                             # the top colour runs down to here
         above = np.nan_to_num(cx[:, 2] - line, nan=-1.0) > 0
-        st = np.where(above, col, LAND_BASE_FILAMENT).astype(np.int32)
-        coloured = col != LAND_BASE_FILAMENT
+        st = np.where(above, col, cfg.LAND_BASE_FILAMENT).astype(np.int32)
+        coloured = col != cfg.LAND_BASE_FILAMENT
         crosses = np.abs(np.nan_to_num(cx[:, 2] - line, nan=1e9)) <= 2.0 * Rn
         clear &= ~(coloured & crosses)
         clear |= ~crosses & ~above                                  # wholly below the line (or no top edge above it): plain stone
@@ -2161,10 +2026,10 @@ def paint_walls(P, F, walls, up, layers, unmapped):
             clear &= dist(sx, sy) > R2
         return st, clear
 
-    return _tree_paint(P, wf, node_state)
+    return _tree_paint(cfg, P, wf, node_state)
 
 
-def paint_tile(mesh, allveg_final=None, forest_final=None, water_final=None, glacier_final=None, unmapped_final=None):
+def paint_tile(cfg, mesh, allveg_final=None, forest_final=None, water_final=None, glacier_final=None, unmapped_final=None):
     """Cut the tile's big triangles along the paint outlines, then paint every triangle as a subdivision tree (paint_trees).
     Returns (mesh, paint, note): paint = paint_color string per face of the returned mesh ('' = unpainted: sea). Order: stone on every
     face above sea level (faces crossing sea level are first cut exactly at SEA_Z), then all vegetation, then forest, then surface water
@@ -2174,37 +2039,37 @@ def paint_tile(mesh, allveg_final=None, forest_final=None, water_final=None, gla
     F = np.asarray(mesh.faces, dtype=np.int64)
     n_in = len(F)
     # 1) cut every face that crosses sea level exactly at SEA_Z (seam walls, bullnose, cliffs), so the stone starts on the layer boundary
-    P, _, F = _split_by_field(P, (P[:, 2] - SEA_Z)[:, None], F, 0, 0.0, land_only=False)
+    P, _, F = _split_by_field(cfg, P, (P[:, 2] - cfg.SEA_Z)[:, None], F, 0, 0.0, land_only=False)
     n_sea_cut = len(F) - n_in
     extra = [g for g in (allveg_final, forest_final, water_final, glacier_final, unmapped_final) if g is not None and not g.is_empty]
     Fld = np.zeros((len(P), 0))
     for g in extra:                                      # cut big triangles along every paint outline
         shapely.prepare(g)
-        Fld = np.column_stack([Fld, _polygon_field(P, F, g, PAINT_SPLIT_MIN_EDGE_MM)])
+        Fld = np.column_stack([Fld, _polygon_field(P, F, g, cfg.PAINT_SPLIT_MIN_EDGE_MM)])
     n0 = len(F)
     for col in range(Fld.shape[1]):
-        P, Fld, F = _split_by_field(P, Fld, F, col, PAINT_SPLIT_MIN_EDGE_MM)
+        P, Fld, F = _split_by_field(cfg, P, Fld, F, col, cfg.PAINT_SPLIT_MIN_EDGE_MM)
     out = trimesh.Trimesh(vertices=P, faces=F, process=False)
-    elig = _upward_land(P, F)
+    elig = _upward_land(cfg, P, F)
     zf = P[:, 2][F]                                      # z only: (faces x 3), not (faces x 3 x 3)
-    stone = (zf.min(axis=1) >= SEA_Z - 2 * PAINT_SNAP_MM) & (zf.max(axis=1) > SEA_Z + STONE_MIN_ABOVE_SEA_MM)
-    base = np.where(stone, LAND_BASE_FILAMENT, 0).astype(np.int32)
+    stone = (zf.min(axis=1) >= cfg.SEA_Z - 2 * PAINT_SNAP_MM) & (zf.max(axis=1) > cfg.SEA_Z + STONE_MIN_ABOVE_SEA_MM)
+    base = np.where(stone, cfg.LAND_BASE_FILAMENT, 0).astype(np.int32)
     del zf
-    layers = [(allveg_final, ALL_VEG_FILAMENT, elig), (forest_final, FOREST_FILAMENT, elig),          # later wins:
-              (water_final, SURFACE_WATER_FILAMENT, elig), (glacier_final, GLACIER_FILAMENT, elig),     # veg < forest < water < ice
-              (unmapped_final, UNMAPPED_FILAMENT, stone)]                                                # < unmapped (every land face)
-    codes, n_trees, n_leaves = paint_trees(P, F, layers, base)
+    layers = [(allveg_final, cfg.ALL_VEG_FILAMENT, elig), (forest_final, cfg.FOREST_FILAMENT, elig),          # later wins:
+              (water_final, cfg.SURFACE_WATER_FILAMENT, elig), (glacier_final, cfg.GLACIER_FILAMENT, elig),     # veg < forest < water < ice
+              (unmapped_final, cfg.UNMAPPED_FILAMENT, stone)]                                                # < unmapped (every land face)
+    codes, n_trees, n_leaves = paint_trees(cfg, P, F, layers, base)
     n_wall = 0
-    if WALL_COLOR_DEPTH_MM > 0:
+    if cfg.WALL_COLOR_DEPTH_MM > 0:
         tri = P[F]
         nz = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
         walls = stone & ~elig & (np.abs(nz[:, 2]) <= 0.1 * np.maximum(np.linalg.norm(nz, axis=1), 1e-30))   # near-vertical land faces
         del tri, nz
         if walls.any():
-            wc, wt, wl = paint_walls(P, F, walls, elig,
-                                     [(allveg_final, ALL_VEG_FILAMENT), (forest_final, FOREST_FILAMENT),
-                                      (water_final, SURFACE_WATER_FILAMENT), (glacier_final, GLACIER_FILAMENT)],
-                                     (unmapped_final, UNMAPPED_FILAMENT))
+            wc, wt, wl = paint_walls(cfg, P, F, walls, elig,
+                                     [(allveg_final, cfg.ALL_VEG_FILAMENT), (forest_final, cfg.FOREST_FILAMENT),
+                                      (water_final, cfg.SURFACE_WATER_FILAMENT), (glacier_final, cfg.GLACIER_FILAMENT)],
+                                     (unmapped_final, cfg.UNMAPPED_FILAMENT))
             codes[walls] = wc
             n_wall = int(walls.sum())
     note = (f" [paint: {n_sea_cut:+,} triangles from the sea-level cut, {len(F) - n0:+,} from outline cuts, "
@@ -2263,7 +2128,7 @@ def _fill_from(z, known, target, rings):
     return z, known, filled
 
 
-def apply_land_mask(z_avg, xs_m, ys_m, mask_geom, z_land=None, land_ok=None):
+def apply_land_mask(cfg, z_avg, xs_m, ys_m, mask_geom, z_land=None, land_ok=None):
     """Land mask on the DEM lattice (one value per STEP x STEP block, sampled at the block centre): cells outside the mask become
     exactly 0 (sea), cells inside become at least MIN_LAND_ELEV_M (higher DEM values are left untouched). mask_geom = None or empty
     -> no land in this tile. The same lattice and the same polygons are used by neighbouring tiles, so shared edges match.
@@ -2281,89 +2146,89 @@ def apply_land_mask(z_avg, xs_m, ys_m, mask_geom, z_land=None, land_ok=None):
             z_in, _, filled = _fill_from(z_in, src, hole, LAND_FILL_RINGS)
             n_filled = int(filled.sum())
     n_zeroed = int(((~inside) & (z_avg != 0)).sum())
-    n_raised = int((inside & (z_in < MIN_LAND_ELEV_M)).sum())
-    z_new = np.where(inside, np.maximum(z_in, np.float32(MIN_LAND_ELEV_M)), np.float32(0.0)).astype(np.float32)
+    n_raised = int((inside & (z_in < cfg.MIN_LAND_ELEV_M)).sum())
+    z_new = np.where(inside, np.maximum(z_in, np.float32(cfg.MIN_LAND_ELEV_M)), np.float32(0.0)).astype(np.float32)
     return z_new, n_raised, n_zeroed, inside, n_filled
 
 
-def _process_tile(idx):
+def _process_tile(cfg, job, idx):
     t_start = time.time()
-    tag = TILE_TAGS[idx]
-    out_base = os.path.join(OUTPUT_FOLDER, tag)
-    if RESUME and output_exists(out_base):
+    tag = job.tile_tags[idx]
+    out_base = os.path.join(cfg.OUTPUT_FOLDER, tag)
+    if cfg.RESUME and output_exists(cfg, out_base):
         return ("exists", tag, "already built", [], [])
 
-    row = grid.loc[idx]
+    row = job.grid.loc[idx]
     if row.geometry is None or row.geometry.is_empty:
         return ("skip", tag, "empty grid cell", [], [])
-    ocean_poly = row.geometry.intersection(ocean_union)   # inside the ocean border: terrain, flat back, marks
+    ocean_poly = row.geometry.intersection(job.ocean_union)   # inside the ocean border: terrain, flat back, marks
     if ocean_poly.is_empty:
         return ("skip", tag, "no ocean in tile", [], [])
-    tile_poly = row.geometry.intersection(OUTLINE_UNION)  # whole tile: ocean border + the bullnose skirt grown out from it
+    tile_poly = row.geometry.intersection(job.outline_union)  # whole tile: ocean border + the bullnose skirt grown out from it
 
     minx, miny, maxx, maxy = tile_poly.bounds
-    with rasterio.open(DEM_PATH) as src:
-        z_avg, any_valid, xs_m, ys_m, z_land, land_ok = read_dem_lattice(src, minx, miny, maxx, maxy)
+    with rasterio.open(cfg.DEM_PATH) as src:
+        z_avg, any_valid, xs_m, ys_m, z_land, land_ok = read_dem_lattice(cfg, src, minx, miny, maxx, maxy)
     if not any_valid:
         return ("skip", tag, "no DEM data", [], [])
 
-    col_coords = ((xs_m - minx) * 1000.0 / SCALE).astype(np.float32)
-    row_coords = ((ys_m - miny) * 1000.0 / SCALE).astype(np.float32)
+    col_coords = ((xs_m - minx) * 1000.0 / cfg.SCALE).astype(np.float32)
+    row_coords = ((ys_m - miny) * 1000.0 / cfg.SCALE).astype(np.float32)
 
     warns, details = [], []                           # shown always / only with VERBOSE
-    if LAND_MASK_PATH:                               # outside the land mask -> 0 m; inside -> at least MIN_LAND_ELEV_M
-        z_avg, n_raised, n_zeroed, land_in, n_filled = apply_land_mask(z_avg, xs_m, ys_m, LANDMASK_BY_TILE.get(idx), z_land, land_ok)
+    if cfg.LAND_MASK_PATH:                               # outside the land mask -> 0 m; inside -> at least MIN_LAND_ELEV_M
+        z_avg, n_raised, n_zeroed, land_in, n_filled = apply_land_mask(cfg, z_avg, xs_m, ys_m, job.landmask_by_tile.get(idx), z_land, land_ok)
         details.append(f"land mask: {n_zeroed:,} cells set to 0 m, {n_filled:,} without DEM land filled from their neighbours, "
-                       f"{n_raised:,} raised to {MIN_LAND_ELEV_M:g} m")
+                       f"{n_raised:,} raised to {cfg.MIN_LAND_ELEV_M:g} m")
     del z_land, land_ok
-    n_flattened = int(((z_avg > 0) & (z_avg <= SEA_THRESHOLD_M)).sum())     # near-zero positive cells (noise) -> sea
-    z_avg = np.where(z_avg <= SEA_THRESHOLD_M, 0.0, z_avg).astype(np.float32)   # sea -> exactly flat at BASE_MM
-    z_mm = ((z_avg * 1000.0 / SCALE) * VERT_EXAG + BASE_MM).astype(np.float32)
-    if COAST_STEP_MM > 0:
-        z_mm = np.where(z_avg > 0, z_mm + COAST_STEP_MM, z_mm).astype(np.float32)
+    n_flattened = int(((z_avg > 0) & (z_avg <= cfg.SEA_THRESHOLD_M)).sum())     # near-zero positive cells (noise) -> sea
+    z_avg = np.where(z_avg <= cfg.SEA_THRESHOLD_M, 0.0, z_avg).astype(np.float32)   # sea -> exactly flat at BASE_MM
+    z_mm = ((z_avg * 1000.0 / cfg.SCALE) * cfg.VERT_EXAG + cfg.BASE_MM).astype(np.float32)
+    if cfg.COAST_STEP_MM > 0:
+        z_mm = np.where(z_avg > 0, z_mm + cfg.COAST_STEP_MM, z_mm).astype(np.float32)
     del z_avg
-    cell_m = float(abs(xs_m[1] - xs_m[0])) if len(xs_m) > 1 else 250.0 * STEP
+    cell_m = float(abs(xs_m[1] - xs_m[0])) if len(xs_m) > 1 else 250.0 * cfg.STEP
     # land mask coast: the land is continued FLAT_BAND_RINGS cells out to sea, then cut back to sea level
     # outside the mask (below), so the coast step ends in a sheer wall exactly on the mask outline instead of a one-cell ramp past it.
-    land_win = LANDMASK_BY_TILE.get(idx) if LAND_MASK_PATH else None
+    land_win = job.landmask_by_tile.get(idx) if cfg.LAND_MASK_PATH else None
     if land_win is not None and not land_win.is_empty and land_in.any():
         z_mm, _known = _extrapolate_into(z_mm, ~land_in, FLAT_BAND_RINGS)
-        z_mm = np.where(_known, z_mm, np.float32(SEA_Z)).astype(np.float32)
+        z_mm = np.where(_known, z_mm, np.float32(cfg.SEA_Z)).astype(np.float32)
         del _known
 
-    verts, faces = build_adaptive_block(col_coords, row_coords, z_mm)
+    verts, faces = build_adaptive_block(cfg, col_coords, row_coords, z_mm)
     del z_mm
     gc.collect()
 
-    prism = extrude_any_poly(tile_poly, minx, miny, height=100.0, z_offset=-10.0)
+    prism = extrude_any_poly(cfg, tile_poly, minx, miny, height=100.0, z_offset=-10.0)
     if prism is None:
         return ("skip", tag, "could not build clip prism", [], [])
 
     footprint = polys_only(tile_poly)
-    footprint_mm = to_local_mm(footprint, minx, miny)
+    footprint_mm = to_local_mm(cfg, footprint, minx, miny)
     rot, shift = min_mbr_frame(footprint_mm)          # final orientation, applied after the booleans
-    label = tile_label(idx)
+    label = tile_label(job, idx)
 
     cutters = []
-    tile_area = row.geometry.buffer(1.0 * MM_TO_M, join_style=2)   # grown 1 mm: cuts never sit coplanar with a tile wall
+    tile_area = row.geometry.buffer(1.0 * cfg.MM_TO_M, join_style=2)   # grown 1 mm: cuts never sit coplanar with a tile wall
 
     # full bullnose grown out from the ocean border (top edge on the border); off -> the clip prism leaves a plain vertical wall on the ocean border
-    if BULLNOSE_ENABLED:
-        cutters.extend(build_bullnose_cutters(tile_area, minx, miny))
+    if cfg.BULLNOSE_ENABLED:
+        cutters.extend(build_bullnose_cutters(cfg, job, tile_area, minx, miny))
 
-    for pocket_poly in DOVETAIL_POCKETS.get(idx, []):
-        pocket = extrude_any_poly(pocket_poly, minx, miny, height=DOVETAIL_HEIGHT_MM + 1.0, z_offset=-1.0)
+    for pocket_poly in job.dovetail_pockets.get(idx, []):
+        pocket = extrude_any_poly(cfg, pocket_poly, minx, miny, height=cfg.DOVETAIL_HEIGHT_MM + 1.0, z_offset=-1.0)
         if pocket is not None:
             cutters.append(pocket)
 
-    for hole in mount_circles(tile_poly, MOUNT_HOLE_DIAMETER_MM):     # mounting holes, open to the bed
-        hc = extrude_any_poly(hole, minx, miny, height=MOUNT_HOLE_DEPTH_MM + 1.0, z_offset=-1.0)
+    for hole in mount_circles(cfg, job, tile_poly, cfg.MOUNT_HOLE_DIAMETER_MM):     # mounting holes, open to the bed
+        hc = extrude_any_poly(cfg, hole, minx, miny, height=cfg.MOUNT_HOLE_DEPTH_MM + 1.0, z_offset=-1.0)
         if hc is not None:
             cutters.append(hc)
 
     mark_inlay = None
-    if MARKS_ENABLED:
-        mark_cut, mark_inlay, mark_note = build_marks(idx, polys_only(ocean_poly), footprint_mm, rot, shift, minx, miny, label)   # flat back = inside the ocean border
+    if cfg.MARKS_ENABLED:
+        mark_cut, mark_inlay, mark_note = build_marks(cfg, job, idx, polys_only(ocean_poly), footprint_mm, rot, shift, minx, miny, label)   # flat back = inside the ocean border
         if mark_cut is not None:
             cutters.append(mark_cut)
         if mark_note:
@@ -2371,14 +2236,14 @@ def _process_tile(idx):
 
     coast_cut = None
     band_m = (FLAT_BAND_RINGS + 3) * cell_m                   # covers the continued cells plus the ramp down to the sea
-    dens = 0.5 * MM_TO_M
+    dens = 0.5 * cfg.MM_TO_M
     if land_win is not None and not land_win.is_empty:
         # coast: in a band just outside the land mask (which includes the unmapped land), cut everything down to sea level
         edge = land_win.boundary.intersection(tile_area.buffer(2 * band_m, join_style=2))
         sea_band = edge.buffer(band_m, join_style=2).difference(land_win)
         sea_band = polys_only(shapely.segmentize(polys_only(sea_band.intersection(tile_area)), dens))
         if not sea_band.is_empty:
-            coast_cut = extrude_any_poly(sea_band, minx, miny, height=CUT_TOP_MM - SEA_Z, z_offset=SEA_Z)
+            coast_cut = extrude_any_poly(cfg, sea_band, minx, miny, height=cfg.CUT_TOP_MM - cfg.SEA_Z, z_offset=cfg.SEA_Z)
 
     clean_tile, note = boolean_chain(verts, faces, prism, cutters, [c for c in (coast_cut,) if c is not None])
     if note:
@@ -2404,22 +2269,22 @@ def _process_tile(idx):
     if mbr_area > 0 and ext[0] * ext[1] > mbr_area * 1.001:
         warns.append("not at its minimum bounding rectangle")
     if n_flattened:
-        details.append(f"{n_flattened:,} near-zero DEM cells (0 < z <= {SEA_THRESHOLD_M:g} m) flattened to sea")
+        details.append(f"{n_flattened:,} near-zero DEM cells (0 < z <= {cfg.SEA_THRESHOLD_M:g} m) flattened to sea")
     paint = None
-    if OUTPUT_FORMAT == "3mf" and has_land(clean_tile.vertices):
+    if cfg.OUTPUT_FORMAT == "3mf" and has_land(cfg, clean_tile.vertices):
         def _fin(by_tile, path):                     # paint polygons -> the same final frame as clean_tile
             g = by_tile.get(idx) if path else None
             if g is None or g.is_empty:
                 return None
-            return translate(to_final(to_local_mm(g, minx, miny), rot, shift), xoff=-lo[0], yoff=-lo[1])
-        av_fin, fo_fin = _fin(ALLVEG_BY_TILE, ALL_VEG_PATH), _fin(FOREST_BY_TILE, FOREST_PATH)
-        w_fin, g_fin = _fin(WATER_BY_TILE, SURFACE_WATER_PATH), _fin(GLACIER_BY_TILE, SURFACE_ICE_PATH)
-        u_fin = _fin(UNMAPPED_BY_TILE, UNMAPPED_PATH)
-        clean_tile, paint, paint_note = paint_tile(clean_tile, av_fin, fo_fin, w_fin, g_fin, u_fin)
+            return translate(to_final(to_local_mm(cfg, g, minx, miny), rot, shift), xoff=-lo[0], yoff=-lo[1])
+        av_fin, fo_fin = _fin(job.allveg_by_tile, cfg.ALL_VEG_PATH), _fin(job.forest_by_tile, cfg.FOREST_PATH)
+        w_fin, g_fin = _fin(job.water_by_tile, cfg.SURFACE_WATER_PATH), _fin(job.glacier_by_tile, cfg.SURFACE_ICE_PATH)
+        u_fin = _fin(job.unmapped_by_tile, cfg.UNMAPPED_PATH)
+        clean_tile, paint, paint_note = paint_tile(cfg, clean_tile, av_fin, fo_fin, w_fin, g_fin, u_fin)
         details.append(_bare(paint_note))
     watertight = bool(clean_tile.is_watertight)
     with captured(warns, details):                   # plate fitting messages (turns, tower moves, template problems)
-        export_tile(clean_tile, out_base, mark_inlay, paint)
+        export_tile(cfg, clean_tile, out_base, mark_inlay, paint)
     n_faces = len(clean_tile.faces)
     del clean_tile
     gc.collect()
@@ -2435,57 +2300,57 @@ def _bare(note):
     return note[1:-1] if note.startswith("[") and note.endswith("]") else note
 
 
-def process_tile(idx):
+def process_tile(cfg, job, idx):
     """-> (status, tag, text, warnings, details); status is ok / exists / skip / fail."""
     try:
-        return _process_tile(idx)
+        return _process_tile(cfg, job, idx)
     except Exception as e:
-        return ("fail", TILE_TAGS.get(idx, str(idx)), f"{e!r}\n{traceback.format_exc()}", [], [])
+        return ("fail", job.tile_tags.get(idx, str(idx)), f"{e!r}\n{traceback.format_exc()}", [], [])
 
 
-def _refit_tile(idx):
+def _refit_tile(cfg, job, idx):
     """Re-write an existing tile 3MF as a fitted one-plate project (same geometry and paint): used for tiles built before the
     plate fitting existed, or when the template / plate settings changed. Much faster than rebuilding the tile."""
     t0 = time.time()
-    tag = TILE_TAGS[idx]
-    path = os.path.join(OUTPUT_FOLDER, tag + ".3mf")
+    tag = job.tile_tags[idx]
+    path = os.path.join(cfg.OUTPUT_FOLDER, tag + ".3mf")
     if not os.path.exists(path):
         return ("skip", tag, "no tile file", [], [])
     V, F, flag, paint = read_tile_3mf(path)
     warns, details = [], []
     tmp = path + ".part"
     with captured(warns, details):
-        write_tile_project(tmp, tag, V, F, flag if isinstance(flag, tuple) else None, paint)
+        write_tile_project(cfg, tmp, tag, V, F, flag if isinstance(flag, tuple) else None, paint)
     os.replace(tmp, path)
     return ("ok", tag, f"re-fitted to its plate, {_fmt_dur(time.time() - t0)}", warns, details)
 
 
-def refit_tile(idx):
+def refit_tile(cfg, job, idx):
     try:
-        return _refit_tile(idx)
+        return _refit_tile(cfg, job, idx)
     except Exception as e:
-        return ("fail", TILE_TAGS.get(idx, str(idx)), f"{e!r}\n{traceback.format_exc()}", [], [])
+        return ("fail", job.tile_tags.get(idx, str(idx)), f"{e!r}\n{traceback.format_exc()}", [], [])
 
 
-def plate_fit_signature():
+def plate_fit_signature(cfg):
     """Everything the plate fitting depends on; when it changes, existing tile files are re-fitted (not rebuilt)."""
-    tpl = BAMBU_TEMPLATE_3MF if BAMBU_TEMPLATE_3MF and os.path.exists(BAMBU_TEMPLATE_3MF) else None
-    return repr(("plate-fit-v2-any-angle", tpl, os.path.getmtime(tpl) if tpl else None, BAMBU_APP_VERSION, BED_W_MM, BED_D_MM,
-                 DUAL_W_MM, DUAL_D_MM, PRIME_TOWER_AUTOPLACE, PRIME_TOWER_DEPTH_MM, PRIME_TOWER_GAP_MM, PRIME_TOWER_CORNER,
-                 TILE_SHIFT_FOR_TOWER, TILE_SHIFT_STEP_MM, ROTATE_FOR_BALANCE, ROTATE_MIN_GAIN_MM, PLATE_MARGIN_MM))
+    tpl = cfg.BAMBU_TEMPLATE_3MF if cfg.BAMBU_TEMPLATE_3MF and os.path.exists(cfg.BAMBU_TEMPLATE_3MF) else None
+    return repr(("plate-fit-v2-any-angle", tpl, os.path.getmtime(tpl) if tpl else None, cfg.BAMBU_APP_VERSION, cfg.BED_W_MM, cfg.BED_D_MM,
+                 cfg.DUAL_W_MM, cfg.DUAL_D_MM, cfg.PRIME_TOWER_AUTOPLACE, cfg.PRIME_TOWER_DEPTH_MM, cfg.PRIME_TOWER_GAP_MM, cfg.PRIME_TOWER_CORNER,
+                 cfg.TILE_SHIFT_FOR_TOWER, cfg.TILE_SHIFT_STEP_MM, cfg.ROTATE_FOR_BALANCE, cfg.ROTATE_MIN_GAIN_MM, cfg.PLATE_MARGIN_MM))
 
 
-def run_jobs(fn, indices, label, verb, state, report):
-    """Run fn(idx) for every index (in N_WORKERS processes if > 1), with a progress bar; report(result) -> text for the bar."""
-    if N_WORKERS > 1 and len(indices) > 1:
+def run_jobs(cfg, job, fn, indices, label, verb, report):
+    """Run fn(cfg, job, idx) for every index (in N_WORKERS processes if > 1), with a progress bar; report(result) -> text for the bar."""
+    if cfg.N_WORKERS > 1 and len(indices) > 1:
         for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
             os.environ.setdefault(_v, "2")             # children inherit this; stops each worker from grabbing every core
-        ctx = multiprocessing.get_context("spawn")     # Windows has no fork; workers get the loaded geometries via _init_worker
+        ctx = multiprocessing.get_context("spawn")     # Windows has no fork; each gets cfg and job once, via _init_worker
         try:
             with Progress(len(indices), label) as bar, ProcessPoolExecutor(
-                    max_workers=N_WORKERS, mp_context=ctx, initializer=_init_worker, initargs=(state,)) as ex:
-                bar.set(f"starting {min(N_WORKERS, len(indices))} workers")
-                futures = [ex.submit(fn, i) for i in indices]
+                    max_workers=cfg.N_WORKERS, mp_context=ctx, initializer=_init_worker, initargs=(cfg, job)) as ex:
+                bar.set(f"starting {min(cfg.N_WORKERS, len(indices))} workers")
+                futures = [ex.submit(_in_worker, fn, i) for i in indices]
                 for fut in as_completed(futures):
                     bar.update(1, f"last: {report(fut.result())}")
         except Exception as e:
@@ -2495,15 +2360,15 @@ def run_jobs(fn, indices, label, verb, state, report):
     else:
         with Progress(len(indices), label) as bar:
             for i in indices:
-                bar.set(f"{verb} {TILE_TAGS[i]}")
-                report(fn(i))
+                bar.set(f"{verb} {job.tile_tags[i]}")
+                report(fn(cfg, job, i))
                 bar.update(1)
 
 
 # ---------------------------------------------------------------- dovetails
-def bowtie_points_mm(f=1.0):
+def bowtie_points_mm(cfg, f=1.0):
     """Double dovetail outline in mm (scaled by f): u along the key axis (across the seam), v along the seam."""
-    hl, hw, hn = f * DOVETAIL_LENGTH_MM / 2.0, f * DOVETAIL_WIDTH_MM / 2.0, f * DOVETAIL_WAIST_MM / 2.0
+    hl, hw, hn = f * cfg.DOVETAIL_LENGTH_MM / 2.0, f * cfg.DOVETAIL_WIDTH_MM / 2.0, f * cfg.DOVETAIL_WAIST_MM / 2.0
     return [(-hl, -hw), (-hl, hw), (0.0, hn), (hl, hw), (hl, -hw), (0.0, -hn)]
 
 
@@ -2517,12 +2382,12 @@ def _line_parts(g):
     return []
 
 
-def find_dovetail_spot(line, pair_area, fit_zone, pocket_pts_mm, width_mm, center_only=False, frac=0.5):
+def find_dovetail_spot(cfg, line, pair_area, fit_zone, pocket_pts_mm, width_mm, center_only=False, frac=0.5):
     """Spot at the middle of `line` (the solid part of a shared edge); only if the pocket doesn't fit
     there does it search outward along the line for the closest spot where it does."""
     L = line.length
-    half_m = (width_mm / 2.0) * MM_TO_M
-    step = 1.0 * MM_TO_M
+    half_m = (width_mm / 2.0) * cfg.MM_TO_M
+    step = 1.0 * cfg.MM_TO_M
     for k in ([0.0] if center_only else np.arange(0.0, L / 2.0 + step, step)):
         for s_pos in ((L / 2.0 + k, L / 2.0 - k) if k > 0 else (L * frac,)):
             if s_pos < 0 or s_pos > L:
@@ -2536,24 +2401,27 @@ def find_dovetail_spot(line, pair_area, fit_zone, pocket_pts_mm, width_mm, cente
                 continue
             t /= norm
             n = np.array([-t[1], t[0]])                    # across the seam
-            poly = orient(Polygon([(c.x + (u * n[0] + v * t[0]) * MM_TO_M,
-                                    c.y + (u * n[1] + v * t[1]) * MM_TO_M) for u, v in pocket_pts_mm]), 1.0)
+            poly = orient(Polygon([(c.x + (u * n[0] + v * t[0]) * cfg.MM_TO_M,
+                                    c.y + (u * n[1] + v * t[1]) * cfg.MM_TO_M) for u, v in pocket_pts_mm]), 1.0)
             if fit_zone.contains(poly) and pair_area.contains(poly):
                 return poly
     return None
 
 
-
-
 # ---------------------------------------------------------------- worker state (Windows uses "spawn", not "fork")
-_STATE_KEYS = ("grid", "ocean_union", "OUTLINE_UNION", "ID_FIELD", "TILE_TAGS", "DOVETAIL_POCKETS", "MOUNT_POINTS", "GLACIER_BY_TILE", "LANDMASK_BY_TILE", "WATER_BY_TILE", "UNMAPPED_BY_TILE", "ALLVEG_BY_TILE", "FOREST_BY_TILE")
+_WORKER = None                                   # (cfg, job) of a worker process, so they are not sent again with every tile
 
 
-def _init_worker(state):
-    globals().update(state)
+def _init_worker(cfg, job):
+    global _WORKER
+    _WORKER = (cfg, job)
 
 
-def report_min_bounding_rect(label, geom):
+def _in_worker(fn, idx):
+    return fn(*_WORKER, idx)
+
+
+def report_min_bounding_rect(cfg, label, geom):
     """Print the minimum-area (rotated) bounding rectangle of a border, at model scale (mm), for sizing a backer board."""
     if geom is None or geom.is_empty:
         info(f"  {label}: empty, nothing to measure")
@@ -2565,176 +2433,182 @@ def report_min_bounding_rect(label, geom):
     (ax, ay), long_e, short_e = ((pts[1][0] - pts[0][0], pts[1][1] - pts[0][1]), e0, e1) if e0 >= e1 else \
                                 ((pts[2][0] - pts[1][0], pts[2][1] - pts[1][1]), e1, e0)
     ang = float(np.degrees(np.arctan2(ay, ax))) % 180.0          # long side, CCW from +X (map east)
-    to_mm = 1.0 / MM_TO_M                                         # projected metres -> model mm
+    to_mm = 1.0 / cfg.MM_TO_M                                         # projected metres -> model mm
     bx0, by0, bx1, by1 = geom.bounds
     info(f"  {label}: {long_e * to_mm:,.0f} x {short_e * to_mm:,.0f} mm (min rectangle, long side {ang:.0f} deg from east)")
     detail(f"    axis-aligned box (X x Y): {(bx1 - bx0) * to_mm:,.1f} x {(by1 - by0) * to_mm:,.1f} mm; "
            f"footprint fills {geom.area / rect.area * 100:.1f}% of the rectangle")
 
 
-def main():
-    global grid, ocean_union, OUTLINE_UNION, ID_FIELD, TILE_TAGS, DOVETAIL_POCKETS, MOUNT_POINTS, TEMPLATE_KEY_GROUPS, GLACIER_BY_TILE, LANDMASK_BY_TILE, WATER_BY_TILE, UNMAPPED_BY_TILE, ALLVEG_BY_TILE, FOREST_BY_TILE
+def build(cfg):
+    """Build every tile of the project described by cfg (tiler.core.config.Config)."""
+    global _VERBOSE
+    _VERBOSE = cfg.VERBOSE
+    _SEEN_WARN.clear()
+    job = Job()
+    if (cfg.SURFACE_ICE_PATH or cfg.SURFACE_WATER_PATH or cfg.ALL_VEG_PATH or cfg.FOREST_PATH or cfg.UNMAPPED_PATH) and cfg.OUTPUT_FORMAT != "3mf":
+        info("config: note - painting only exists in 3MF output; OUTPUT_FORMAT = 'stl' ignores every paint mask.")
     t_run = time.time()
-    info(f"{Path(__file__).name}: {CONFIG_PATH.name} -> {os.path.basename(OUTPUT_FOLDER)}"
-         + ("  (verbose)" if VERBOSE else ""))
-    _w_mm, _h_mm = (v * 1000.0 / SCALE for v in map_extent_m(OCEAN_PATH, CRS))
-    info(f"Map: {crs_label(CRS)}, scale 1 : {SCALE:,.0f}" + (f" (from PRINT_SIZE_MM, {PRINT_SIZE_AXIS})" if SCALE_FROM_SIZE else " (fixed SCALE)")
+    info(f"{Path(__file__).name}: {cfg.CONFIG_PATH.name} -> {os.path.basename(cfg.OUTPUT_FOLDER)}"
+         + ("  (verbose)" if cfg.VERBOSE else ""))
+    _w_mm, _h_mm = (v * 1000.0 / cfg.SCALE for v in map_extent_m(cfg.OCEAN_PATH, cfg.CRS))
+    info(f"Map: {crs_label(cfg.CRS)}, scale 1 : {cfg.SCALE:,.0f}" + (f" (from PRINT_SIZE_MM, {cfg.PRINT_SIZE_AXIS})" if cfg.SCALE_FROM_SIZE else " (fixed SCALE)")
          + f"; ocean border {_w_mm:,.0f} x {_h_mm:,.0f} mm")
-    with rasterio.open(DEM_PATH) as _src:
+    with rasterio.open(cfg.DEM_PATH) as _src:
         _dem_res = abs(_src.transform.a)
-        if _src.crs is not None and not CRS.equals(_src.crs.to_wkt(), ignore_axis_order=True):
+        if _src.crs is not None and not cfg.CRS.equals(_src.crs.to_wkt(), ignore_axis_order=True):
             warn(f"DEM_PATH is in {_src.crs.to_string()}, not the map CRS; run prep_inputs.py or reproject it")
-    _cell_m = _dem_res * STEP
-    info(f"Mesh cell: {_cell_m:g} m = {_cell_m * 1000.0 / SCALE:.3f} mm on the print "
-         f"(target {CELL_NOZZLE_RATIO:g} x {NOZZLE_MM:g} mm nozzle = {TARGET_CELL_M:g} m)")
-    if abs(_cell_m / TARGET_CELL_M - 1.0) > 0.1:
-        warn(f"the DEM cell ({_dem_res:g} m) x STEP ({STEP}) is {_cell_m:g} m, not the {TARGET_CELL_M:g} m the print size and nozzle "
+    _cell_m = _dem_res * cfg.STEP
+    info(f"Mesh cell: {_cell_m:g} m = {_cell_m * 1000.0 / cfg.SCALE:.3f} mm on the print "
+         f"(target {cfg.CELL_NOZZLE_RATIO:g} x {cfg.NOZZLE_MM:g} mm nozzle = {cfg.TARGET_CELL_M:g} m)")
+    if abs(_cell_m / cfg.TARGET_CELL_M - 1.0) > 0.1:
+        warn(f"the DEM cell ({_dem_res:g} m) x STEP ({cfg.STEP}) is {_cell_m:g} m, not the {cfg.TARGET_CELL_M:g} m the print size and nozzle "
              f"call for; run prep_inputs.py (and set STEP = 1) or change STEP")
-    if _IGNORED_KEYS:
-        info(f"config: {', '.join(_IGNORED_KEYS)} no longer used (every tile 3MF is its own fitted plate; keys get their own plates); ignored.")
-    TEMPLATE_KEY_GROUPS = []   # bow-tie keys for the layout templates (same count/sizes as the template pockets, TEMPLATES_HEIGHT_MM thick)
+    if cfg.IGNORED_KEYS:
+        info(f"config: {', '.join(cfg.IGNORED_KEYS)} no longer used (every tile 3MF is its own fitted plate; keys get their own plates); ignored.")
+    template_key_groups = []   # bow-tie keys for the layout templates (same count/sizes as the template pockets, TEMPLATES_HEIGHT_MM thick)
     # ---------------------------------------------------------------- setup
-    sig = repr((BELOW_SEA_LAYER_PROFILE, LAYER_HEIGHT_ABOVE_SEA_MM, "bullnose-outward-v2", BULLNOSE_ENABLED, MARK_FILAMENT, PAINT_SPLIT_MIN_EDGE_MM, "no-paint-rules-v1", LAND_MODIFIER_ENABLED, LAND_TOP_PATTERN, LAND_BASE_FILAMENT, "land-base-v1", "stone-paint-v1", LAND_WALL_SEQUENCE, MODIFIER_ABOVE_SEA_MM, MODIFIER_PAD_MM, SEA_THRESHOLD_M, OUTPUT_FORMAT, SEA_COLOR, MARKS_ENABLED, TILE_ID_FIELD, MARK_DEPTH_MM, MOUNT_POINTS_PATH, MOUNT_HOLE_DIAMETER_MM, MOUNT_HOLE_DEPTH_MM, TEMPLATES_MOUNT_HOLE_DIAMETER_MM, "mount-holes-v1", SURFACE_ICE_PATH, GLACIER_FILAMENT, "glacier-paint-v2", SURFACE_WATER_PATH, SURFACE_WATER_FILAMENT, "surface-water-v2", PAINT_LEAF_MM, PAINT_MAX_DEPTH, SURFACE_WATER_MIN_WIDTH_MM, "paint-tree-v1", LAND_MASK_PATH, MIN_LAND_ELEV_M, "land-mask-v1", UNMAPPED_PATH, UNMAPPED_FILAMENT, "unmapped-paint-v1", WALL_COLOR_DEPTH_MM, "wall-colour-v2", "coast-wall-v1", "land-fill-v1", LAND_FILL_RINGS, SURFACE_ICE_FILAMENT, ALL_VEG_PATH, ALL_VEG_FILAMENT, FOREST_PATH, FOREST_FILAMENT, "veg-paint-v1", "tile-settings-v1", "paint-cut-v2", ID_TEXT_HEIGHT_MM, ARROW_LENGTH_MM,
-                ARROW_WIDTH_MM, MARK_EDGE_MARGIN_MM, MARK_GAP_MM, MARK_SCALES,
-                DOVETAIL_ENABLED, DOVETAIL_FALLBACK_SCALES, DOVETAIL_WIDTH_MM, DOVETAIL_WAIST_MM, DOVETAIL_LENGTH_MM,
-                DOVETAIL_HEIGHT_MM, DOVETAIL_CLEARANCE_MM, DOVETAIL_EDGE_MARGIN_MM, DOVETAIL_TWO_KEY_RATIO, DOVETAIL_TWO_KEY_INSET, BULLNOSE_ANGLE_DEG, STEP, SCALE, CRS.to_wkt(), BASE_MM, VERT_EXAG, COAST_STEP_MM,
-                BULLNOSE_ROWS, FILLET_PAD_MM, SIMPLIFY_MM, FLAT_TOL_MM,
-                MAX_MERGE_CELLS, [os.path.getmtime(p) for p in ((DEM_PATH, GRID_PATH, OCEAN_PATH) + ((OVERHANG_PATH,) if TEMPLATES_3MF else ()) + ((MOUNT_POINTS_PATH,) if MOUNT_POINTS_PATH else ()) + ((SURFACE_ICE_PATH,) if SURFACE_ICE_PATH else ()) + ((SURFACE_WATER_PATH,) if SURFACE_WATER_PATH else ()) + ((LAND_MASK_PATH,) if LAND_MASK_PATH else ()) + ((UNMAPPED_PATH,) if UNMAPPED_PATH else ()) + ((ALL_VEG_PATH,) if ALL_VEG_PATH else ()) + ((FOREST_PATH,) if FOREST_PATH else ()))]))
-    SIG_PATH = OUTPUT_FOLDER + ".sig"
+    sig = repr((cfg.BELOW_SEA_LAYER_PROFILE, cfg.LAYER_HEIGHT_ABOVE_SEA_MM, "bullnose-outward-v2", cfg.BULLNOSE_ENABLED, cfg.MARK_FILAMENT, cfg.PAINT_SPLIT_MIN_EDGE_MM, "no-paint-rules-v1", cfg.LAND_MODIFIER_ENABLED, cfg.LAND_TOP_PATTERN, cfg.LAND_BASE_FILAMENT, "land-base-v1", "stone-paint-v1", cfg.LAND_WALL_SEQUENCE, cfg.MODIFIER_ABOVE_SEA_MM, cfg.MODIFIER_PAD_MM, cfg.SEA_THRESHOLD_M, cfg.OUTPUT_FORMAT, cfg.SEA_COLOR, cfg.MARKS_ENABLED, cfg.TILE_ID_FIELD, cfg.MARK_DEPTH_MM, cfg.MOUNT_POINTS_PATH, cfg.MOUNT_HOLE_DIAMETER_MM, cfg.MOUNT_HOLE_DEPTH_MM, cfg.TEMPLATES_MOUNT_HOLE_DIAMETER_MM, "mount-holes-v1", cfg.SURFACE_ICE_PATH, cfg.GLACIER_FILAMENT, "glacier-paint-v2", cfg.SURFACE_WATER_PATH, cfg.SURFACE_WATER_FILAMENT, "surface-water-v2", cfg.PAINT_LEAF_MM, cfg.PAINT_MAX_DEPTH, cfg.SURFACE_WATER_MIN_WIDTH_MM, "paint-tree-v1", cfg.LAND_MASK_PATH, cfg.MIN_LAND_ELEV_M, "land-mask-v1", cfg.UNMAPPED_PATH, cfg.UNMAPPED_FILAMENT, "unmapped-paint-v1", cfg.WALL_COLOR_DEPTH_MM, "wall-colour-v2", "coast-wall-v1", "land-fill-v1", LAND_FILL_RINGS, cfg.SURFACE_ICE_FILAMENT, cfg.ALL_VEG_PATH, cfg.ALL_VEG_FILAMENT, cfg.FOREST_PATH, cfg.FOREST_FILAMENT, "veg-paint-v1", "tile-settings-v1", "paint-cut-v2", cfg.ID_TEXT_HEIGHT_MM, cfg.ARROW_LENGTH_MM,
+                cfg.ARROW_WIDTH_MM, cfg.MARK_EDGE_MARGIN_MM, cfg.MARK_GAP_MM, cfg.MARK_SCALES,
+                cfg.DOVETAIL_ENABLED, cfg.DOVETAIL_FALLBACK_SCALES, cfg.DOVETAIL_WIDTH_MM, cfg.DOVETAIL_WAIST_MM, cfg.DOVETAIL_LENGTH_MM,
+                cfg.DOVETAIL_HEIGHT_MM, cfg.DOVETAIL_CLEARANCE_MM, cfg.DOVETAIL_EDGE_MARGIN_MM, cfg.DOVETAIL_TWO_KEY_RATIO, cfg.DOVETAIL_TWO_KEY_INSET, BULLNOSE_ANGLE_DEG, cfg.STEP, cfg.SCALE, cfg.CRS.to_wkt(), cfg.BASE_MM, cfg.VERT_EXAG, cfg.COAST_STEP_MM,
+                cfg.BULLNOSE_ROWS, cfg.FILLET_PAD_MM, cfg.SIMPLIFY_MM, cfg.FLAT_TOL_MM,
+                cfg.MAX_MERGE_CELLS, [os.path.getmtime(p) for p in ((cfg.DEM_PATH, cfg.GRID_PATH, cfg.OCEAN_PATH) + ((cfg.OVERHANG_PATH,) if cfg.TEMPLATES_3MF else ()) + ((cfg.MOUNT_POINTS_PATH,) if cfg.MOUNT_POINTS_PATH else ()) + ((cfg.SURFACE_ICE_PATH,) if cfg.SURFACE_ICE_PATH else ()) + ((cfg.SURFACE_WATER_PATH,) if cfg.SURFACE_WATER_PATH else ()) + ((cfg.LAND_MASK_PATH,) if cfg.LAND_MASK_PATH else ()) + ((cfg.UNMAPPED_PATH,) if cfg.UNMAPPED_PATH else ()) + ((cfg.ALL_VEG_PATH,) if cfg.ALL_VEG_PATH else ()) + ((cfg.FOREST_PATH,) if cfg.FOREST_PATH else ()))]))
+    SIG_PATH = cfg.OUTPUT_FOLDER + ".sig"
     stale = True
-    if RESUME and os.path.exists(SIG_PATH) and os.path.exists(OUTPUT_FOLDER):
+    if cfg.RESUME and os.path.exists(SIG_PATH) and os.path.exists(cfg.OUTPUT_FOLDER):
         with open(SIG_PATH) as fh:
             stale = fh.read() != sig
-    if stale and os.path.exists(OUTPUT_FOLDER):
+    if stale and os.path.exists(cfg.OUTPUT_FOLDER):
         info("Settings or input files changed since the last run: rebuilding every tile")
-        shutil.rmtree(OUTPUT_FOLDER)
-    os.makedirs(OUTPUT_FOLDER, exist_ok=True)
+        shutil.rmtree(cfg.OUTPUT_FOLDER)
+    os.makedirs(cfg.OUTPUT_FOLDER, exist_ok=True)
     with open(SIG_PATH, "w") as fh:
         fh.write(sig)
-    for leftover in os.listdir(OUTPUT_FOLDER):
+    for leftover in os.listdir(cfg.OUTPUT_FOLDER):
         if leftover.endswith(".part"):
-            os.remove(os.path.join(OUTPUT_FOLDER, leftover))
+            os.remove(os.path.join(cfg.OUTPUT_FOLDER, leftover))
 
-    with step(f"Loading tile grid and ocean border ({os.path.basename(OCEAN_PATH)})"):
-        grid = gpd.read_file(GRID_PATH).to_crs(CRS)
-        gx0, gy0, gx1, gy1 = grid.total_bounds
-        clip_m = (BASE_MM + 12.0) * MM_TO_M
+    with step(f"Loading tile grid and ocean border ({os.path.basename(cfg.OCEAN_PATH)})"):
+        job.grid = gpd.read_file(cfg.GRID_PATH).to_crs(cfg.CRS)
+        gx0, gy0, gx1, gy1 = job.grid.total_bounds
+        clip_m = (cfg.BASE_MM + 12.0) * cfg.MM_TO_M
         clip_box = box(gx0 - clip_m, gy0 - clip_m, gx1 + clip_m, gy1 + clip_m)
 
 
         def load_union(path):
             """Read, reproject, clip to the grid extent once, then simplify."""
-            g = gpd.read_file(path).to_crs(CRS).geometry.union_all()
+            g = gpd.read_file(path).to_crs(cfg.CRS).geometry.union_all()
             g = g.intersection(clip_box)
-            if SIMPLIFY_MM > 0:
-                g = g.simplify(SIMPLIFY_MM * MM_TO_M, preserve_topology=True)
+            if cfg.SIMPLIFY_MM > 0:
+                g = g.simplify(cfg.SIMPLIFY_MM * cfg.MM_TO_M, preserve_topology=True)
             return g
 
 
-        ocean_union = load_union(OCEAN_PATH)
+        job.ocean_union = load_union(cfg.OCEAN_PATH)
         # Tile outline: the ocean border, grown outward by the bullnose depth d_c when the bullnose is on (its top edge then lies on the border).
-        if BULLNOSE_ENABLED:
-            _skirt_mm = bullnose_levels()[1]
-            OUTLINE_UNION = ocean_union.buffer(_skirt_mm * MM_TO_M, join_style=1)
-            _uncovered = OUTLINE_UNION.difference(ocean_union).difference(grid.geometry.union_all())
-            _unc_mm2 = _uncovered.area / MM_TO_M ** 2
+        if cfg.BULLNOSE_ENABLED:
+            _skirt_mm = bullnose_levels(cfg)[1]
+            job.outline_union = job.ocean_union.buffer(_skirt_mm * cfg.MM_TO_M, join_style=1)
+            _uncovered = job.outline_union.difference(job.ocean_union).difference(job.grid.geometry.union_all())
+            _unc_mm2 = _uncovered.area / cfg.MM_TO_M ** 2
             detail(f"Bullnose: grows {_skirt_mm:.2f} mm out from the ocean border (its top edge sits on the border)")
             if _unc_mm2 > 0.01:
                 warn(f"{_unc_mm2:,.1f} mm2 of the bullnose skirt lies outside every grid cell and is lost there; "
                      f"extend the grid cells at least {_skirt_mm:.2f} mm past the ocean border")
         else:
-            OUTLINE_UNION = ocean_union
+            job.outline_union = job.ocean_union
 
-    UNMAPPED_BY_TILE = {}
+    job.unmapped_by_tile = {}
     _unm = None
-    if UNMAPPED_PATH:
-        if not os.path.exists(UNMAPPED_PATH):
-            raise SystemExit(f"UNMAPPED_PATH not found: {UNMAPPED_PATH} (delete the key in the config to build without it)")
-        with step(f"Loading unmapped land ({os.path.basename(UNMAPPED_PATH)})"):
-            _fl = gpd.read_file(UNMAPPED_PATH).to_crs(CRS)
+    if cfg.UNMAPPED_PATH:
+        if not os.path.exists(cfg.UNMAPPED_PATH):
+            raise SystemExit(f"UNMAPPED_PATH not found: {cfg.UNMAPPED_PATH} (delete the key in the config to build without it)")
+        with step(f"Loading unmapped land ({os.path.basename(cfg.UNMAPPED_PATH)})"):
+            _fl = gpd.read_file(cfg.UNMAPPED_PATH).to_crs(cfg.CRS)
             _fl = _fl[_fl.geometry.notna() & ~_fl.geometry.is_empty]
             _unm = polys_only(shapely.union_all(shapely.make_valid(_fl.geometry.values)).intersection(clip_box))   # not simplified: it shares its border with the land mask
             shapely.prepare(_unm)
-            for _i, _cell in grid.geometry.items():           # paint polygons: clipped to each tile cell, like the other paint masks
+            for _i, _cell in job.grid.geometry.items():           # paint polygons: clipped to each tile cell, like the other paint masks
                 if _cell is not None and not _cell.is_empty and _unm.intersects(_cell):
                     _part = polys_only(_unm.intersection(_cell))
                     if not _part.is_empty:
-                        UNMAPPED_BY_TILE[_i] = _part
-            detail(f"  unmapped land: {len(_fl):,} polygons from {os.path.basename(UNMAPPED_PATH)}; {len(UNMAPPED_BY_TILE)} of {len(grid)} tiles "
-                   f"touch it; real DEM terrain, painted filament slot {UNMAPPED_FILAMENT} over every other colour")
+                        job.unmapped_by_tile[_i] = _part
+            detail(f"  unmapped land: {len(_fl):,} polygons from {os.path.basename(cfg.UNMAPPED_PATH)}; {len(job.unmapped_by_tile)} of {len(job.grid)} tiles "
+                   f"touch it; real DEM terrain, painted filament slot {cfg.UNMAPPED_FILAMENT} over every other colour")
             del _fl
 
-    LANDMASK_BY_TILE = {}
-    if LAND_MASK_PATH:
-        if not os.path.exists(LAND_MASK_PATH):
-            raise SystemExit(f"LAND_MASK_PATH not found: {LAND_MASK_PATH} (delete the key in the config to build without a land mask)")
-        with step(f"Loading land mask ({os.path.basename(LAND_MASK_PATH)})"):
-            _lm = gpd.read_file(LAND_MASK_PATH).to_crs(CRS)
+    job.landmask_by_tile = {}
+    if cfg.LAND_MASK_PATH:
+        if not os.path.exists(cfg.LAND_MASK_PATH):
+            raise SystemExit(f"LAND_MASK_PATH not found: {cfg.LAND_MASK_PATH} (delete the key in the config to build without a land mask)")
+        with step(f"Loading land mask ({os.path.basename(cfg.LAND_MASK_PATH)})"):
+            _lm = gpd.read_file(cfg.LAND_MASK_PATH).to_crs(cfg.CRS)
             _lm = _lm[_lm.geometry.notna() & ~_lm.geometry.is_empty]
             _lmu = shapely.union_all(shapely.make_valid(_lm.geometry.values))
             _lmu = polys_only(_lmu.intersection(clip_box))
             if _unm is not None and not _unm.is_empty:    # land = land mask OR unmapped land; only what is outside both becomes sea
-                _eps = 0.01 * MM_TO_M                     # close hairline gaps along the shared border (they would become sea-level slits)
+                _eps = 0.01 * cfg.MM_TO_M                     # close hairline gaps along the shared border (they would become sea-level slits)
                 _lmu = polys_only(_lmu.union(_unm).buffer(_eps, join_style=2).buffer(-_eps, join_style=2))
             shapely.prepare(_lmu)
             _pad = 10000.0                                # metres: more than the DEM lattice padding around a tile
-            for _i, _cell in grid.geometry.items():
+            for _i, _cell in job.grid.geometry.items():
                 if _cell is None or _cell.is_empty:
                     continue
                 _win = box(*_cell.bounds).buffer(_pad, join_style=2)
                 if _lmu.intersects(_win):
                     _part = polys_only(shapely.intersection(_lmu, _win))
                     if not _part.is_empty:
-                        LANDMASK_BY_TILE[_i] = _part
-            detail(f"  land mask: {len(_lm):,} polygons from {os.path.basename(LAND_MASK_PATH)}"
-                   + (f" + unmapped land" if _unm is not None else "") + f"; {len(LANDMASK_BY_TILE)} of {len(grid)} tiles "
-                   f"touch land; outside = 0 m, inside >= {MIN_LAND_ELEV_M:g} m")
+                        job.landmask_by_tile[_i] = _part
+            detail(f"  land mask: {len(_lm):,} polygons from {os.path.basename(cfg.LAND_MASK_PATH)}"
+                   + (f" + unmapped land" if _unm is not None else "") + f"; {len(job.landmask_by_tile)} of {len(job.grid)} tiles "
+                   f"touch land; outside = 0 m, inside >= {cfg.MIN_LAND_ELEV_M:g} m")
             del _lm, _lmu
     del _unm
 
-    GLACIER_BY_TILE = {}
-    if SURFACE_ICE_PATH and OUTPUT_FORMAT == "3mf":
-        if not os.path.exists(SURFACE_ICE_PATH):
-            raise SystemExit(f"SURFACE_ICE_PATH not found: {SURFACE_ICE_PATH} (delete the key in the config to build without glacier painting)")
-        with step(f"Loading glaciers ({os.path.basename(SURFACE_ICE_PATH)})"):
-            _gl = gpd.read_file(SURFACE_ICE_PATH).to_crs(CRS)
+    job.glacier_by_tile = {}
+    if cfg.SURFACE_ICE_PATH and cfg.OUTPUT_FORMAT == "3mf":
+        if not os.path.exists(cfg.SURFACE_ICE_PATH):
+            raise SystemExit(f"SURFACE_ICE_PATH not found: {cfg.SURFACE_ICE_PATH} (delete the key in the config to build without glacier painting)")
+        with step(f"Loading glaciers ({os.path.basename(cfg.SURFACE_ICE_PATH)})"):
+            _gl = gpd.read_file(cfg.SURFACE_ICE_PATH).to_crs(cfg.CRS)
             _gl = _gl[_gl.geometry.notna() & ~_gl.geometry.is_empty]
             _glu = shapely.union_all(shapely.make_valid(_gl.geometry.values)).intersection(clip_box)    # make_valid: survey shapefiles often have bad rings
-            if SIMPLIFY_MM > 0:
-                _glu = _glu.simplify(SIMPLIFY_MM * MM_TO_M, preserve_topology=True)
+            if cfg.SIMPLIFY_MM > 0:
+                _glu = _glu.simplify(cfg.SIMPLIFY_MM * cfg.MM_TO_M, preserve_topology=True)
             shapely.prepare(_glu)
-            for _i, _cell in grid.geometry.items():
+            for _i, _cell in job.grid.geometry.items():
                 if _cell is not None and not _cell.is_empty and _glu.intersects(_cell):
                     _part = polys_only(_glu.intersection(_cell))
                     if _part is not None and not _part.is_empty:
-                        GLACIER_BY_TILE[_i] = _part
-            detail(f"  glaciers: {len(_gl):,} glacier polygons from {os.path.basename(SURFACE_ICE_PATH)}; {len(GLACIER_BY_TILE)} of {len(grid)} tiles "
-                  f"touch glaciers; painted white (filament slot {GLACIER_FILAMENT})")
+                        job.glacier_by_tile[_i] = _part
+            detail(f"  glaciers: {len(_gl):,} glacier polygons from {os.path.basename(cfg.SURFACE_ICE_PATH)}; {len(job.glacier_by_tile)} of {len(job.grid)} tiles "
+                  f"touch glaciers; painted white (filament slot {cfg.GLACIER_FILAMENT})")
             del _gl, _glu
 
-    WATER_BY_TILE = {}
-    if SURFACE_WATER_PATH and OUTPUT_FORMAT == "3mf":
-        if not os.path.exists(SURFACE_WATER_PATH):
-            raise SystemExit(f"SURFACE_WATER_PATH not found: {SURFACE_WATER_PATH} (delete the key in the config to build without water painting)")
-        with step(f"Loading surface water ({os.path.basename(SURFACE_WATER_PATH)})"):
-            _wt = gpd.read_file(SURFACE_WATER_PATH).to_crs(CRS)
+    job.water_by_tile = {}
+    if cfg.SURFACE_WATER_PATH and cfg.OUTPUT_FORMAT == "3mf":
+        if not os.path.exists(cfg.SURFACE_WATER_PATH):
+            raise SystemExit(f"SURFACE_WATER_PATH not found: {cfg.SURFACE_WATER_PATH} (delete the key in the config to build without water painting)")
+        with step(f"Loading surface water ({os.path.basename(cfg.SURFACE_WATER_PATH)})"):
+            _wt = gpd.read_file(cfg.SURFACE_WATER_PATH).to_crs(cfg.CRS)
             _wt = _wt[_wt.geometry.notna() & ~_wt.geometry.is_empty]
             _wtu = polys_only(shapely.union_all(shapely.make_valid(_wt.geometry.values)).intersection(clip_box))
-            if SIMPLIFY_MM > 0:
-                _wtu = _wtu.simplify(SIMPLIFY_MM * MM_TO_M, preserve_topology=True)
-            if SURFACE_WATER_MIN_WIDTH_MM > 0:            # widen only the parts narrower than this (rivers); wide lakes keep their outline
-                _r = SURFACE_WATER_MIN_WIDTH_MM / 2.0 * MM_TO_M
+            if cfg.SIMPLIFY_MM > 0:
+                _wtu = _wtu.simplify(cfg.SIMPLIFY_MM * cfg.MM_TO_M, preserve_topology=True)
+            if cfg.SURFACE_WATER_MIN_WIDTH_MM > 0:            # widen only the parts narrower than this (rivers); wide lakes keep their outline
+                _r = cfg.SURFACE_WATER_MIN_WIDTH_MM / 2.0 * cfg.MM_TO_M
                 _narrow = _wtu.difference(_wtu.buffer(-_r).buffer(_r))
                 _wtu = polys_only(_wtu.union(_narrow.buffer(_r)))
-                detail(f"  surface water: parts narrower than {SURFACE_WATER_MIN_WIDTH_MM:g} mm widened to it")
+                detail(f"  surface water: parts narrower than {cfg.SURFACE_WATER_MIN_WIDTH_MM:g} mm widened to it")
             shapely.prepare(_wtu)
-            for _i, _cell in grid.geometry.items():
+            for _i, _cell in job.grid.geometry.items():
                 if _cell is not None and not _cell.is_empty and _wtu.intersects(_cell):
                     _part = polys_only(_wtu.intersection(_cell))
                     if _part is not None and not _part.is_empty:
-                        WATER_BY_TILE[_i] = _part
-            detail(f"  surface water: {len(_wt):,} polygons from {os.path.basename(SURFACE_WATER_PATH)}; {len(WATER_BY_TILE)} of {len(grid)} tiles "
-                  f"touch water; painted filament slot {SURFACE_WATER_FILAMENT}, under the glaciers")
+                        job.water_by_tile[_i] = _part
+            detail(f"  surface water: {len(_wt):,} polygons from {os.path.basename(cfg.SURFACE_WATER_PATH)}; {len(job.water_by_tile)} of {len(job.grid)} tiles "
+                  f"touch water; painted filament slot {cfg.SURFACE_WATER_FILAMENT}, under the glaciers")
             del _wt, _wtu
 
     def load_paint_mask(path, key, what, slot, order):
@@ -2742,110 +2616,110 @@ def main():
         if not os.path.exists(path):
             raise SystemExit(f"{key} not found: {path} (delete the key in the config to build without it)")
         with step(f"Loading {what.lower()} ({os.path.basename(path)})"):
-            gdf = gpd.read_file(path).to_crs(CRS)
+            gdf = gpd.read_file(path).to_crs(cfg.CRS)
             gdf = gdf[gdf.geometry.notna() & ~gdf.geometry.is_empty]
             u = polys_only(shapely.union_all(shapely.make_valid(gdf.geometry.values)).intersection(clip_box))
-            if SIMPLIFY_MM > 0:
-                u = u.simplify(SIMPLIFY_MM * MM_TO_M, preserve_topology=True)
+            if cfg.SIMPLIFY_MM > 0:
+                u = u.simplify(cfg.SIMPLIFY_MM * cfg.MM_TO_M, preserve_topology=True)
             shapely.prepare(u)
             out = {}
-            for i, cell in grid.geometry.items():
+            for i, cell in job.grid.geometry.items():
                 if cell is not None and not cell.is_empty and u.intersects(cell):
                     part = polys_only(u.intersection(cell))
                     if not part.is_empty:
                         out[i] = part
-            detail(f"  {what.lower()}: {len(gdf):,} polygons from {os.path.basename(path)}; {len(out)} of {len(grid)} tiles touch it; "
+            detail(f"  {what.lower()}: {len(gdf):,} polygons from {os.path.basename(path)}; {len(out)} of {len(job.grid)} tiles touch it; "
                   f"painted filament slot {slot}, {order}")
             return out
 
-    ALLVEG_BY_TILE = {}
-    if ALL_VEG_PATH and OUTPUT_FORMAT == "3mf":
-        ALLVEG_BY_TILE = load_paint_mask(ALL_VEG_PATH, "ALL_VEG_PATH", "All vegetation", ALL_VEG_FILAMENT, "under forest, water and ice")
-    FOREST_BY_TILE = {}
-    if FOREST_PATH and OUTPUT_FORMAT == "3mf":
-        FOREST_BY_TILE = load_paint_mask(FOREST_PATH, "FOREST_PATH", "Forest", FOREST_FILAMENT, "over all vegetation, under water and ice")
+    job.allveg_by_tile = {}
+    if cfg.ALL_VEG_PATH and cfg.OUTPUT_FORMAT == "3mf":
+        job.allveg_by_tile = load_paint_mask(cfg.ALL_VEG_PATH, "ALL_VEG_PATH", "All vegetation", cfg.ALL_VEG_FILAMENT, "under forest, water and ice")
+    job.forest_by_tile = {}
+    if cfg.FOREST_PATH and cfg.OUTPUT_FORMAT == "3mf":
+        job.forest_by_tile = load_paint_mask(cfg.FOREST_PATH, "FOREST_PATH", "Forest", cfg.FOREST_FILAMENT, "over all vegetation, under water and ice")
     gc.collect()
     # Tiles are bounded by the ocean border only: the whole grid counts as solid-to-bed (dovetails/marks can use all of it).
     # overhang_border is used only by the mounting templates, which get their own pocket placement inside it.
     tile_solid = clip_box
     real_ov = None
-    if TEMPLATES_3MF:
-        with step(f"Loading overhang border ({os.path.basename(OVERHANG_PATH)})"):
-            real_ov = load_union(OVERHANG_PATH)
+    if cfg.TEMPLATES_3MF:
+        with step(f"Loading overhang border ({os.path.basename(cfg.OVERHANG_PATH)})"):
+            real_ov = load_union(cfg.OVERHANG_PATH)
     TEMPLATE_POCKETS = None       # pockets for the templates only; None = same as the tiles'
     gc.collect()
 
 
     # ---- minimum bounding rectangles (as built: borders cut to the tile grid), for fitting a backer board ----
     with step("Measuring backer board"):
-        _grid_u = grid.geometry.union_all()
-        _ocean_raw = gpd.read_file(OCEAN_PATH).to_crs(CRS).geometry.union_all().intersection(_grid_u)
-        _ov_raw = (gpd.read_file(OVERHANG_PATH).to_crs(CRS).geometry.union_all().intersection(_grid_u)
-                   if TEMPLATES_3MF else None)
-    report_min_bounding_rect("ocean_border", _ocean_raw)
+        _grid_u = job.grid.geometry.union_all()
+        _ocean_raw = gpd.read_file(cfg.OCEAN_PATH).to_crs(cfg.CRS).geometry.union_all().intersection(_grid_u)
+        _ov_raw = (gpd.read_file(cfg.OVERHANG_PATH).to_crs(cfg.CRS).geometry.union_all().intersection(_grid_u)
+                   if cfg.TEMPLATES_3MF else None)
+    report_min_bounding_rect(cfg, "ocean_border", _ocean_raw)
     if _ov_raw is not None:
-        report_min_bounding_rect("overhang_border", _ov_raw)
+        report_min_bounding_rect(cfg, "overhang_border", _ov_raw)
     del _grid_u, _ocean_raw, _ov_raw
 
 
-    ID_FIELD = pick_id_field()
-    TILE_TAGS = _tile_tags()
-    if MARKS_ENABLED:
-        detail(f"Tile ID field: {ID_FIELD!r}" if ID_FIELD else
+    job.id_field = pick_id_field(cfg, job)
+    job.tile_tags = _tile_tags(job)
+    if cfg.MARKS_ENABLED:
+        detail(f"Tile ID field: {job.id_field!r}" if job.id_field else
                "Tile ID field: none found in the grid gpkg (set TILE_ID_FIELD); using row number")
         id_text_mm("0", 5.0)           # warm up matplotlib's font cache before the workers start
 
 
-    MOUNT_POINTS = []
-    if MOUNT_POINTS_PATH:
-        if not os.path.exists(MOUNT_POINTS_PATH):
-            raise SystemExit(f"MOUNT_POINTS_PATH not found: {MOUNT_POINTS_PATH} (delete the key in the config to build without mounting holes)")
-        _mp = gpd.read_file(MOUNT_POINTS_PATH).to_crs(CRS).geometry
+    job.mount_points = []
+    if cfg.MOUNT_POINTS_PATH:
+        if not os.path.exists(cfg.MOUNT_POINTS_PATH):
+            raise SystemExit(f"MOUNT_POINTS_PATH not found: {cfg.MOUNT_POINTS_PATH} (delete the key in the config to build without mounting holes)")
+        _mp = gpd.read_file(cfg.MOUNT_POINTS_PATH).to_crs(cfg.CRS).geometry
         for g in _mp:
             if g is None or g.is_empty:
                 continue
-            MOUNT_POINTS.extend(shapely.get_parts(g) if g.geom_type == "MultiPoint" else [g])
-        MOUNT_POINTS = [p for p in MOUNT_POINTS if p.geom_type == "Point"]
-        detail(f"Mounting holes: {len(MOUNT_POINTS)} points; tiles {MOUNT_HOLE_DIAMETER_MM:g} mm dia x {MOUNT_HOLE_DEPTH_MM:g} mm deep "
-              f"from the back, templates {TEMPLATES_MOUNT_HOLE_DIAMETER_MM:g} mm dia all the way through")
-        n_hit = sum(1 for p in MOUNT_POINTS if any(p.within(c) for c in grid.geometry if c is not None and not c.is_empty))
-        if n_hit < len(MOUNT_POINTS):
-            warn(f"{len(MOUNT_POINTS) - n_hit} mounting points lie outside every tile cell and are ignored")
+            job.mount_points.extend(shapely.get_parts(g) if g.geom_type == "MultiPoint" else [g])
+        job.mount_points = [p for p in job.mount_points if p.geom_type == "Point"]
+        detail(f"Mounting holes: {len(job.mount_points)} points; tiles {cfg.MOUNT_HOLE_DIAMETER_MM:g} mm dia x {cfg.MOUNT_HOLE_DEPTH_MM:g} mm deep "
+              f"from the back, templates {cfg.TEMPLATES_MOUNT_HOLE_DIAMETER_MM:g} mm dia all the way through")
+        n_hit = sum(1 for p in job.mount_points if any(p.within(c) for c in job.grid.geometry if c is not None and not c.is_empty))
+        if n_hit < len(job.mount_points):
+            warn(f"{len(job.mount_points) - n_hit} mounting points lie outside every tile cell and are ignored")
 
-    DOVETAIL_POCKETS = {}      # tile index -> list of pocket polygons (projected metres)
-    if DOVETAIL_ENABLED:
-        hl, hw, hn = DOVETAIL_LENGTH_MM / 2.0, DOVETAIL_WIDTH_MM / 2.0, DOVETAIL_WAIST_MM / 2.0
+    job.dovetail_pockets = {}      # tile index -> list of pocket polygons (projected metres)
+    if cfg.DOVETAIL_ENABLED:
+        hl, hw, hn = cfg.DOVETAIL_LENGTH_MM / 2.0, cfg.DOVETAIL_WIDTH_MM / 2.0, cfg.DOVETAIL_WAIST_MM / 2.0
         flank = np.degrees(np.arctan2(hw - hn, hl))
 
         # the key itself (nominal size, a little shorter than the pocket is deep)
         # full size, plus smaller ones for edges too short for the full key
         sizes = [("full", 1.0, None)]
-        for f in DOVETAIL_FALLBACK_SCALES:
+        for f in cfg.DOVETAIL_FALLBACK_SCALES:
             sizes.append((f"{f:g}x", float(f), None))
         key_polys, pocket_pts = {}, {}
         for name, f, _ in sizes:
-            key_polys[name] = orient(Polygon(bowtie_points_mm(f)), 1.0)
-            pocket_pts[name] = list(orient(key_polys[name].buffer(DOVETAIL_CLEARANCE_MM, join_style=2), 1.0).exterior.coords)[:-1]
-        for stale_name in os.listdir(OUTPUT_FOLDER):                # old per-size key STLs from earlier runs
+            key_polys[name] = orient(Polygon(bowtie_points_mm(cfg, f)), 1.0)
+            pocket_pts[name] = list(orient(key_polys[name].buffer(cfg.DOVETAIL_CLEARANCE_MM, join_style=2), 1.0).exterior.coords)[:-1]
+        for stale_name in os.listdir(cfg.OUTPUT_FOLDER):                # old per-size key STLs from earlier runs
             if stale_name.startswith("dovetail_connector") and stale_name.endswith(".stl"):
-                os.remove(os.path.join(OUTPUT_FOLDER, stale_name))
+                os.remove(os.path.join(cfg.OUTPUT_FOLDER, stale_name))
         def plan(ov_geom, label):
             """Place the pockets for every shared edge, inside ov_geom (the solid-to-bed border) and the ocean.
             Returns (pockets per tile, keys used per size, unplaced edge pairs, number of shared edges)."""
-            fit_zone = ov_geom.intersection(ocean_union).buffer(-DOVETAIL_EDGE_MARGIN_MM * MM_TO_M, join_style=1)
-            if MOUNT_POINTS:      # keep pockets (and keys) clear of the mounting holes, using the larger of the two hole sizes
-                _holes = shapely.union_all(mount_circles(fit_zone.envelope.buffer(1e9), max(MOUNT_HOLE_DIAMETER_MM, TEMPLATES_MOUNT_HOLE_DIAMETER_MM)))
-                fit_zone = fit_zone.difference(_holes.buffer(DOVETAIL_EDGE_MARGIN_MM * MM_TO_M, join_style=1))
+            fit_zone = ov_geom.intersection(job.ocean_union).buffer(-cfg.DOVETAIL_EDGE_MARGIN_MM * cfg.MM_TO_M, join_style=1)
+            if job.mount_points:      # keep pockets (and keys) clear of the mounting holes, using the larger of the two hole sizes
+                _holes = shapely.union_all(mount_circles(cfg, job, fit_zone.envelope.buffer(1e9), max(cfg.MOUNT_HOLE_DIAMETER_MM, cfg.TEMPLATES_MOUNT_HOLE_DIAMETER_MM)))
+                fit_zone = fit_zone.difference(_holes.buffer(cfg.DOVETAIL_EDGE_MARGIN_MM * cfg.MM_TO_M, join_style=1))
             shapely.prepare(fit_zone)
             # Where a shared edge ends for centering purposes: the edge is cut off at the solid border passed in
             # (the ocean border for tiles, overhang border for templates). Not eroded: this is the true end of the edge.
-            solid_zone = ov_geom.intersection(ocean_union).buffer(0.02 * MM_TO_M)
+            solid_zone = ov_geom.intersection(job.ocean_union).buffer(0.02 * cfg.MM_TO_M)
             shapely.prepare(solid_zone)
 
-            geoms = list(grid.geometry)
-            labels = list(grid.index)
+            geoms = list(job.grid.geometry)
+            labels = list(job.grid.index)
             tree = shapely.STRtree(geoms)
-            tol = 0.02 * MM_TO_M
+            tol = 0.02 * cfg.MM_TO_M
             pockets = {lab: [] for lab in labels}
             n_edges = 0
             n_used = {name: 0 for name, _, _ in sizes}
@@ -2858,13 +2732,13 @@ def main():
                     if q <= p or gj is None or gj.is_empty:
                         continue
                     near = gi.boundary.intersection(gj.buffer(tol))
-                    lines = [l for l in _line_parts(near) if l.length > 1.0 * MM_TO_M]
+                    lines = [l for l in _line_parts(near) if l.length > 1.0 * cfg.MM_TO_M]
                     if not lines:
                         continue                                    # corner contact only
                     n_edges += 1
                     solid_parts = _line_parts(linemerge(lines).intersection(solid_zone))
                     if not solid_parts:
-                        unplaced.append((tile_label(labels[p]), tile_label(labels[q])))
+                        unplaced.append((tile_label(job, labels[p]), tile_label(job, labels[q])))
                         continue
                     parts = sorted(_line_parts(linemerge(solid_parts)), key=lambda g: -g.length)
                     pair_area = shapely.union_all([gi.buffer(tol), gj.buffer(tol)])
@@ -2873,13 +2747,13 @@ def main():
                     attempts = ([(True, z) for z in sizes[:2]] + [(False, z) for z in sizes[:2]] +
                                 [(c, z) for z in sizes[2:] for c in (True, False)])
                     # long usable edge: two full keys, one near each end (inset a fraction of the usable length)
-                    if DOVETAIL_TWO_KEY_INSET is not None and parts:
+                    if cfg.DOVETAIL_TWO_KEY_INSET is not None and parts:
                         name0, f0, _ = sizes[0]
                         line0 = parts[0]
-                        if line0.length / MM_TO_M > DOVETAIL_TWO_KEY_RATIO * f0 * DOVETAIL_WIDTH_MM:
-                            two = [find_dovetail_spot(line0, pair_area, fit_zone, pocket_pts[name0],
-                                                      f0 * DOVETAIL_WIDTH_MM, True, fr)
-                                   for fr in (DOVETAIL_TWO_KEY_INSET, 1.0 - DOVETAIL_TWO_KEY_INSET)]
+                        if line0.length / cfg.MM_TO_M > cfg.DOVETAIL_TWO_KEY_RATIO * f0 * cfg.DOVETAIL_WIDTH_MM:
+                            two = [find_dovetail_spot(cfg, line0, pair_area, fit_zone, pocket_pts[name0],
+                                                      f0 * cfg.DOVETAIL_WIDTH_MM, True, fr)
+                                   for fr in (cfg.DOVETAIL_TWO_KEY_INSET, 1.0 - cfg.DOVETAIL_TWO_KEY_INSET)]
                             if all(sp is not None for sp in two):
                                 for sp in two:
                                     pockets[labels[p]].append(sp)
@@ -2889,23 +2763,23 @@ def main():
                     spot = used = None
                     for center_only, (name, f, _) in attempts:
                         for line in parts:
-                            spot = find_dovetail_spot(line, pair_area, fit_zone, pocket_pts[name],
-                                                      f * DOVETAIL_WIDTH_MM, center_only)
+                            spot = find_dovetail_spot(cfg, line, pair_area, fit_zone, pocket_pts[name],
+                                                      f * cfg.DOVETAIL_WIDTH_MM, center_only)
                             if spot is not None:
                                 used = name
                                 break
                         if spot is not None:
                             break
                     if spot is None:
-                        unplaced.append((tile_label(labels[p]), tile_label(labels[q])))
+                        unplaced.append((tile_label(job, labels[p]), tile_label(job, labels[q])))
                         continue
                     pockets[labels[p]].append(spot)
                     pockets[labels[q]].append(spot)
                     n_used[used] += 1
             return pockets, n_used, unplaced, n_edges
 
-        DOVETAIL_POCKETS, n_used, unplaced, n_edges = plan(tile_solid, "Placing dovetails")
-        if real_ov is not None and TEMPLATES_DOVETAILS:
+        job.dovetail_pockets, n_used, unplaced, n_edges = plan(tile_solid, "Placing dovetails")
+        if real_ov is not None and cfg.TEMPLATES_DOVETAILS:
             TEMPLATE_POCKETS, t_used, t_unplaced, t_edges = plan(real_ov, "Template dovetails")
             detail(f"Template pockets (overhang border): {sum(t_used.values())} of {t_edges} shared edges, "
                   f"{t_used['full']} full-size, {sum(t_used.values()) - t_used['full']} smaller")
@@ -2913,34 +2787,34 @@ def main():
                 warn("no template dovetail fits between " + ", ".join(f"{a}/{b}" for a, b in t_unplaced))
         def _warn_collisions(pocket_map, diameter_mm, what):
             """Warn for every mounting hole (of the given diameter) that overlaps a bow-tie pocket."""
-            r = diameter_mm / 2.0 * MM_TO_M
+            r = diameter_mm / 2.0 * cfg.MM_TO_M
             hits = []
-            for k, p in enumerate(MOUNT_POINTS):
+            for k, p in enumerate(job.mount_points):
                 c = p.buffer(r, quad_segs=32)
                 for idx, polys in pocket_map.items():
                     if any(c.intersects(pk) for pk in polys):
-                        hits.append(f"point #{k + 1} ({p.x:.1f}, {p.y:.1f}) / {TILE_TAGS[idx]}")
+                        hits.append(f"point #{k + 1} ({p.x:.1f}, {p.y:.1f}) / {job.tile_tags[idx]}")
             if hits:
                 warn(f"{len(hits)} mounting hole(s) collide with a bow-tie pocket in the {what}: " + "; ".join(hits))
-        if MOUNT_POINTS:
-            _warn_collisions(DOVETAIL_POCKETS, MOUNT_HOLE_DIAMETER_MM, "tiles")
-            if TEMPLATES_3MF and TEMPLATES_DOVETAILS:
-                _warn_collisions(TEMPLATE_POCKETS if TEMPLATE_POCKETS is not None else DOVETAIL_POCKETS,
-                                 TEMPLATES_MOUNT_HOLE_DIAMETER_MM, "templates")
+        if job.mount_points:
+            _warn_collisions(job.dovetail_pockets, cfg.MOUNT_HOLE_DIAMETER_MM, "tiles")
+            if cfg.TEMPLATES_3MF and cfg.TEMPLATES_DOVETAILS:
+                _warn_collisions(TEMPLATE_POCKETS if TEMPLATE_POCKETS is not None else job.dovetail_pockets,
+                                 cfg.TEMPLATES_MOUNT_HOLE_DIAMETER_MM, "templates")
         n_placed = sum(n_used.values())
         info(f"  {n_placed} of {n_edges} shared edges keyed ({n_used['full']} full-size keys)")
-        detail(f"  keys: {DOVETAIL_WIDTH_MM:g} mm ends, {DOVETAIL_WAIST_MM:g} mm waist, {flank:.1f} deg flanks")
+        detail(f"  keys: {cfg.DOVETAIL_WIDTH_MM:g} mm ends, {cfg.DOVETAIL_WAIST_MM:g} mm waist, {flank:.1f} deg flanks")
         key_groups = [(f"dovetail_key_{name}", trimesh.creation.extrude_polygon(
-                           key_polys[name], height=DOVETAIL_HEIGHT_MM - DOVETAIL_HEIGHT_CLEARANCE_MM), n_used[name])
+                           key_polys[name], height=cfg.DOVETAIL_HEIGHT_MM - cfg.DOVETAIL_HEIGHT_CLEARANCE_MM), n_used[name])
                       for name, _, _ in sizes if n_used[name] > 0]
-        if TEMPLATES_3MF and TEMPLATES_DOVETAILS:      # keys for the layout templates: as many as the template pockets, as thick as the template
+        if cfg.TEMPLATES_3MF and cfg.TEMPLATES_DOVETAILS:      # keys for the layout templates: as many as the template pockets, as thick as the template
             tpl_counts = t_used if TEMPLATE_POCKETS is not None else n_used
-            TEMPLATE_KEY_GROUPS = [(f"template_key_{name}", trimesh.creation.extrude_polygon(
-                                        key_polys[name], height=TEMPLATES_HEIGHT_MM), tpl_counts[name])
+            template_key_groups = [(f"template_key_{name}", trimesh.creation.extrude_polygon(
+                                        key_polys[name], height=cfg.TEMPLATES_HEIGHT_MM), tpl_counts[name])
                                    for name, _, _ in sizes if tpl_counts[name] > 0]
-        keys_path = os.path.join(OUTPUT_FOLDER, DOVETAIL_KEYS_FILE)
+        keys_path = os.path.join(cfg.OUTPUT_FOLDER, cfg.DOVETAIL_KEYS_FILE)
         if key_groups:
-            n_kp = write_keys_project(keys_path, key_groups)
+            n_kp = write_keys_project(cfg, keys_path, key_groups)
             detail(f"  keys to print (one file, {n_placed} keys on {n_kp} plate(s)): {keys_path}")
             for name, _, _ in sizes[1:]:
                 if n_used[name]:
@@ -2952,9 +2826,8 @@ def main():
 
 
     # ---------------------------------------------------------------- run
-    state = {k: globals()[k] for k in _STATE_KEYS}
-    indices = [i for i in grid.index if not (RESUME and output_exists(os.path.join(OUTPUT_FOLDER, TILE_TAGS[i])))]
-    counts = {"ok": 0, "exists": len(grid.index) - len(indices), "skip": 0, "fail": 0}
+    indices = [i for i in job.grid.index if not (cfg.RESUME and output_exists(cfg, os.path.join(cfg.OUTPUT_FOLDER, job.tile_tags[i])))]
+    counts = {"ok": 0, "exists": len(job.grid.index) - len(indices), "skip": 0, "fail": 0}
     failed = []
 
     def make_report(counts, failed):
@@ -2976,38 +2849,44 @@ def main():
         return report
 
     # plate fitting: tiles already on disk from an earlier run are re-fitted (not rebuilt) when the fitting or the template changed
-    FIT_SIG_PATH = OUTPUT_FOLDER + ".fit.sig"
-    fit_sig = plate_fit_signature()
+    FIT_SIG_PATH = cfg.OUTPUT_FOLDER + ".fit.sig"
+    fit_sig = plate_fit_signature(cfg)
     fit_stale = True
     if os.path.exists(FIT_SIG_PATH):
         with open(FIT_SIG_PATH) as fh:
             fit_stale = fh.read() != fit_sig
-    pre_existing = [i for i in grid.index if i not in set(indices)]
+    pre_existing = [i for i in job.grid.index if i not in set(indices)]
 
     info(f"Building {len(indices)} tiles" + (f" ({counts['exists']} already built)" if counts["exists"] else "")
-         + (f" on {N_WORKERS} workers" if N_WORKERS > 1 and indices else ""))
+         + (f" on {cfg.N_WORKERS} workers" if cfg.N_WORKERS > 1 and indices else ""))
     t_tiles = time.time()
     if indices:
-        run_jobs(process_tile, indices, "Tiles", "building", state, make_report(counts, failed))
+        run_jobs(cfg, job, process_tile, indices, "Tiles", "building", make_report(counts, failed))
         info(f"  {counts['ok']} built" + (f", {counts['skip']} skipped (nothing to build)" if counts["skip"] else "")
              + (f", {counts['fail']} FAILED ({', '.join(failed)})" if counts["fail"] else "")
              + f" in {_fmt_dur(time.time() - t_tiles)}")
 
     refit_failed = []
-    if OUTPUT_FORMAT == "3mf" and fit_stale and pre_existing:
+    if cfg.OUTPUT_FORMAT == "3mf" and fit_stale and pre_existing:
         info(f"Re-fitting {len(pre_existing)} existing tiles to their plates (template or plate settings changed)")
         rc = {"ok": 0, "exists": 0, "skip": 0, "fail": 0}
         t_fit = time.time()
-        run_jobs(refit_tile, pre_existing, "Re-fitting", "re-fitting", state, make_report(rc, refit_failed))
+        run_jobs(cfg, job, refit_tile, pre_existing, "Re-fitting", "re-fitting", make_report(rc, refit_failed))
         info(f"  {rc['ok']} re-fitted" + (f", {rc['fail']} FAILED ({', '.join(refit_failed)})" if rc["fail"] else "")
              + f" in {_fmt_dur(time.time() - t_fit)}")
     if not refit_failed:
         with open(FIT_SIG_PATH, "w") as fh:
             fh.write(fit_sig)
 
-    build_templates(real_ov, TEMPLATE_POCKETS if TEMPLATE_POCKETS is not None else DOVETAIL_POCKETS)
+    build_templates(cfg, job, real_ov, TEMPLATE_POCKETS if TEMPLATE_POCKETS is not None else job.dovetail_pockets, template_key_groups)
     info(f"\nDone in {_fmt_dur(time.time() - t_run)}."
          + (f" {counts['fail']} tile(s) failed: {', '.join(failed)}" if counts["fail"] else ""))
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Build the print tiles of one project.")
+    ap.add_argument("config", nargs="?", default=str(ROOT / "projects" / "alaska" / "project.toml"), help="project TOML file (default: projects/alaska/project.toml)")
+    build(load_config(Path(ap.parse_args(argv).config).resolve()))
 
 
 if __name__ == "__main__":

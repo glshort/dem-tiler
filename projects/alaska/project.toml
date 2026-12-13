@@ -1,4 +1,4 @@
-# Alaska: tiler configuration (tiler/core/build_tiles.py). Data files live in projects/alaska/ (not in git).
+# Alaska: tiler configuration (tiler/core/build_tiles.py). Its data files live in this folder too (not in git).
 #
 # - Relative paths are resolved against THIS file's folder (not the current directory).
 # - Key names match the old constants in the script, so you can search for them.
@@ -9,18 +9,18 @@
 
 # ---------------------------------------------------------------- paths
 [paths]
-DEM_PATH = "alaska/interim/dem.tif"           # built by prep_inputs.py (was the hand-made "Alaska_DEM_250m.tif")
-OCEAN_PATH = "alaska/ocean_border.gpkg"
-SURFACE_ICE_PATH = "alaska/surface_ice_mask.gpkg"   # glacier polygons painted white on the tiles (see [glacier]); omit = no glacier painting
-SURFACE_WATER_PATH = "alaska/surface_water_mask.gpkg"   # lake/river polygons painted SURFACE_WATER_FILAMENT on the tiles (see [surface_water]); omit = no water painting
-LAND_MASK_PATH = "alaska/interim/land_mask.gpkg"   # built by prep_inputs.py; land polygons (the land/sea mask): outside = 0 m (sea), inside = at least MIN_LAND_ELEV_M (see [terrain]); omit = no land mask
-ALL_VEG_PATH = "alaska/all_veg_mask.gpkg"       # all vegetation (grass/scrub/tundra AND forest) painted ALL_VEG_FILAMENT (see [vegetation]); omit = none
-FOREST_PATH = "alaska/forest_mask.gpkg"         # forest painted FOREST_FILAMENT over the all-vegetation layer (see [vegetation]); omit = none
-UNMAPPED_PATH = "alaska/unmapped_mask.gpkg"    # unmapped land (e.g. Canada): real DEM terrain, counts as land, painted UNMAPPED_FILAMENT (see [unmapped]); omit = none
-GRID_PATH = "alaska/alaska_tiles.gpkg"
-OVERHANG_PATH = "alaska/overhang_border.gpkg"   # used only by the mounting templates (tiles are bounded by OCEAN_PATH)
-#MOUNT_POINTS_PATH = "alaska/mount_points.gpkg"   # point layer: one mounting hole per point; omit = no mounting holes
-OUTPUT_FOLDER = "alaska/6x3_alaska_tiles"
+DEM_PATH = "interim/dem.tif"           # built by prep_inputs.py (was the hand-made "Alaska_DEM_250m.tif")
+OCEAN_PATH = "ocean_border.gpkg"
+SURFACE_ICE_PATH = "surface_ice_mask.gpkg"   # glacier polygons painted white on the tiles (see [glacier]); omit = no glacier painting
+SURFACE_WATER_PATH = "surface_water_mask.gpkg"   # lake/river polygons painted SURFACE_WATER_FILAMENT on the tiles (see [surface_water]); omit = no water painting
+LAND_MASK_PATH = "interim/land_mask.gpkg"   # built by prep_inputs.py; land polygons (the land/sea mask): outside = 0 m (sea), inside = at least MIN_LAND_ELEV_M (see [terrain]); omit = no land mask
+ALL_VEG_PATH = "all_veg_mask.gpkg"       # all vegetation (grass/scrub/tundra AND forest) painted ALL_VEG_FILAMENT (see [vegetation]); omit = none
+FOREST_PATH = "forest_mask.gpkg"         # forest painted FOREST_FILAMENT over the all-vegetation layer (see [vegetation]); omit = none
+UNMAPPED_PATH = "unmapped_mask.gpkg"    # unmapped land (e.g. Canada): real DEM terrain, counts as land, painted UNMAPPED_FILAMENT (see [unmapped]); omit = none
+GRID_PATH = "alaska_tiles.gpkg"
+OVERHANG_PATH = "overhang_border.gpkg"   # used only by the mounting templates (tiles are bounded by OCEAN_PATH)
+#MOUNT_POINTS_PATH = "mount_points.gpkg"   # point layer: one mounting hole per point; omit = no mounting holes
+OUTPUT_FOLDER = "6x3_alaska_tiles"
 
 
 # ---------------------------------------------------------------- map projection and print size (shared with prep_inputs.py)
@@ -195,7 +195,7 @@ PLATE_MARGIN_MM = 5.0              # keys and the prime tower stay this far from
 # Metadata/project_settings.config. To get one: in Studio pick the H2D, set up the filaments (slots as in [bambu]), save any project
 # as .3mf, and point this at it. Copied into every tile 3MF and the keys file: its project settings (only the prime tower position
 # is changed), its Studio version and its plate's filament-to-nozzle map. The template's models are ignored.
-BAMBU_TEMPLATE_3MF = "alaska/h2d_template.3mf"   # optional (omit = none); skipped if the file is not there
+BAMBU_TEMPLATE_3MF = "h2d_template.3mf"   # optional (omit = none); skipped if the file is not there
 
 
 # ---------------------------------------------------------------- dovetail connectors (pockets open to the bed, one per shared tile edge)
@@ -266,10 +266,10 @@ CUT_TOP_MM = 60.0                  # cutters reach this height (above any terrai
 # no marks; the bow-tie pockets are cut straight through. ALWAYS uses overhang_border, even if you answer "n" to the overhang prompt. Oriented like the
 # matching tile. Single colour, so no prime tower and no variable layer height; print settings come from the template 3MF below.
 [mounting_templates]
-#TEMPLATES_3MF = "alaska/alaska_tiles_templates.3mf"   # omit = skip the templates
+#TEMPLATES_3MF = "alaska_tiles_templates.3mf"   # omit = skip the templates
 TEMPLATES_HEIGHT_MM = 5.0
 TEMPLATES_DOVETAILS = true         # cut the same bow-tie pockets as the tile (DOVETAIL_*), all the way through. Needs DOVETAIL_ENABLED
-TEMPLATES_BAMBU_TEMPLATE_3MF = "alaska/h2d_layout_template.3mf"   # omit = none; skipped (with a warning) if the file is not there
+TEMPLATES_BAMBU_TEMPLATE_3MF = "h2d_layout_template.3mf"   # omit = none; skipped (with a warning) if the file is not there
 
 
 # ---------------------------------------------------------------- performance

@@ -1,0 +1,179 @@
+"""The tiler's settings: load_config(project.toml) -> Config, checked, with defaults and derived values filled in.
+
+Config is read-only and is passed to every function (and sent to every worker process) that needs a setting: cfg.BASE_MM etc.
+Attribute names are the keys of the TOML file. configs/defaults.toml explains what each one does."""
+from pathlib import Path
+try:
+    import tomllib
+except ModuleNotFoundError:        # Python < 3.11: pip install tomli
+    import tomli as tomllib
+
+from tiler.core.common import cell_size_m, check_print_settings, parse_crs, print_scale
+
+REQUIRED_KEYS = (
+    "DEM_PATH", "GRID_PATH", "OCEAN_PATH", "OVERHANG_PATH", "OUTPUT_FOLDER", "CRS", "STEP",
+    "PRINT_SIZE_MM", "PRINT_SIZE_AXIS", "NOZZLE_MM", "CELL_NOZZLE_RATIO",
+    "OCEAN_LAYER_MM", "BASE_MM", "VERT_EXAG", "COAST_STEP_MM", "NODATA", "SEA_THRESHOLD_M", "OUTPUT_FORMAT",
+    "SEA_COLOR", "LAND_MODIFIER_ENABLED", "LAND_TOP_PATTERN", "LAND_BASE_FILAMENT", "MODIFIER_ABOVE_SEA_MM",
+    "MODIFIER_PAD_MM", "BAMBU_APP_VERSION", "BAMBU_SEA_FILAMENT", "VARIABLE_LAYER_HEIGHT",
+    "LAYER_HEIGHT_ABOVE_SEA_MM", "BED_W_MM", "BED_D_MM", "DUAL_W_MM", "DUAL_D_MM", "PRIME_TOWER_AUTOPLACE",
+    "PRIME_TOWER_DEPTH_MM", "PRIME_TOWER_GAP_MM", "PRIME_TOWER_CORNER", "TILE_SHIFT_FOR_TOWER", "TILE_SHIFT_STEP_MM",
+    "ROTATE_FOR_BALANCE", "ROTATE_MIN_GAIN_MM", "PLATE_MARGIN_MM", "DOVETAIL_ENABLED", "DOVETAIL_WIDTH_MM", "DOVETAIL_WAIST_MM",
+    "DOVETAIL_LENGTH_MM", "DOVETAIL_HEIGHT_MM", "DOVETAIL_CLEARANCE_MM", "DOVETAIL_HEIGHT_CLEARANCE_MM",
+    "DOVETAIL_EDGE_MARGIN_MM", "DOVETAIL_KEYS_FILE", "KEYS_SPACING_MM",
+    "DOVETAIL_TWO_KEY_RATIO", "DOVETAIL_FALLBACK_SCALES", "MARKS_ENABLED", "ID_TEXT_HEIGHT_MM", "ARROW_LENGTH_MM",
+    "ARROW_WIDTH_MM", "MARK_FILAMENT", "MARK_EDGE_MARGIN_MM", "MARK_GAP_MM", "MARK_SCALES", "MARK_SEARCH_STEP_MM",
+    "BULLNOSE_ROWS", "FILLET_PAD_MM", "CUT_TOP_MM",
+    "SIMPLIFY_MM", "FLAT_TOL_MM", "MAX_MERGE_CELLS", "N_WORKERS", "RESUME", "TEMPLATES_HEIGHT_MM", "TEMPLATES_DOVETAILS",
+    "MOUNT_HOLE_DIAMETER_MM", "TEMPLATES_MOUNT_HOLE_DIAMETER_MM",
+    "PAINT_SPLIT_MIN_EDGE_MM", "MIN_LAND_ELEV_M",
+)
+OPTIONAL_KEYS = (                  # may be omitted in the file -> None (or the default given in _fill_defaults)
+    "SCALE", "VERBOSE", "TILE_ID_FIELD", "MARK_DEPTH_MM", "LAND_WALL_SEQUENCE", "DOVETAIL_TWO_KEY_INSET", "COMBINED_3MF",
+    "BAMBU_TEMPLATE_3MF", "TEMPLATES_3MF", "TEMPLATES_BAMBU_TEMPLATE_3MF", "MOUNT_POINTS_PATH", "MOUNT_HOLE_DEPTH_MM",
+    "SURFACE_ICE_PATH", "LAND_MASK_PATH", "SURFACE_WATER_PATH", "SURFACE_WATER_FILAMENT", "PAINT_LEAF_MM", "PAINT_MAX_DEPTH",
+    "SURFACE_WATER_MIN_WIDTH_MM", "BULLNOSE_ENABLED", "UNMAPPED_PATH", "UNMAPPED_FILAMENT", "SURFACE_ICE_FILAMENT",
+    "ALL_VEG_PATH", "ALL_VEG_FILAMENT", "FOREST_PATH", "FOREST_FILAMENT", "WALL_COLOR_DEPTH_MM", "KEYS_PLATE_WIDTH_MM",
+)
+PATH_KEYS = (                      # relative paths are resolved against the config file's folder
+    "DEM_PATH", "GRID_PATH", "OCEAN_PATH", "OVERHANG_PATH", "OUTPUT_FOLDER", "BAMBU_TEMPLATE_3MF", "TEMPLATES_3MF",
+    "TEMPLATES_BAMBU_TEMPLATE_3MF", "MOUNT_POINTS_PATH", "SURFACE_ICE_PATH", "LAND_MASK_PATH", "SURFACE_WATER_PATH",
+    "UNMAPPED_PATH", "ALL_VEG_PATH", "FOREST_PATH",
+)
+UNUSED_KEYS = ("COMBINED_3MF", "KEYS_PLATE_WIDTH_MM")   # still accepted, but no longer do anything
+
+
+class Config:
+    """Read-only settings. Besides the keys of the TOML file it has these derived values:
+    CONFIG_PATH; SCALE_FROM_SIZE (SCALE was worked out from PRINT_SIZE_MM); MM_TO_M (model mm -> projected metres);
+    TARGET_CELL_M (mesh cell the print size and nozzle call for); SEA_Z (model height of sea level);
+    BELOW_SEA_LAYER_PROFILE [(z, layer height), ...]; GLACIER_FILAMENT; PAINT_SLOTS (filament slots painting may use);
+    IGNORED_KEYS (UNUSED_KEYS found in the file)."""
+
+    def __init__(self, values):
+        self.__dict__.update(values)
+
+    def __setattr__(self, name, value):
+        raise AttributeError(f"Config is read-only (tried to set {name})")
+
+
+def read_toml(path):
+    """One flat {key: value} dict of a sectioned project file, with every key checked; paths made absolute, lists made tuples."""
+    try:
+        with open(path, "rb") as fh:
+            raw = tomllib.load(fh)
+    except FileNotFoundError:
+        raise SystemExit(f"Config file not found: {path}")
+    except tomllib.TOMLDecodeError as e:
+        raise SystemExit(f"Config file {path} is not valid TOML: {e}")
+    flat = {}
+    for section, table in raw.items():
+        if not isinstance(table, dict):
+            raise SystemExit(f"{path}: '{section}' must be inside a [section] header")
+        for key, value in table.items():
+            if key in flat:
+                raise SystemExit(f"{path}: key {key} appears more than once")
+            flat[key] = value
+    known = set(REQUIRED_KEYS) | set(OPTIONAL_KEYS)
+    missing, unknown = sorted(set(REQUIRED_KEYS) - set(flat)), sorted(set(flat) - known)
+    if missing or unknown:
+        raise SystemExit(f"Config file {path}:" + (f" missing keys: {', '.join(missing)}." if missing else "")
+                         + (f" unknown keys (typo?): {', '.join(unknown)}." if unknown else ""))
+    for key in OPTIONAL_KEYS:
+        if flat.get(key) in (None, ""):
+            flat[key] = None
+    for key in PATH_KEYS:
+        if flat[key]:
+            flat[key] = str(path.parent / flat[key])
+    return {k: (tuple(v) if isinstance(v, list) else v) for k, v in flat.items()}
+
+
+def _fill_defaults(v):
+    """Values for optional keys that were left out."""
+    for key, default in (
+            ("VERBOSE", False),                                    # short output
+            ("MARK_DEPTH_MM", v["OCEAN_LAYER_MM"]),                # inlay depth = exactly 1 layer
+            ("MOUNT_HOLE_DEPTH_MM", v["DOVETAIL_HEIGHT_MM"]),      # mounting holes as deep as the bow-tie pockets
+            ("PAINT_LEAF_MM", 0.05),                               # target size of the smallest painted sub-triangle (mm)
+            ("PAINT_MAX_DEPTH", 8),                                # deepest subdivision level written (Studio's own brush goes to 8)
+            ("SURFACE_WATER_MIN_WIDTH_MM", 0.0),
+            ("SURFACE_WATER_FILAMENT", v["BAMBU_SEA_FILAMENT"]),   # lakes and rivers default to the sea colour
+            ("WALL_COLOR_DEPTH_MM", 0.4),                          # the top colour runs this far down vertical walls (5 x 0.08 mm land layers); 0 = off
+            ("UNMAPPED_FILAMENT", v["LAND_BASE_FILAMENT"]),        # unmapped land colour: stone
+            ("BULLNOSE_ENABLED", True)):
+        if v[key] is None:
+            v[key] = default
+
+
+def _is_slot(x):
+    return isinstance(x, int) and 1 <= x <= 18
+
+
+def _check(v):
+    """Stop with a clear message on values that cannot work."""
+    if v["OUTPUT_FORMAT"] not in ("3mf", "stl"):
+        raise SystemExit(f"config: OUTPUT_FORMAT must be '3mf' or 'stl', got {v['OUTPUT_FORMAT']!r} (the 'stl_pair' sea/land split no longer exists).")
+    if not (isinstance(v["PAINT_MAX_DEPTH"], int) and 0 <= v["PAINT_MAX_DEPTH"] <= 12):
+        raise SystemExit("config: PAINT_MAX_DEPTH must be a whole number from 0 to 12 (0 = whole triangles only, the old behaviour).")
+    if not v["PAINT_LEAF_MM"] > 0:
+        raise SystemExit("config: PAINT_LEAF_MM must be > 0.")
+    if v["PAINT_SPLIT_MIN_EDGE_MM"] < 0:
+        raise SystemExit("config: PAINT_SPLIT_MIN_EDGE_MM must be >= 0 (0 = cut every triangle along the contours).")
+    if v["SURFACE_ICE_PATH"] and not _is_slot(v["SURFACE_ICE_FILAMENT"]):
+        raise SystemExit("config: SURFACE_ICE_PATH needs SURFACE_ICE_FILAMENT, a filament slot from 1 to 18.")
+    for p, k in (("ALL_VEG_PATH", "ALL_VEG_FILAMENT"), ("FOREST_PATH", "FOREST_FILAMENT")):
+        if v[p] and not _is_slot(v[k]):
+            raise SystemExit(f"config: {p} needs {k}, a filament slot number from 1 to 18.")
+    for k in ("SURFACE_WATER_FILAMENT", "LAND_BASE_FILAMENT"):
+        if not _is_slot(v[k]):
+            raise SystemExit(f"config: {k} must be a filament slot number from 1 to 18.")
+    if not v["WALL_COLOR_DEPTH_MM"] >= 0:
+        raise SystemExit("config: WALL_COLOR_DEPTH_MM must be >= 0 (0 = walls stay stone).")
+    if v["UNMAPPED_PATH"] and not _is_slot(v["UNMAPPED_FILAMENT"]):
+        raise SystemExit("config: UNMAPPED_FILAMENT must be a filament slot number from 1 to 18.")
+    if v["LAND_MODIFIER_ENABLED"]:
+        # Studio slices each layer at its middle. The modifier floor must sit ABOVE sea level (so the sea keeps the default top pattern) and
+        # BELOW the slice plane of the lowest land's top layer (land is always at least COAST_STEP_MM above sea), so every top surface of the
+        # relief gets LAND_TOP_PATTERN.
+        hi = v["COAST_STEP_MM"] - v["LAYER_HEIGHT_ABOVE_SEA_MM"] / 2
+        if not 0.0 < v["MODIFIER_ABOVE_SEA_MM"] < hi:
+            raise SystemExit(f"config: MODIFIER_ABOVE_SEA_MM ({v['MODIFIER_ABOVE_SEA_MM']:g}) must be above 0 and below {hi:g}: Studio slices "
+                             f"each layer at its middle, so the lowest land's top layer (sliced at {hi:g} mm above sea level) must be "
+                             f"inside the modifier.")
+    if not isinstance(v["BULLNOSE_ENABLED"], bool):
+        raise SystemExit("config: BULLNOSE_ENABLED must be true or false.")
+    if not (isinstance(v["BULLNOSE_ROWS"], int) and 2 <= v["BULLNOSE_ROWS"] <= 40):
+        raise SystemExit("config: BULLNOSE_ROWS must be a whole number from 2 to 40.")
+    if v["LAND_MASK_PATH"] and not v["MIN_LAND_ELEV_M"] > v["SEA_THRESHOLD_M"]:
+        raise SystemExit(f"config: MIN_LAND_ELEV_M ({v['MIN_LAND_ELEV_M']}) must be greater than SEA_THRESHOLD_M ({v['SEA_THRESHOLD_M']}), otherwise masked land would be flattened back to sea.")
+
+
+def load_config(path):
+    """Config of the project file `path`. Reads the ocean border too when SCALE has to be worked out from PRINT_SIZE_MM."""
+    path = Path(path).resolve()
+    v = read_toml(path)
+    v["CONFIG_PATH"] = path
+    v["IGNORED_KEYS"] = [k for k in UNUSED_KEYS if v[k] is not None]
+
+    # projection and print scale (rules shared with prep_inputs.py)
+    v["CRS"] = parse_crs(v["CRS"])
+    check_print_settings(v["PRINT_SIZE_MM"], v["PRINT_SIZE_AXIS"], v["NOZZLE_MM"], v["CELL_NOZZLE_RATIO"])
+    v["SCALE_FROM_SIZE"] = v["SCALE"] is None
+    if v["SCALE_FROM_SIZE"]:
+        v["SCALE"] = print_scale(v["OCEAN_PATH"], v["CRS"], v["PRINT_SIZE_MM"], v["PRINT_SIZE_AXIS"])
+    elif not v["SCALE"] > 0:
+        raise SystemExit("config: SCALE must be > 0 (or omit it to work it out from PRINT_SIZE_MM)")
+
+    _fill_defaults(v)
+    _check(v)
+
+    v["TARGET_CELL_M"] = cell_size_m(v["SCALE"], v["NOZZLE_MM"], v["CELL_NOZZLE_RATIO"])
+    v["MM_TO_M"] = v["SCALE"] / 1000.0
+    v["SEA_Z"] = v["BASE_MM"]
+    v["BELOW_SEA_LAYER_PROFILE"] = [(0.0, v["OCEAN_LAYER_MM"]), (v["BASE_MM"], v["OCEAN_LAYER_MM"])]
+    v["GLACIER_FILAMENT"] = v["SURFACE_ICE_FILAMENT"]
+    v["PAINT_SLOTS"] = ({v["LAND_BASE_FILAMENT"], v["SURFACE_WATER_FILAMENT"], v["GLACIER_FILAMENT"]}
+                        | ({v["UNMAPPED_FILAMENT"]} if v["UNMAPPED_PATH"] else set())
+                        | ({v["ALL_VEG_FILAMENT"]} if v["ALL_VEG_PATH"] else set())
+                        | ({v["FOREST_FILAMENT"]} if v["FOREST_PATH"] else set())) - {None}
+    return Config(v)

@@ -222,8 +222,9 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-# Project data: sources, interim layers and built tiles live in projects/<name>/; only the .toml files are tracked
-/projects/*/
+# Project data: sources, interim layers and built tiles live in projects/<name>/ beside its .toml files; only the .toml files are tracked
+/projects/*/*
+!/projects/*/*.toml
 *.gpkg
 *.gpkg-shm
 *.gpkg-wal
@@ -237,3 +238,9 @@ __marimo__/
 *.dbf
 *.3mf
 *.stl
+
+# Claude Code: notes and local settings stay on this computer
+CLAUDE.md
+CLAUDE.local.md
+.claude/
+.mcp.json

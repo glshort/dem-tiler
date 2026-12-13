@@ -1,5 +1,4 @@
-"""End-to-end run on the synthetic map: prep stages, then the tiler, as separate processes (build_tiles reads its config from
-sys.argv at import time, so it cannot be imported here until plan step 2)."""
+"""End-to-end runs on the synthetic map: prep stages, then the tiler."""
 import subprocess
 import sys
 import zipfile
@@ -10,6 +9,8 @@ import pytest
 import rasterio
 
 from synthetic import NODATA, ROOT, make_project
+from tiler.core.build_tiles import build
+from tiler.core.config import load_config
 
 
 def run(module, *args):
@@ -19,19 +20,30 @@ def run(module, *args):
     return r.stdout
 
 
-@pytest.fixture(scope="module")
-def project(tmp_path_factory):
-    folder = tmp_path_factory.mktemp("map")
-    build, prep = make_project(folder, n_workers=2)      # 2: also covers the "spawn" workers re-importing the module
-    run("tiler.core.prep_inputs", prep)
-    return folder, build, prep
+def project(folder, **kw):
+    build_cfg, prep_cfg = make_project(folder, **kw)
+    run("tiler.core.prep_inputs", prep_cfg)
+    return build_cfg, prep_cfg
 
 
-def test_prep_outputs(project):
-    folder, _, prep = project
-    land = gpd.read_file(folder / "interim" / "land_mask.gpkg")
+def contents(folder):
+    """{file name: {zip entry: bytes}} of every 3mf in a folder (zip timestamps left out)."""
+    out = {}
+    for p in sorted(folder.glob("*.3mf")):
+        with zipfile.ZipFile(p) as z:
+            assert z.testzip() is None
+            out[p.name] = {n: z.read(n) for n in z.namelist()}
+    return out
+
+
+TILES = [f"tile_{i:02d}.3mf" for i in (1, 2, 3, 4)]
+
+
+def test_prep_outputs(tmp_path):
+    _, prep = project(tmp_path)
+    land = gpd.read_file(tmp_path / "interim" / "land_mask.gpkg")
     assert land.area_km2.sum() == pytest.approx(380, abs=2)
-    with rasterio.open(folder / "interim" / "dem_mosaic.tif") as before, rasterio.open(folder / "interim" / "dem.tif") as after:
+    with rasterio.open(tmp_path / "interim" / "dem_mosaic.tif") as before, rasterio.open(tmp_path / "interim" / "dem.tif") as after:
         assert after.res == (134.0, 134.0)               # 0.67 x 0.4 mm nozzle at 1 : 500,000
         assert (before.read(1) == NODATA).any()
         z = after.read(1)
@@ -40,13 +52,41 @@ def test_prep_outputs(project):
     assert "Land mask: up to date" in again and "DEM: up to date" in again
 
 
-def test_build_tiles(project):
-    folder, build, _ = project
-    out = run("tiler.core.build_tiles", build)
+def test_command_line_with_workers(tmp_path):
+    cfg, _ = project(tmp_path, n_workers=2)
+    out = run("tiler.core.build_tiles", cfg)
     assert "4 built" in out and "FAILED" not in out and "NOT WATERTIGHT" not in out, out
-    tiles = sorted((folder / "tiles").glob("*.3mf"))
-    assert [t.name for t in tiles] == [f"tile_{i:02d}.3mf" for i in (1, 2, 3, 4)]
-    for t in tiles:
-        with zipfile.ZipFile(t) as z:
-            assert z.testzip() is None
-            assert any(b"paint_color" in z.read(n) for n in z.namelist() if n.endswith(".model"))
+    tiles = contents(tmp_path / "tiles")
+    assert list(tiles) == TILES
+    assert all(b"paint_color" in t["3D/3dmodel.model"] for t in tiles.values())
+
+
+def test_every_optional_feature(tmp_path, capsys):
+    """Dovetails, back marks, bullnose, mounting holes, unmapped land, layout templates, prime tower; then resume."""
+    cfg, _ = project(tmp_path, variant="full")
+    build(load_config(cfg))
+    out = capsys.readouterr().out
+    assert "4 built" in out and "WARNING" not in out, out
+    first = contents(tmp_path / "tiles")
+    assert list(first) == ["dovetail_keys.3mf"] + TILES
+    assert b'name" value="marks"' in first["tile_01.3mf"]["Metadata/model_settings.config"]
+    assert (tmp_path / "layout_templates.3mf").exists()
+    build(load_config(cfg))
+    assert "4 already built" in capsys.readouterr().out
+    assert contents(tmp_path / "tiles") == first
+
+
+def test_projects_do_not_affect_each_other(tmp_path):
+    """Build A, then B (other scale and settings), then A again from scratch, in ONE process: both A builds must be identical."""
+    a, _ = project(tmp_path / "a")
+    b, _ = project(tmp_path / "b", overrides={"print": {"PRINT_SIZE_MM": 60.0}, "terrain": {"BASE_MM": 6.0}, "marks": {"MARKS_ENABLED": True}})
+    cfg_a, cfg_b = load_config(a), load_config(b)
+    assert (cfg_a.SCALE, cfg_b.SCALE) == pytest.approx((500_000, 666_667), rel=1e-5)
+    build(cfg_a)
+    first = contents(tmp_path / "a" / "tiles")
+    build(cfg_b)
+    for t in (tmp_path / "a" / "tiles").glob("*.3mf"):
+        t.unlink()
+    build(cfg_a)
+    assert contents(tmp_path / "a" / "tiles") == first
+    assert contents(tmp_path / "b" / "tiles") != first

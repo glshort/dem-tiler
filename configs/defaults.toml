@@ -1,6 +1,6 @@
 # Tiler defaults (tiler/core/build_tiles.py), the same for every project.
 #
-# - Not used directly: copy it to projects/<name>.toml and fill in the empty ("") values: the paths, CRS and PRINT_SIZE_MM.
+# - Not used directly: copy it to projects/<name>/project.toml and fill in the empty ("") values: the paths, CRS and PRINT_SIZE_MM.
 #   (Step 4 of the plan will load it underneath the project file, so a project only has to list what differs.)
 # - Relative paths are resolved against THIS file's folder (not the current directory).
 # - Key names match the old constants in the script, so you can search for them.
