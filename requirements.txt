@@ -28,5 +28,10 @@ pyparsing==3.3.3
 python-dateutil==4.0.0
 tzdata==2026.6
 
+# the app (tiler/ui); the core doesn't need these
+PySide6-Essentials==6.12.1
+shiboken6==6.12.1
+tomlkit==0.15.3
+
 # tests
 pytest==9.2.0

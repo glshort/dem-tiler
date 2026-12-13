@@ -1,9 +1,14 @@
 """Loading and checking project files."""
 import pickle
+import re
+import zipfile
 
+import numpy as np
 import pytest
+from shapely.geometry import box
 
 from synthetic import ROOT, make_project
+from tiler.core.build_tiles import dual_zone_x, find_prime_tower_spot, write_bambu_project
 from tiler.core.config import load_config, read_toml
 
 
@@ -33,12 +38,34 @@ def test_read_only_and_picklable(tmp_path):
     ("colours", "OUTPUT_FORMAT", "obj", "OUTPUT_FORMAT"),
     ("land_modifier", "LAND_BASE_FILAMENT", 0, "LAND_BASE_FILAMENT"),
     ("land_modifier", "MODIFIER_ABOVE_SEA_MM", 0.5, "MODIFIER_ABOVE_SEA_MM"),
+    ("plate_fitting", "DUAL_X_MM", 60, "DUAL_X_MM"),
     ("top_edge", "BULLNOSE_ROWS", 1, "BULLNOSE_ROWS"),
     ("terrain", "TYPO_KEY", 1, "unknown keys"),
 ])
 def test_bad_values_stop_with_a_message(tmp_path, section, key, value, message):
     with pytest.raises(SystemExit, match=message):
         load(tmp_path, **{section: {key: value}})
+
+
+def test_tiles_are_centred_where_both_nozzles_reach(tmp_path):
+    """H2C: 25 to 325 mm on a 330 mm bed. Without DUAL_X_MM the zone is centred on the bed, as on the H2D."""
+    fitting = {"BED_W_MM": 330.0, "DUAL_W_MM": 300.0, "DUAL_X_MM": 25.0}
+    cfg = load(tmp_path / "a", plate_fitting=fitting)
+    tile = box(50, 40, 300, 290)                                       # centred in that zone, with too little room beside it for the tower
+    x, y, dx, dy = find_prime_tower_spot(cfg, [tile], 330, 320, "t", 35, 45, 8, movable={0})
+    assert dual_zone_x(cfg, 330) == (25, 325) and 30 <= x and x + 35 <= 320
+    assert 25 <= 50 + dx and 300 + dx <= 325
+    assert dual_zone_x(load(tmp_path / "b"), 350) == (25, 325)
+
+    cfg = load(tmp_path / "c", plate_fitting={**fitting, "PRIME_TOWER_AUTOPLACE": False})
+    V = np.array([(0, 0, 0), (250, 0, 0), (250, 250, 0), (0, 250, 0), (0, 0, 10), (250, 0, 10), (250, 250, 10), (0, 250, 10)], dtype=np.float32)
+    F = np.array([(0, 2, 1), (0, 3, 2)])
+    for is_tile, left in ((True, 50), (None, 40)):                     # a key or template only needs one nozzle: centred on the bed
+        path = tmp_path / "plate.3mf"
+        write_bambu_project(cfg, path, [{"name": "p", "items": [{"name": "i", "load": lambda: (V, F, is_tile)}]}], 330, 320, bar_label=None)
+        with zipfile.ZipFile(path) as z:
+            xml = z.read("3D/3dmodel.model").decode()
+        assert float(re.search(r'<item [^>]*transform="([^"]+)"', xml)[1].split()[9]) == left
 
 
 def test_shipped_configs_have_every_key():

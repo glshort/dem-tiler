@@ -34,6 +34,7 @@ OPTIONAL_KEYS = (                  # may be omitted in the file -> None (or the 
     "SURFACE_ICE_PATH", "LAND_MASK_PATH", "SURFACE_WATER_PATH", "SURFACE_WATER_FILAMENT", "PAINT_LEAF_MM", "PAINT_MAX_DEPTH",
     "SURFACE_WATER_MIN_WIDTH_MM", "BULLNOSE_ENABLED", "UNMAPPED_PATH", "UNMAPPED_FILAMENT", "SURFACE_ICE_FILAMENT",
     "ALL_VEG_PATH", "ALL_VEG_FILAMENT", "FOREST_PATH", "FOREST_FILAMENT", "WALL_COLOR_DEPTH_MM", "KEYS_PLATE_WIDTH_MM",
+    "TARGET_PRINTER", "DUAL_X_MM",
 )
 PATH_KEYS = (                      # relative paths are resolved against the config file's folder
     "DEM_PATH", "GRID_PATH", "OCEAN_PATH", "OVERHANG_PATH", "OUTPUT_FOLDER", "BAMBU_TEMPLATE_3MF", "TEMPLATES_3MF",
@@ -111,6 +112,9 @@ def _is_slot(x):
 
 def _check(v):
     """Stop with a clear message on values that cannot work."""
+    x = v["DUAL_X_MM"]
+    if x is not None and not (isinstance(x, (int, float)) and 0 <= x <= v["BED_W_MM"] - v["DUAL_W_MM"]):
+        raise SystemExit("config: DUAL_X_MM must be a number from 0 to BED_W_MM - DUAL_W_MM (or omit it: centred on the bed).")
     if v["OUTPUT_FORMAT"] not in ("3mf", "stl"):
         raise SystemExit(f"config: OUTPUT_FORMAT must be '3mf' or 'stl', got {v['OUTPUT_FORMAT']!r} (the 'stl_pair' sea/land split no longer exists).")
     if not (isinstance(v["PAINT_MAX_DEPTH"], int) and 0 <= v["PAINT_MAX_DEPTH"] <= 12):

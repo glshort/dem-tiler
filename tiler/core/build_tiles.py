@@ -1338,14 +1338,21 @@ def _item_tf(r, ox, oy, dx, dy):
             f"{ox + px - mnx:.4f} {oy + py - mny:.4f} {-lo[2]:.4f}")
 
 
+def dual_zone_x(cfg, bed_w):
+    """(left, right) edge of the dual-nozzle zone on the plate: centred on the bed unless DUAL_X_MM says where it starts."""
+    if cfg.DUAL_X_MM is None:
+        return (bed_w - cfg.DUAL_W_MM) / 2.0, (bed_w + cfg.DUAL_W_MM) / 2.0
+    return cfg.DUAL_X_MM, cfg.DUAL_X_MM + cfg.DUAL_W_MM
+
+
 def find_prime_tower_spot(cfg, footprints, bed_w, bed_d, label, w, d, clearance, quiet=False, movable=()):
     """Lower-left corner (plate-local mm) of a w x d prime-tower box (clearance = brim + gap) inside the dual-nozzle zone that stays clear of every
     footprint polygon, as near as possible to PRIME_TOWER_CORNER. footprints[k] with k in `movable` (the tiles) may be slid sideways, staying
     inside the dual-nozzle zone, if that is the only way to clear the tower; the smallest such shift is used.
     Returns (x, y, dx, dy): tower corner and the shift to apply to the movable footprints. If nothing is clear, returns the spot
     farthest from the footprints with no shift."""
-    zx0 = (bed_w - cfg.DUAL_W_MM) / 2.0 + cfg.PLATE_MARGIN_MM
-    zx1 = (bed_w + cfg.DUAL_W_MM) / 2.0 - cfg.PLATE_MARGIN_MM
+    dual_x0, dual_x1 = dual_zone_x(cfg, bed_w)
+    zx0, zx1 = dual_x0 + cfg.PLATE_MARGIN_MM, dual_x1 - cfg.PLATE_MARGIN_MM
     zy0, zy1 = cfg.PLATE_MARGIN_MM, cfg.DUAL_D_MM - cfg.PLATE_MARGIN_MM
     xs = np.arange(zx0, zx1 - w + 1e-6, 2.5)
     ys = np.arange(zy0, zy1 - d + 1e-6, 2.5)
@@ -1367,7 +1374,7 @@ def find_prime_tower_spot(cfg, footprints, bed_w, bed_d, label, w, d, clearance,
     shifts = [(0.0, 0.0)]
     if cfg.TILE_SHIFT_FOR_TOWER and mov:
         bx0, by0, bx1, by1 = shapely.total_bounds(shapely.union_all(mov))
-        lim_x0, lim_x1 = (bed_w - cfg.DUAL_W_MM) / 2.0 - bx0, (bed_w + cfg.DUAL_W_MM) / 2.0 - bx1     # allowed dx range (<= 0 .. >= 0)
+        lim_x0, lim_x1 = dual_x0 - bx0, dual_x1 - bx1     # allowed dx range (<= 0 .. >= 0)
         lim_y0, lim_y1 = (bed_d - cfg.DUAL_D_MM) / 2.0 - by0, (bed_d + cfg.DUAL_D_MM) / 2.0 - by1
         st = cfg.TILE_SHIFT_STEP_MM
         dxv = sorted({round(v, 6) for v in list(np.arange(0.0, lim_x1 + 1e-9, st)) + list(-np.arange(0.0, -lim_x0 + 1e-9, st))})
@@ -1503,7 +1510,7 @@ def write_bambu_project(cfg, path, plates, bed_w, bed_d, template=None, profile=
                     if it.get("force_ang") is not None and (ex > zw or ey > zd):
                         warn(f"{it['name']} is {ex:.1f} x {ey:.1f} mm after matching its tile's turn, larger than the {zw:g} x {zd:g} mm {zone_name}")
                     mnx, mny, _, _ = _rot_bounds(hull_xy, ang)
-                    px, py = it.get("place") or ((bed_w - ex) / 2.0, (bed_d - ey) / 2.0)
+                    px, py = it.get("place") or (((sum(dual_zone_x(cfg, bed_w)) if tile_obj else bed_w) - ex) / 2.0, (bed_d - ey) / 2.0)
                     c_, s_ = _rot_cs(ang)
                     pts = np.column_stack([c_ * hull_xy[:, 0] - s_ * hull_xy[:, 1] + px - mnx,
                                            s_ * hull_xy[:, 0] + c_ * hull_xy[:, 1] + py - mny])
@@ -2336,7 +2343,7 @@ def plate_fit_signature(cfg):
     """Everything the plate fitting depends on; when it changes, existing tile files are re-fitted (not rebuilt)."""
     tpl = cfg.BAMBU_TEMPLATE_3MF if cfg.BAMBU_TEMPLATE_3MF and os.path.exists(cfg.BAMBU_TEMPLATE_3MF) else None
     return repr(("plate-fit-v2-any-angle", file_bytes_id(tpl) if tpl else None, cfg.BAMBU_APP_VERSION, cfg.BED_W_MM, cfg.BED_D_MM,
-                 cfg.DUAL_W_MM, cfg.DUAL_D_MM, cfg.PRIME_TOWER_AUTOPLACE, cfg.PRIME_TOWER_DEPTH_MM, cfg.PRIME_TOWER_GAP_MM, cfg.PRIME_TOWER_CORNER,
+                 cfg.DUAL_W_MM, cfg.DUAL_D_MM, cfg.DUAL_X_MM, cfg.PRIME_TOWER_AUTOPLACE, cfg.PRIME_TOWER_DEPTH_MM, cfg.PRIME_TOWER_GAP_MM, cfg.PRIME_TOWER_CORNER,
                  cfg.TILE_SHIFT_FOR_TOWER, cfg.TILE_SHIFT_STEP_MM, cfg.ROTATE_FOR_BALANCE, cfg.ROTATE_MIN_GAIN_MM, cfg.PLATE_MARGIN_MM))
 
 

@@ -1,7 +1,8 @@
-# Tiler defaults (tiler/core/build_tiles.py), the same for every project.
+# Tiler defaults: what a new project's project.toml starts with (the app copies it; by hand: copy it to projects/<name>/project.toml).
 #
-# - Not used directly: copy it to projects/<name>/project.toml and fill in the empty ("") values: the paths, CRS and PRINT_SIZE_MM.
-#   (Step 4 of the plan will load it underneath the project file, so a project only has to list what differs.)
+# Tiler configuration (tiler/core/build_tiles.py).
+#
+# - Fill in the empty ("") values the map needs: the paths, CRS and PRINT_SIZE_MM.
 # - Relative paths are resolved against THIS file's folder (not the current directory).
 # - Key names match the old constants in the script, so you can search for them.
 # - TOML has no "None": for keys marked "omit = off", delete or comment out the line.
@@ -172,11 +173,13 @@ SURFACE_WATER_MIN_WIDTH_MM = 0.0   # parts of the water polygons narrower than t
 # Changing anything in this section or re-saving BAMBU_TEMPLATE_3MF re-fits the existing tile files on the next run (fast: the
 # geometry and paint are reused, nothing is rebuilt).
 [plate_fitting]
+TARGET_PRINTER = "H2D"             # only a label for the app, which fills in the sizes below when you pick a printer there
 BED_W_MM = 350.0                   # fallback bed size, used only when the template has no printable_area (H2D: 350 x 320 mm)
 BED_D_MM = 320.0
 DUAL_W_MM = 300.0                  # width of the zone BOTH nozzles can reach (H2D: 300 x 320 of the 350 x 320 bed). Tiles use two
 DUAL_D_MM = 320.0                  # filaments (sea + land), so each must fit this zone; it is turned to whatever angle fits best.
-                                   # The zone is assumed centred on the bed (H2D: 25 mm unreachable-by-both strip on each side).
+DUAL_X_MM = ""                     # where that zone starts, from the bed's left edge; "" or omit = centred on the bed (H2D: 25 mm on each side).
+                                   # One-nozzle printers: the zone is the whole bed
 
 # Prime tower: whether it is enabled, its width and its brim come from the template (enable_prime_tower, prime_tower_width,
 # prime_tower_brim_width) and are never overridden here. The script only moves it (wipe_tower_x / wipe_tower_y, per plate).
