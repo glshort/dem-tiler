@@ -307,7 +307,7 @@ def stage_land_mask(C, force):
 
 
 # ---------------------------------------------------------------- stage 2: DEM
-DEM_VERSION = "dem-v1"
+DEM_VERSION = "dem-v3"
 CHUNK = 2048                       # cells per side of a processing window
 
 
@@ -375,7 +375,8 @@ def stage_dem(C, force):
                      f"no sharper than the source there")
             vrts.append(WarpedVRT(s, crs=rcrs, transform=transform, width=W, height=H,
                                   resampling=C["_RESAMPLING"], src_nodata=s.nodata if s.nodata is not None else nd,
-                                  nodata=nd, dtype="float32"))
+                                  nodata=nd, dtype="float32",
+                                  tolerance=0.001))  # cells; GDAL's default (0.125) moves the terrain by metres, differently per window
             counts.append(0)
             detail(f"    {os.path.basename(p)}: EPSG {s.crs.to_epsg()}, {s.res[0]:g} m cells, nodata {s.nodata}")
         tmp = str(mosaic_path) + ".part.tif"
@@ -403,13 +404,17 @@ def stage_dem(C, force):
 
     # ---- 2) fill no-data holes inside the land mask (+ margin + extra masks)
     with step("Rasterizing the fill area"):
-        region_geom = gpd.read_file(land_path).to_crs(crs).geometry.union_all()
+        geoms = list(shapely.get_parts(gpd.read_file(land_path).to_crs(crs).geometry.values))
         for p in C["DEM_FILL_EXTRA_MASKS"]:
-            g, _ = read_union(p, crs)
-            region_geom = region_geom.union(g)
+            geoms += list(shapely.get_parts(read_union(p, crs)[0]))
+        shps = [g for g in geoms if not g.is_empty]
         if C["DEM_FILL_MARGIN_KM"] > 0:
-            region_geom = region_geom.buffer(C["DEM_FILL_MARGIN_KM"] * 1000.0, join_style=2)
-        region = rasterize([(region_geom, 1)], out_shape=(H, W), transform=transform, fill=0, dtype="uint8").astype(bool)
+            # simplified first: buffering a full-detail coastline takes many minutes, and a tenth of a cell doesn't show here
+            grown = shapely.buffer(shapely.simplify(np.array(shps, dtype=object), res / 10.0),
+                                   C["DEM_FILL_MARGIN_KM"] * 1000.0, join_style="round")
+            shps += [g for g in grown if not g.is_empty]
+        region = (rasterize([(g, 1) for g in shps], out_shape=(H, W), transform=transform, fill=0, dtype="uint8").astype(bool)
+                  if shps else np.zeros((H, W), dtype=bool))
     dist_px = max(1, int(math.ceil(C["DEM_FILL_MAX_DIST_KM"] * 1000.0 / res)))
     halo = dist_px + int(C["DEM_FILL_SMOOTHING"]) + 2     # a filled cell only depends on cells this close: chunks match at their seams
     filled_all = np.zeros((H, W), dtype=bool)
