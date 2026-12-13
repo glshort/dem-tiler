@@ -7,6 +7,7 @@ import geopandas as gpd
 import numpy as np
 import pytest
 import rasterio
+import rasterio.features
 
 from synthetic import NODATA, ROOT, make_project
 from tiler.core.build_tiles import build
@@ -45,9 +46,16 @@ def test_prep_outputs(tmp_path):
     assert land.area_km2.sum() == pytest.approx(380, abs=2)
     with rasterio.open(tmp_path / "interim" / "dem_mosaic.tif") as before, rasterio.open(tmp_path / "interim" / "dem.tif") as after:
         assert after.res == (134.0, 134.0)               # 0.67 x 0.4 mm nozzle at 1 : 500,000
-        assert (before.read(1) == NODATA).any()
-        z = after.read(1)
-        assert np.isfinite(z).all() and (z != NODATA).all()
+        raw, z = before.read(1), after.read(1)
+        assert (raw == NODATA).any()
+        border = gpd.read_file(tmp_path / "ocean_border.gpkg").geometry
+        in_border = rasterio.features.geometry_mask(border, z.shape, after.transform, invert=True)
+        assert np.isfinite(z).all() and ((z != NODATA) == in_border).all()       # clipped by cell centre, no holes left
+        on_land = rasterio.features.geometry_mask(land.geometry, z.shape, after.transform, invert=True)
+        assert (z[in_border & ~on_land] == 0).all()      # sea
+        known = on_land & (raw != NODATA)
+        assert (z[known] == raw[known]).all()            # real data untouched
+        assert (z[on_land & (raw == NODATA)] > 0).all()  # hole on the slope filled
     again = run("tiler.core.prep_inputs", prep)
     assert "Land mask: up to date" in again and "DEM: up to date" in again
 

@@ -27,17 +27,17 @@ LAND_CLIP_PAD_KM = 20.0            # clip to the ocean border grown by this much
 
 
 # ---------------------------------------------------------------- stage 2: DEM
-# Source rasters -> warped onto one north-up grid in CRS (cell edges on multiples of the cell size, covering the ocean border + pad).
-# Several sources: the first one with data wins per cell, later ones fill its gaps (e.g. ArcticDEM first, then a Canada DEM).
-# Then no-data holes inside the land mask (+ DEM_FILL_MARGIN_KM, + any DEM_FILL_EXTRA_MASKS) are filled by interpolation from
-# their edges, out to DEM_FILL_MAX_DIST_KM. Holes bigger than that stay empty and are reported.
-# Output: interim/dem_mosaic.tif (before filling), interim/dem.tif (filled), interim/dem_debug.gpkg (filled / still empty areas).
+# 1. Source rasters -> warped onto one north-up grid in CRS (cell edges on multiples of the cell size, covering the ocean border).
+#    Several sources: the first one with data wins per cell, later ones fill its gaps.
+# 2. Clipped to the ocean border: no data outside it.
+# 3. Everything outside the land mask (interim/land_mask.gpkg) and the DEM_EXTRA_LAND_MASKS becomes 0 m (sea).
+# 4. The holes that are left (all on land) are filled by interpolation from their edges (GDAL FillNodata), out to
+#    DEM_FILL_MAX_DIST_KM. Cells farther than that from any data stay empty and are reported.
+# Output: interim/dem_mosaic.tif (after step 1), interim/dem.tif (finished), interim/dem_debug.gpkg (filled / still empty areas).
 [dem]
 DEM_SOURCES = ["sources/arcticdem_v4.1_100m.tif"]   # first = highest priority
 # DEM_RES_M = 500.0                # fixed output cell size (m); omit = from the print size and nozzle in project.toml (the usual way)
 DEM_RESAMPLING = "average"         # average (best when coarsening), bilinear, cubic, nearest, ...
-DEM_PAD_KM = 20.0                  # output covers the ocean border grown by this much
+DEM_EXTRA_LAND_MASKS = ["unmapped_mask.gpkg"]   # land besides the land mask: Canada. [] = none
 DEM_FILL_MAX_DIST_KM = 25.0        # fill holes up to this far from the nearest data
 DEM_FILL_SMOOTHING = 5             # smoothing passes over the filled cells (GDAL FillNodata); 0 = none (leaves streaks in big holes)
-DEM_FILL_MARGIN_KM = 2.0           # also fill this far outside the land mask (the tiler continues the coast a few cells out to sea)
-DEM_FILL_EXTRA_MASKS = ["unmapped_mask.gpkg"]   # more polygons to fill inside: Canada (ArcticDEM has a 54 x 56 km hole near 58.6 N, 133.1 W)

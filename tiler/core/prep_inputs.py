@@ -42,12 +42,11 @@ from tiler.core.common import parse_crs, crs_label, check_print_settings, print_
 _REQUIRED = {
     "general": ("BUILD_CONFIG", "INTERIM_FOLDER"),
     "land_mask": ("LAND_SOURCE", "LAND_MIN_ISLAND_KM2", "LAND_FILL_HOLES_KM2", "LAND_CLIP_PAD_KM"),
-    "dem": ("DEM_SOURCES", "DEM_RESAMPLING", "DEM_PAD_KM", "DEM_FILL_MAX_DIST_KM", "DEM_FILL_SMOOTHING",
-            "DEM_FILL_MARGIN_KM", "DEM_FILL_EXTRA_MASKS"),
+    "dem": ("DEM_SOURCES", "DEM_RESAMPLING", "DEM_EXTRA_LAND_MASKS", "DEM_FILL_MAX_DIST_KM", "DEM_FILL_SMOOTHING"),
 }
 _OPTIONAL = ("VERBOSE", "LAND_SOURCE_LAYER", "DEM_RES_M")
 _PATH_KEYS = ("BUILD_CONFIG", "INTERIM_FOLDER", "LAND_SOURCE")
-_PATH_LIST_KEYS = ("DEM_SOURCES", "DEM_FILL_EXTRA_MASKS")
+_PATH_LIST_KEYS = ("DEM_SOURCES", "DEM_EXTRA_LAND_MASKS")
 
 
 # ---------------------------------------------------------------- config
@@ -307,14 +306,14 @@ def stage_land_mask(C, force):
 
 
 # ---------------------------------------------------------------- stage 2: DEM
-DEM_VERSION = "dem-v3"
+DEM_VERSION = "dem-v4"
 CHUNK = 2048                       # cells per side of a processing window
 
 
 def dem_grid(C):
-    """(transform, width, height) of the output grid: cell edges on multiples of DEM_RES_M, covering the ocean border + pad."""
+    """(transform, width, height) of the output grid: cell edges on multiples of DEM_RES_M, covering the ocean border."""
     res = float(C["DEM_RES_M"])
-    x0, y0, x1, y1 = ocean_border(C).buffer(C["DEM_PAD_KM"] * 1000.0, join_style=2).bounds
+    x0, y0, x1, y1 = ocean_border(C).bounds
     x0, y0 = math.floor(x0 / res) * res, math.floor(y0 / res) * res
     x1, y1 = math.ceil(x1 / res) * res, math.ceil(y1 / res) * res
     return from_origin(x0, y1, res, res), int(round((x1 - x0) / res)), int(round((y1 - y0) / res))
@@ -346,11 +345,10 @@ def stage_dem(C, force):
     land_path = folder / "land_mask.gpkg"
     if not land_path.exists():
         raise SystemExit("DEM stage needs interim/land_mask.gpkg: run the land_mask stage first")
-    params = {k: C[k] for k in ("DEM_RES_M", "DEM_RESAMPLING", "DEM_PAD_KM", "DEM_FILL_MAX_DIST_KM", "DEM_FILL_SMOOTHING",
-                                "DEM_FILL_MARGIN_KM", "CRS_WKT", "NODATA")}
+    params = {k: C[k] for k in ("DEM_RES_M", "DEM_RESAMPLING", "DEM_FILL_MAX_DIST_KM", "DEM_FILL_SMOOTHING", "CRS_WKT", "NODATA")}
     params["order"] = C["DEM_SOURCES"]                    # the priority order matters, not only the files
     sig = stage_signature("dem", DEM_VERSION, params,
-                          C["DEM_SOURCES"] + C["DEM_FILL_EXTRA_MASKS"] + [C["OCEAN_PATH"], str(land_path)])
+                          C["DEM_SOURCES"] + C["DEM_EXTRA_LAND_MASKS"] + [C["OCEAN_PATH"], str(land_path)])
     if not force and stage_is_current(C, "dem", sig, [mosaic_path, out, dbg]):
         info("DEM: up to date")
         return
@@ -402,19 +400,21 @@ def stage_dem(C, force):
     for p, n in zip(C["DEM_SOURCES"], counts):
         info(f"  {os.path.basename(p)}: {n:,} cells ({n * res * res / 1e6:,.0f} km2)")
 
-    # ---- 2) fill no-data holes inside the land mask (+ margin + extra masks)
-    with step("Rasterizing the fill area"):
+    # ---- 2) clip to the ocean border, set everything that is not land to 0 m, then fill the holes that are left (all on land)
+    def cells_in(geoms):
+        """Cells with their centre inside, like the tiler. The same rule for the border and the masks: where land runs up to the
+        border, a looser border would leave a rim of 0 m cells that drags the filled terrain down."""
+        shps = [(g, 1) for g in geoms if not g.is_empty]
+        if not shps:
+            return np.zeros((H, W), dtype=bool)
+        return rasterize(shps, out_shape=(H, W), transform=transform, fill=0, dtype="uint8").astype(bool)
+
+    with step("Rasterizing the ocean border and the land masks"):
+        border = cells_in(shapely.get_parts(ocean_border(C)))
         geoms = list(shapely.get_parts(gpd.read_file(land_path).to_crs(crs).geometry.values))
-        for p in C["DEM_FILL_EXTRA_MASKS"]:
+        for p in C["DEM_EXTRA_LAND_MASKS"]:
             geoms += list(shapely.get_parts(read_union(p, crs)[0]))
-        shps = [g for g in geoms if not g.is_empty]
-        if C["DEM_FILL_MARGIN_KM"] > 0:
-            # simplified first: buffering a full-detail coastline takes many minutes, and a tenth of a cell doesn't show here
-            grown = shapely.buffer(shapely.simplify(np.array(shps, dtype=object), res / 10.0),
-                                   C["DEM_FILL_MARGIN_KM"] * 1000.0, join_style="round")
-            shps += [g for g in grown if not g.is_empty]
-        region = (rasterize([(g, 1) for g in shps], out_shape=(H, W), transform=transform, fill=0, dtype="uint8").astype(bool)
-                  if shps else np.zeros((H, W), dtype=bool))
+        land = cells_in(geoms)
     dist_px = max(1, int(math.ceil(C["DEM_FILL_MAX_DIST_KM"] * 1000.0 / res)))
     halo = dist_px + int(C["DEM_FILL_SMOOTHING"]) + 2     # a filled cell only depends on cells this close: chunks match at their seams
     filled_all = np.zeros((H, W), dtype=bool)
@@ -425,11 +425,14 @@ def stage_dem(C, force):
             r0, c0 = max(0, win.row_off - halo), max(0, win.col_off - halo)
             r1, c1 = min(H, win.row_off + win.height + halo), min(W, win.col_off + win.width + halo)
             big = src.read(1, window=Window(c0, r0, c1 - c0, r1 - r0))
+            in_border, on_land = border[r0:r1, c0:c1], land[r0:r1, c0:c1]
+            big[~in_border] = nd
+            big[in_border & ~on_land] = 0.0
             ir, ic = win.row_off - r0, win.col_off - c0
             inner = (slice(ir, ir + win.height), slice(ic, ic + win.width))
-            reg = region[win.row_off:win.row_off + win.height, win.col_off:win.col_off + win.width]
+            whole = (slice(win.row_off, win.row_off + win.height), slice(win.col_off, win.col_off + win.width))
             z = big[inner].copy()
-            hole = (z == nd) & reg
+            hole = (z == nd) & in_border[inner]
             if hole.any():
                 valid = big != nd
                 if valid.any():
@@ -437,19 +440,19 @@ def stage_dem(C, force):
                                    smoothing_iterations=int(C["DEM_FILL_SMOOTHING"]))[inner]
                     got = hole & (f != nd)
                     z[got] = f[got]
-                    filled_all[win.row_off:win.row_off + win.height, win.col_off:win.col_off + win.width] = got
-                empty_all[win.row_off:win.row_off + win.height, win.col_off:win.col_off + win.width] = (z == nd) & reg
+                    filled_all[whole] = got
+                empty_all[whole] = (z == nd) & in_border[inner]
             dst.write(z, 1, window=win)
-            chunk_progress(i, len(windows), "Filling holes")
+            chunk_progress(i, len(windows), "Clipping and filling")
     os.replace(tmp, out)
     n_f, n_e = int(filled_all.sum()), int(empty_all.sum())
-    info(f"  filled {n_f:,} empty cells ({n_f * res * res / 1e6:,.0f} km2) inside the land mask")
+    info(f"  filled {n_f:,} empty cells ({n_f * res * res / 1e6:,.0f} km2) on land")
 
     with step(f"Writing {dbg.name}"):
         write_layers(dbg, {"filled": _mask_to_gdf(filled_all, transform, crs),
                            "still_empty": _mask_to_gdf(empty_all, transform, crs)}, crs)
     if n_e:
-        warn(f"{n_e:,} cells ({n_e * res * res / 1e6:,.0f} km2) inside the land mask are still empty: farther than "
+        warn(f"{n_e:,} cells ({n_e * res * res / 1e6:,.0f} km2) of land are still empty: farther than "
              f"DEM_FILL_MAX_DIST_KM from any data (see the still_empty layer in {dbg.name}); add a source that covers them "
              f"or raise DEM_FILL_MAX_DIST_KM")
     stage_done(C, "dem", sig)

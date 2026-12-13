@@ -123,9 +123,9 @@ def make_project(folder, n_workers=1, variant="basic", overrides=None):
         "general": {"BUILD_CONFIG": "project.toml", "INTERIM_FOLDER": "interim", "VERBOSE": False},
         "land_mask": {"LAND_SOURCE": "land_source.gpkg", "LAND_MIN_ISLAND_KM2": 0.0, "LAND_FILL_HOLES_KM2": 0.0,
                       "LAND_CLIP_PAD_KM": 20.0},
-        "dem": {"DEM_SOURCES": ["dem_source.tif"], "DEM_RESAMPLING": "average", "DEM_PAD_KM": 20.0,
-                "DEM_FILL_MAX_DIST_KM": 5.0, "DEM_FILL_SMOOTHING": 0, "DEM_FILL_MARGIN_KM": 2.0,
-                "DEM_FILL_EXTRA_MASKS": []},
+        "dem": {"DEM_SOURCES": ["dem_source.tif"], "DEM_RESAMPLING": "average",
+                "DEM_EXTRA_LAND_MASKS": ["unmapped.gpkg"] if variant == "full" else [],
+                "DEM_FILL_MAX_DIST_KM": 5.0, "DEM_FILL_SMOOTHING": 0},
     })
     return build, prep
 
