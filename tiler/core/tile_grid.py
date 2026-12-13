@@ -24,9 +24,22 @@ def _fits(g, sizes):
 
 
 def make_grid(outline, sizes, reach, small):
-    """outline -> (cells, what each cell holds of the outline), from the top left, row by row.
+    """outline -> (cells, what each cell holds of the outline), from the top left, row by row. Separate outlines (far-off islands) that fit on
+    a plate get a tile each, after the others; the biggest one always goes by rows and columns.
     sizes: what fits, see largest_tile_mm (in metres on the map); reach: how far the tiles may grow outside the outline (a rounded edge), so
     the outer cells go further out; small: pieces under this share of a full tile are joined to a neighbour where that still fits."""
+    parts = sorted(shapely.get_parts(outline), key=lambda p: -p.area)
+    alone = [p for p in parts[1:] if _fits(p.buffer(reach, join_style="mitre"), sizes)]
+    if alone:
+        cells, held = make_grid(shapely.union_all([p for p in parts if p not in alone]), sizes, reach, small)
+        for p in sorted(alone, key=lambda p: (-p.bounds[3], p.bounds[0])):
+            others = shapely.union_all([q for q in parts if q is not p]).buffer(2 * reach)
+            cell = box(*p.buffer(2 * reach).bounds)
+            if cell.intersects(others):
+                cell = p.buffer(2 * reach, join_style="mitre").difference(others)
+            cells = [c.difference(cell) if c.intersects(cell) else c for c in cells] + [cell]
+            held.append(p.buffer(reach, join_style="mitre").intersection(cell))
+        return cells, held
     whole = outline.buffer(reach, join_style="mitre")
     x0, y0, x1, y1 = whole.bounds
     best = None

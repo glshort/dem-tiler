@@ -5,7 +5,7 @@ import pytest
 import shapely
 from shapely.geometry import LineString, Point, Polygon, box
 
-from synthetic import make_project
+from synthetic import CENTRE, CRS, make_project
 from test_pipeline import run
 from tiler.core.build_tiles import build
 from tiler.core.config import load_config
@@ -76,22 +76,37 @@ def test_grid_covers_the_outline_and_fits():
     assert largest_tile_mm(50, 60, 5, 60) == []
 
 
+def test_islands_get_their_own_tiles():
+    sizes = [(290, 260), (240, 310)]
+    main, near, far = box(0, 0, 1_000, 800), Point(-80, 400).buffer(60), Point(-400, 500).buffer(100)
+    cells, held = make_grid(shapely.union_all([main, near, far]), sizes, 3, 0.1)
+    plain, _ = make_grid(main, sizes, 3, 0.1)
+    assert len(cells) == len(plain) + 2
+    for island in (near, far):
+        assert [c.covers(island) for c in cells].count(True) == 1 and sum(c.intersects(island) for c in cells) == 1
+    assert not any(c.intersects(main) for c in cells[-2:]) and shapely.union_all(cells).covers(shapely.union_all([main, near, far]).buffer(3))
+    assert sum(c.area for c in cells) == pytest.approx(shapely.union_all(cells).area) and all(len(shapely.get_parts(g)) == 1 for g in held)
+
+
 def test_map_without_border_and_grid(tmp_path):
-    """Both are made from the land, the size of the print is right, and the tiler builds from them."""
+    """Both are made from the land, the size of the print is right, and the tiler builds from them, a far-off island included."""
     cfg, prep = make_project(tmp_path, overrides={"paths": {"OCEAN_PATH": "interim/ocean_border.gpkg", "GRID_PATH": "interim/tile_grid.gpkg",
                                                             "OVERHANG_PATH": "interim/ocean_border.gpkg"},
-                                                  "plate_fitting": {"DUAL_W_MM": 70.0, "DUAL_D_MM": 60.0}})
-    for name in ("ocean_border", "tiles"):
+                                                  "plate_fitting": {"DUAL_W_MM": 100.0, "DUAL_D_MM": 90.0}})
+    for name in ("ocean_border", "tiles", "land_source"):
         (tmp_path / f"{name}.gpkg").unlink()
+    cx, cy = CENTRE
+    land = [Point(cx, cy).buffer(11_000), Point(cx - 33_000, cy).buffer(2_000)]
+    gpd.GeoDataFrame(geometry=land, crs=CRS).to_file(tmp_path / "land_source.gpkg", driver="GPKG")
     text = prep.read_text(encoding="utf-8")
     prep.write_text(text + '''
 [ocean_border]
 OCEAN_MARGIN_MM = 8.0
-OCEAN_CLOSE_GAPS_MM = 10.0
+OCEAN_CLOSE_GAPS_MM = 2.0
 OCEAN_SMOOTH_MM = 0.5
 OCEAN_SMOOTH_PASSES = 3
 OCEAN_STRAIGHT_MIN_MM = 60.0
-OCEAN_MIN_PART_PERCENT = 5.0
+OCEAN_MIN_PART_PERCENT = 0
 
 [tile_grid]
 GRID_TILE_MARGIN_MM = 2.0
@@ -102,8 +117,9 @@ GRID_JOIN_BELOW_PERCENT = 10.0
     border, grid = (gpd.read_file(tmp_path / "interim" / f"{n}.gpkg") for n in ("ocean_border", "tile_grid"))
     c = load_config(cfg)
     x0, y0, x1, y1 = border.total_bounds
-    assert (x1 - x0) / c.MM_TO_M == pytest.approx(80) and (x1 - x0 - 22_000) / 2 / c.MM_TO_M == pytest.approx(8, abs=0.5), out
+    assert (x1 - x0) / c.MM_TO_M == pytest.approx(80) and (x1 - x0 - 46_000) / 2 / c.MM_TO_M == pytest.approx(8, abs=0.5), out
     assert list(grid.tile_id) == list(range(1, len(grid) + 1)) and grid.union_all().contains(border.union_all())
+    assert len(border) == 2 and grid.geometry.iloc[-1].contains(land[1]) and not grid.geometry.iloc[:-1].intersects(land[1]).any()
     again = run("tiler.core.prep_inputs", prep)
     assert all(f"{s}: up to date" in again for s in ("Ocean border", "Land mask", "DEM", "Tile grid"))
     build(c)

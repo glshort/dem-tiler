@@ -1233,7 +1233,7 @@ def stage_water(C, force):
 
 
 # ---------------------------------------------------------------- stage 8: tile grid
-GRID_VERSION = "grid-v1"
+GRID_VERSION = "grid-v2"
 _GRID_BUILD_KEYS = ("DUAL_W_MM", "DUAL_D_MM", "PRIME_TOWER_AUTOPLACE", "PRIME_TOWER_DEPTH_MM", "PRIME_TOWER_GAP_MM", "BASE_MM")
 
 
