@@ -38,6 +38,6 @@ DEM_SOURCES = ["sources/arcticdem_v4.1_100m.tif"]   # first = highest priority
 DEM_RESAMPLING = "average"         # average (best when coarsening), bilinear, cubic, nearest, ...
 DEM_PAD_KM = 20.0                  # output covers the ocean border grown by this much
 DEM_FILL_MAX_DIST_KM = 25.0        # fill holes up to this far from the nearest data
-DEM_FILL_SMOOTHING = 0             # smoothing passes over the filled cells (GDAL FillNodata); 0 = none
+DEM_FILL_SMOOTHING = 5             # smoothing passes over the filled cells (GDAL FillNodata); 0 = none (leaves streaks in big holes)
 DEM_FILL_MARGIN_KM = 2.0           # also fill this far outside the land mask (the tiler continues the coast a few cells out to sea)
-DEM_FILL_EXTRA_MASKS = []          # more polygons to fill inside, e.g. ["unmapped_mask.gpkg"] until the Canada stage exists
+DEM_FILL_EXTRA_MASKS = ["unmapped_mask.gpkg"]   # more polygons to fill inside: Canada (ArcticDEM has a 54 x 56 km hole near 58.6 N, 133.1 W)
