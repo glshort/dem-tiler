@@ -16,6 +16,7 @@ from tiler.core import prep_inputs
 from tiler.core.config import load_config, read_toml
 from tiler.core.prep_inputs import load_config as load_prep_config
 from tiler.ui.main_window import MainWindow
+from tiler.ui.preview import LAYERS
 from tiler.ui.printers import PRINTERS, current_printer
 from tiler.ui.project import MADE_UNLESS_GIVEN, OPTIONAL_STAGES, STAGE_RESULTS, Project, ProjectError, list_projects
 from tiler.ui.stages import STAGES
@@ -485,6 +486,45 @@ def test_preview(window, prep_tab):
     view.refresh()
     tab.wait(lambda: not view.busy)
     assert "Tile grid can't be shown" in view.note.text() and "tile_grid" not in view.items
+
+
+def test_preview_follows_a_run(window, prep_tab):
+    """Layers that are made anew are hidden, still ticked and marked; each one is back as soon as its stage is done."""
+    tab, view = prep_tab, prep_tab.preview
+    for name in ("ice", "water"):
+        view.boxes[name].setChecked(True)
+    tab.run()
+    tab.wait(lambda: tab.idle() and not view.busy)
+    assert {"land_mask", "ice", "water"} <= set(view.items)
+
+    def look():
+        """(state of the marks, what is shown), for every moment of a run"""
+        marks = {la.name: view._state(la) for la in LAYERS if view._state(la)}
+        shown = {n for n, i in view.items.items() if i.isVisible()}
+        assert not shown & set(marks) and all(view.boxes[n].isChecked() for n in ("land_mask", "ice", "water", "tile_grid"))
+        moments.append((marks, shown))
+        return tab.idle() and not view.busy
+    moments = []
+    select(tab, "ice")
+    tab.fields["ICE_MIN_AREA_KM2"].setValue(1)                       # one layer out of date: the others stay
+    tab.run()
+    tab.wait(look)
+    assert any(m == {"ice": "running"} for m, _ in moments) and all(set(m) <= {"ice"} for m, _ in moments)
+    assert all({"land_mask", "water", "tile_grid"} <= shown for _, shown in moments) and "ice" in moments[-1][1]
+
+    moments.clear()
+    select(tab, "land_mask")
+    tab.fields["LAND_CLIP_PAD_KM"].setValue(19)                      # everything depends on it; the own border and grid are never hidden
+    tab.run()
+    tab.wait(look)
+    assert any(m.get("land_mask") == "running" and m.get("water") == "waiting" for m, _ in moments)
+    assert any("land_mask" in shown and m.get("water") for m, shown in moments)       # back before the run is over
+    assert all({"ocean_border", "tile_grid"} <= shown for _, shown in moments) and {"land_mask", "ice", "water"} <= moments[-1][1]
+
+    tab.run("water")
+    tab.wait(lambda: view.making == "water")
+    tab.stop_clicked()
+    assert view.items["water"].isVisible() and not view.to_make and not view._spin.isActive()
 
 
 def test_open_a_result(window, prep_tab, monkeypatch, tmp_path):

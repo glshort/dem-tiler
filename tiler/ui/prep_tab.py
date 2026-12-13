@@ -540,18 +540,29 @@ class PrepTab(QWidget):
                 return
             args += ["--overwrite-edits-of", ",".join(replaced)]
         self._at = None
-        self.preview.pause()
+        self.preview.run_starts(stages if stage else self._will_run(stages))
         self._run = p = PrepProcess(self.project.folder / FILES["prep"], ["--only", ",".join(stages), *args], self)
         p.text.connect(self._say)
         p.event.connect(self._progress)
         p.ended.connect(self._run_ended)
         p.start()
 
+    def _will_run(self, stages):
+        """Those that get a new result in a run of everything: what is out of date, and what is made from that."""
+        out = []
+        for name in stages:
+            stage, status = BY_NAME[name], self.status[name]
+            kept = status["edited"] and stage.meant_to_be_edited
+            if not kept and (status["state"] != "current" or any(a in out for a in stage.after)):
+                out.append(name)
+        return out
+
     def _progress(self, event):
         if event["event"] == "stage":
             if self._at:
                 self._show_item(self.items[self._at], "current", "done")
             stage = BY_NAME[event["stage"]]
+            self.preview.stage_starts(stage.name, self._at)
             self._at = stage.name
             self._show_item(self.items[stage.name], "running", "running...")
             self.progress_text.setText(stage.label)
@@ -568,7 +579,7 @@ class PrepTab(QWidget):
         if not ok:
             self._say("\nStopped by an error, see above.\n")
         self._say("\n")
-        self.preview.resume()
+        self.preview.run_ends()
         self._show_running()
         self.check()
 
@@ -586,7 +597,7 @@ class PrepTab(QWidget):
                 p.stop()
                 p.deleteLater()
         self._check = self._run = self._todo = None
-        self.preview.resume()
+        self.preview.run_ends()
         self._show_running()
 
     def _say(self, text):

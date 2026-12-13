@@ -13,7 +13,7 @@ import geopandas as gpd
 import numpy as np
 import rasterio
 import shapely
-from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QTransform
 from PySide6.QtWidgets import (QCheckBox, QGraphicsPathItem, QGraphicsPixmapItem, QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView,
                                QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget)
@@ -117,6 +117,24 @@ def _stamp(path):
     return tuple(out)
 
 
+def _swatch(layer, state="", angle=0):
+    """The square next to a layer's name: its colour; only the outline while its stage waits for its turn, a turning arc while it runs."""
+    colour = QColor(layer.fill or layer.line or "#8a8a8a")
+    pixmap = QPixmap(12, 12)
+    pixmap.fill(Qt.GlobalColor.transparent if state else colour)
+    if state:
+        painter = QPainter(pixmap)
+        if state == "running":
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(QPen(QColor("#2f7fd6"), 2))
+            painter.drawArc(2, 2, 8, 8, -angle * 16, 270 * 16)
+        else:
+            painter.setPen(QPen(colour, 2))
+            painter.drawRect(1, 1, 10, 10)
+        painter.end()
+    return pixmap
+
+
 # ---------------------------------------------------------------- map
 class MapView(QGraphicsView):
     """Drag to move, wheel to zoom."""
@@ -167,7 +185,9 @@ class Preview(QWidget):
         super().__init__()
         self.project, self.crs, self.interim = None, None, None
         self.items, self.jobs, self.errors = {}, {}, {}             # by layer name; job = what the layer on screen was read from
-        self.paused = False
+        self.to_make, self.making = set(), None                     # stages of the run that aren't finished; the one running now
+        self._angle, self._spin = 0, QTimer(self, interval=80)
+        self._spin.timeout.connect(self._turn)
         self._pool = ThreadPoolExecutor(1)
         self._copying = threading.Lock()
         self.loaded.connect(self._loaded)
@@ -178,9 +198,7 @@ class Preview(QWidget):
         rows = [QHBoxLayout(), QHBoxLayout()]
         for layer in sorted(LAYERS, key=lambda la: not la.shown):
             box = self.boxes[layer.name] = QCheckBox(layer.label)
-            swatch = QPixmap(12, 12)
-            swatch.fill(QColor(layer.fill or layer.line or "#8a8a8a"))
-            box.setIcon(swatch)
+            box.setIcon(_swatch(layer))
             box.setChecked(layer.shown)
             box.toggled.connect(lambda _on: self.refresh())
             rows[0 if layer.shown else 1].addWidget(box)
@@ -202,6 +220,7 @@ class Preview(QWidget):
     def show_project(self, project):
         self.project = project
         self.view.fitted = True
+        self.to_make, self.making = set(), None
         for layer in LAYERS:
             self._drop(layer.name)
         self.refresh()
@@ -219,23 +238,33 @@ class Preview(QWidget):
         for layer in LAYERS:
             box, path = self.boxes[layer.name], self._file(layer)
             there = path is not None and path.is_file()
-            box.setEnabled(there)
-            box.setToolTip(str(path) if there else "Not made yet" if path else "Not used in this project")
+            state = self._state(layer)
+            box.setEnabled(there or bool(state))
+            box.setToolTip({"running": "Being made now", "waiting": "Will be made in this run"}.get(state) or
+                           (str(path) if there else "Not made yet" if path else "Not used in this project"))
+            box.setIcon(_swatch(layer, state, self._angle))
             if not there or self.crs is None:
                 self._drop(layer.name)
                 continue
             job = (layer, path, self.crs, _stamp(path), self.project.get("TILE_ID_FIELD") if layer.name == "tile_grid" else None)
             if self.jobs.get(layer.name) != job:
-                if box.isChecked() and self.isVisible() and not self.paused:
+                if box.isChecked() and self.isVisible() and not state:
                     self.jobs[layer.name] = job
                     self.errors.pop(layer.name, None)
                     self._pool.submit(self._read, job)
             if layer.name in self.items:
-                self.items[layer.name].setVisible(box.isChecked())
+                self.items[layer.name].setVisible(box.isChecked() and not state)
         self._show_note()
 
     def _file(self, layer):
         return self.project.to_path(self.project.get(layer.key)) if self.project else None
+
+    def _state(self, layer):
+        """running or waiting if the run on its way will make this layer anew, else empty. A file of the user's own isn't made by any stage."""
+        path = self._file(layer)
+        if layer.name not in self.to_make or path is None or path.resolve().parent != self.interim:
+            return ""
+        return "running" if layer.name == self.making else "waiting"
 
     def _drop(self, name):
         self.jobs.pop(name, None)
@@ -266,15 +295,40 @@ class Preview(QWidget):
         return any(job != self._done(name) for name, job in self.jobs.items())
 
     # ---------------------------------------------------------------- around a prep run
-    def pause(self):
-        """Before a run: on Windows a file that is being read can't be replaced."""
-        self.paused = True
+    def run_starts(self, stages):
+        """Hide what these stages are going to make, and leave those files alone: on Windows a file that is being read can't be replaced."""
+        self.to_make, self.making = set(stages), None
         with self._copying:                                         # at most a file being copied
             pass
-
-    def resume(self):
-        self.paused = False
+        self._spin.start()
         self.refresh()
+
+    def stage_starts(self, stage, finished=None):
+        """The run got to the next stage; the one before, `finished`, has its result in place."""
+        self.making = stage
+        self._finish([finished])
+        self.refresh()
+
+    def run_ends(self):
+        self._spin.stop()
+        finished, self.making = list(self.to_make), None
+        self._finish(finished)
+        self.refresh()
+
+    def _finish(self, stages):
+        for layer in LAYERS:
+            if layer.name in stages and layer.name in self.to_make:
+                self.to_make.remove(layer.name)
+                path = self._file(layer)
+                if path is not None and layer.name in self.jobs and self.jobs[layer.name][3] != _stamp(path):
+                    self._drop(layer.name)                          # the old one doesn't come back while the new one is read
+        self.to_make.difference_update(stages)
+
+    def _turn(self):
+        self._angle = (self._angle + 30) % 360
+        for layer in LAYERS:
+            if self._state(layer) == "running":
+                self.boxes[layer.name].setIcon(_swatch(layer, "running", self._angle))
 
     # ---------------------------------------------------------------- reading
     def _read(self, job):
@@ -285,8 +339,9 @@ class Preview(QWidget):
                 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
                     if path.resolve().parent == self.interim:       # results of stages are read from a copy, so a run can replace them any time
                         with self._copying:
-                            if self.paused:
-                                raise InterruptedError("a run started")
+                            if layer.name in self.to_make:          # its stage is about to run: see _loaded
+                                self.loaded.emit(job, None, "")
+                                return
                             for p in (path, Path(f"{path}-wal")):
                                 if p.exists():
                                     shutil.copyfile(p, os.path.join(tmp, p.name))
@@ -303,8 +358,9 @@ class Preview(QWidget):
         layer = job[0]
         if self.jobs.get(layer.name) != job:
             return                                                  # old news
-        if error and self.paused:
-            self.jobs.pop(layer.name)                               # again after the run
+        if result is None and not error:
+            self.jobs.pop(layer.name)                               # not read because of a run: again when its stage is done
+            self.refresh()
             return
         old = self.items.pop(layer.name, None)
         if old is not None:
@@ -315,7 +371,7 @@ class Preview(QWidget):
             item = self._make_item(layer, *result)
             item.job = job
             item.setZValue(LAYERS.index(layer))
-            item.setVisible(self.boxes[layer.name].isChecked())
+            item.setVisible(self.boxes[layer.name].isChecked() and not self._state(layer))
             self.view.scene().addItem(item)
             self.items[layer.name] = item
             self._set_extent()
