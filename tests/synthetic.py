@@ -29,7 +29,7 @@ VARIANTS = {
     "basic": {},
     # every optional feature the basic project leaves off
     "full": {
-        "paths": {"UNMAPPED_PATH": "unmapped.gpkg", "MOUNT_POINTS_PATH": "mount_points.gpkg"},
+        "paths": {"UNMAPPED_PATH": "interim/unmapped_mask.gpkg", "MOUNT_POINTS_PATH": "mount_points.gpkg"},
         "bambu": {"BAMBU_TEMPLATE_3MF": "template.3mf"},
         "dovetail": {"DOVETAIL_ENABLED": True, "DOVETAIL_WIDTH_MM": 8.0, "DOVETAIL_WAIST_MM": 6.0, "DOVETAIL_LENGTH_MM": 8.0},
         "marks": {"MARKS_ENABLED": True, "ID_TEXT_HEIGHT_MM": 6.0, "ARROW_LENGTH_MM": 8.0, "ARROW_WIDTH_MM": 5.0},
@@ -67,6 +67,15 @@ def _write_studio_template(path):
                    '<config><plate><metadata key="filament_maps" value="1 2 1 2 1 2"/></plate></config>')
 
 
+def neighbour():
+    """Land that overlaps the island's east side, leaves a closed gap (3 x 0.4 km) along that overlap and an inlet open to the sea."""
+    cx, cy = CENTRE
+    mainland = box(cx + 9_000, 0, W_M, H_M / 2 + 4_000)
+    gap = box(cx + 10_800, cy - 1_500, cx + 11_200, cy + 1_500)
+    inlet = box(cx + 9_000, 2_000, cx + 12_000, 2_400)
+    return [mainland.difference(gap).difference(inlet), box(2_000, 2_000, 2_500, 2_500), box(1_000, H_M - 4_000, 4_000, H_M - 1_000)]
+
+
 def make_project(folder, n_workers=1, variant="basic", overrides=None):
     """Write sources, masks, project.toml and prep.toml into `folder`; returns (build config, prep config).
     overrides: {section: {key: value}} on top of the variant."""
@@ -84,7 +93,8 @@ def make_project(folder, n_workers=1, variant="basic", overrides=None):
     _save(folder / "forest.gpkg", [Point(cx - 4_000, cy).buffer(2_500.0)])
     _save(folder / "water.gpkg", [Point(cx + 4_000, cy + 3_000).buffer(1_200.0)])
     _save(folder / "ice.gpkg", [Point(cx, cy).buffer(2_000.0)])
-    _save(folder / "unmapped.gpkg", [box(W_M - 6_000, 0, W_M, H_M / 2)])
+    # neighbouring land: mainland that overlaps the island, an islet to drop, and a feature to filter out
+    _save(folder / "neighbour.gpkg", neighbour(), name=["neighbour", "neighbour", "other"])
     _save(folder / "mount_points.gpkg", [Point(6_000, 6_000), Point(W_M - 6_000, H_M - 6_000)])
     _write_studio_template(folder / "template.3mf")
 
@@ -119,14 +129,16 @@ def make_project(folder, n_workers=1, variant="basic", overrides=None):
     _write_toml(build, cfg)
 
     prep = folder / "prep.toml"
-    _write_toml(prep, {
+    tables = {
         "general": {"BUILD_CONFIG": "project.toml", "INTERIM_FOLDER": "interim", "VERBOSE": False},
         "land_mask": {"LAND_SOURCE": "land_source.gpkg", "LAND_MIN_ISLAND_KM2": 0.0, "LAND_FILL_HOLES_KM2": 0.0,
                       "LAND_CLIP_PAD_KM": 20.0},
         "dem": {"DEM_SOURCES": ["dem_source.tif"], "DEM_RESAMPLING": "average",
-                "DEM_EXTRA_LAND_MASKS": ["unmapped.gpkg"] if variant == "full" else [],
                 "DEM_FILL_MAX_DIST_KM": 5.0, "DEM_FILL_SMOOTHING": 0},
-    })
+    }
+    if variant == "full":
+        tables["unmapped"] = {"UNMAPPED_SOURCE": "neighbour.gpkg", "UNMAPPED_WHERE": "name = 'neighbour'", "UNMAPPED_MIN_ISLAND_KM2": 1.0}
+    _write_toml(prep, tables)
     return build, prep
 
 

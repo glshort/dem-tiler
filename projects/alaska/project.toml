@@ -16,7 +16,7 @@ SURFACE_WATER_PATH = "surface_water_mask.gpkg"   # lake/river polygons painted S
 LAND_MASK_PATH = "interim/land_mask.gpkg"   # built by prep_inputs.py; land polygons (the land/sea mask): outside = 0 m (sea), inside = at least MIN_LAND_ELEV_M (see [terrain]); omit = no land mask
 ALL_VEG_PATH = "all_veg_mask.gpkg"       # all vegetation (grass/scrub/tundra AND forest) painted ALL_VEG_FILAMENT (see [vegetation]); omit = none
 FOREST_PATH = "forest_mask.gpkg"         # forest painted FOREST_FILAMENT over the all-vegetation layer (see [vegetation]); omit = none
-UNMAPPED_PATH = "unmapped_mask.gpkg"    # unmapped land (e.g. Canada): real DEM terrain, counts as land, painted UNMAPPED_FILAMENT (see [unmapped]); omit = none
+UNMAPPED_PATH = "interim/unmapped_mask.gpkg"   # built by prep_inputs.py; unmapped land (e.g. Canada): real DEM terrain, counts as land, painted UNMAPPED_FILAMENT (see [unmapped]); omit = none
 GRID_PATH = "alaska_tiles.gpkg"
 OVERHANG_PATH = "overhang_border.gpkg"   # used only by the mounting templates (tiles are bounded by OCEAN_PATH)
 #MOUNT_POINTS_PATH = "mount_points.gpkg"   # point layer: one mounting hole per point; omit = no mounting holes

@@ -5,7 +5,8 @@
 #   set in one place only. The DEM cell size follows from them: CELL_NOZZLE_RATIO x NOZZLE_MM on the print.
 # - Every stage writes its result to INTERIM_FOLDER, plus a *_debug.gpkg with what it changed, so you can inspect it in QGIS.
 #   A stage is skipped when its inputs and settings are unchanged since its last run (--force to redo all).
-# - Point the tiler at the results in project.toml, e.g.  LAND_MASK_PATH = "interim/land_mask.gpkg",  DEM_PATH = "interim/dem.tif"
+# - Point the tiler at the results in project.toml, e.g.  LAND_MASK_PATH = "interim/land_mask.gpkg",
+#   UNMAPPED_PATH = "interim/unmapped_mask.gpkg",  DEM_PATH = "interim/dem.tif"
 
 
 [general]
@@ -26,11 +27,23 @@ LAND_FILL_HOLES_KM2 = 0.0          # fill holes (lagoons, lakes cut out of the c
 LAND_CLIP_PAD_KM = 20.0            # clip to the ocean border grown by this much (the tiler never looks further out)
 
 
-# ---------------------------------------------------------------- stage 2: DEM
+# ---------------------------------------------------------------- stage 2: unmapped land (neighbouring land, e.g. Canada)
+# Source polygons -> clipped to the ocean border, small islands dropped, the land mask cut out (it wins where the two overlap), and the
+# gaps between the two filled: areas in neither that are closed in by land all around. Water open to the sea is never filled.
+# Leave out this whole section if the map has no neighbouring land.
+# Output: interim/unmapped_mask.gpkg, interim/unmapped_mask_debug.gpkg (filled gaps, removed overlap, dropped islands).
+[unmapped]
+UNMAPPED_SOURCE = "sources/lpr_000b21a_e/lpr_000b21a_e.shp"   # Statistics Canada 2021 census, provinces and territories
+# UNMAPPED_SOURCE_LAYER = ""       # layer name inside a multi-layer gpkg; omit = first layer
+UNMAPPED_WHERE = "PRUID IN ('59', '60')"   # SQL filter: British Columbia, Yukon; omit = every feature that reaches the map
+UNMAPPED_MIN_ISLAND_KM2 = 3.0      # drop islands smaller than this (km2); 0 = keep all
+
+
+# ---------------------------------------------------------------- stage 3: DEM
 # 1. Source rasters -> warped onto one north-up grid in CRS (cell edges on multiples of the cell size, covering the ocean border).
 #    Several sources: the first one with data wins per cell, later ones fill its gaps.
 # 2. Clipped to the ocean border: no data outside it.
-# 3. Everything outside the land mask (interim/land_mask.gpkg) and the DEM_EXTRA_LAND_MASKS becomes 0 m (sea).
+# 3. Everything outside the land mask and the unmapped land (stages 1 and 2) becomes 0 m (sea).
 # 4. The holes that are left (all on land) are filled by interpolation from their edges (GDAL FillNodata), out to
 #    DEM_FILL_MAX_DIST_KM. Cells farther than that from any data stay empty and are reported.
 # Output: interim/dem_mosaic.tif (after step 1), interim/dem.tif (finished), interim/dem_debug.gpkg (filled / still empty areas).
@@ -38,6 +51,5 @@ LAND_CLIP_PAD_KM = 20.0            # clip to the ocean border grown by this much
 DEM_SOURCES = ["sources/arcticdem_v4.1_100m.tif"]   # first = highest priority
 # DEM_RES_M = 500.0                # fixed output cell size (m); omit = from the print size and nozzle in project.toml (the usual way)
 DEM_RESAMPLING = "average"         # average (best when coarsening), bilinear, cubic, nearest, ...
-DEM_EXTRA_LAND_MASKS = ["unmapped_mask.gpkg"]   # land besides the land mask: Canada. [] = none
 DEM_FILL_MAX_DIST_KM = 25.0        # fill holes up to this far from the nearest data
 DEM_FILL_SMOOTHING = 5             # smoothing passes over the filled cells (GDAL FillNodata); 0 = none (leaves streaks in big holes)

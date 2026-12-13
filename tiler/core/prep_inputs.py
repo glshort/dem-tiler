@@ -1,4 +1,4 @@
-"""prep_inputs.py: rebuild the tiler's input layers (land mask, DEM, ...) from the raw source data.
+"""prep_inputs.py: rebuild the tiler's input layers (land mask, unmapped land, DEM, ...) from the raw source data.
 
 Run from the repository folder:
 
@@ -42,11 +42,12 @@ from tiler.core.common import parse_crs, crs_label, check_print_settings, print_
 _REQUIRED = {
     "general": ("BUILD_CONFIG", "INTERIM_FOLDER"),
     "land_mask": ("LAND_SOURCE", "LAND_MIN_ISLAND_KM2", "LAND_FILL_HOLES_KM2", "LAND_CLIP_PAD_KM"),
-    "dem": ("DEM_SOURCES", "DEM_RESAMPLING", "DEM_EXTRA_LAND_MASKS", "DEM_FILL_MAX_DIST_KM", "DEM_FILL_SMOOTHING"),
+    "dem": ("DEM_SOURCES", "DEM_RESAMPLING", "DEM_FILL_MAX_DIST_KM", "DEM_FILL_SMOOTHING"),
 }
-_OPTIONAL = ("VERBOSE", "LAND_SOURCE_LAYER", "DEM_RES_M")
-_PATH_KEYS = ("BUILD_CONFIG", "INTERIM_FOLDER", "LAND_SOURCE")
-_PATH_LIST_KEYS = ("DEM_SOURCES", "DEM_EXTRA_LAND_MASKS")
+_OPTIONAL_STAGES = {"unmapped": ("UNMAPPED_SOURCE", "UNMAPPED_MIN_ISLAND_KM2")}      # required only if the section is there
+_OPTIONAL = ("VERBOSE", "LAND_SOURCE_LAYER", "UNMAPPED_SOURCE_LAYER", "UNMAPPED_WHERE", "DEM_RES_M")
+_PATH_KEYS = ("BUILD_CONFIG", "INTERIM_FOLDER", "LAND_SOURCE", "UNMAPPED_SOURCE")
+_PATH_LIST_KEYS = ("DEM_SOURCES",)
 
 
 # ---------------------------------------------------------------- config
@@ -67,7 +68,12 @@ def load_config(path):
                 raise SystemExit(f"{path}: key {k} appears more than once")
             C[k] = v
     required = {k for keys in _REQUIRED.values() for k in keys}
-    missing, unknown = sorted(required - set(C)), sorted(set(C) - required - set(_OPTIONAL))
+    for section, keys in _OPTIONAL_STAGES.items():
+        if section in raw:
+            required |= set(keys)
+        else:
+            C.update({k: None for k in keys if k not in C})
+    missing, unknown = sorted(required - set(C)), sorted(set(C) - required - set(_OPTIONAL) - {k for k, v in C.items() if v is None})
     if missing or unknown:
         raise SystemExit(f"Config file {path}:" + (f" missing keys: {', '.join(missing)}." if missing else "")
                          + (f" unknown keys (typo?): {', '.join(unknown)}." if unknown else ""))
@@ -75,7 +81,8 @@ def load_config(path):
         if C.get(k) in (None, ""):
             C[k] = None
     for k in _PATH_KEYS:
-        C[k] = str((path.parent / C[k]).resolve())
+        if C[k] is not None:
+            C[k] = str((path.parent / C[k]).resolve())
     for k in _PATH_LIST_KEYS:
         if not isinstance(C[k], list):
             raise SystemExit(f"config: {k} must be a list, e.g. {k} = [\"a.tif\"]")
@@ -210,13 +217,16 @@ def polys_only(g):
     return Polygon()
 
 
-def read_union(path, crs, layer=None):
-    """All polygons of a vector file, reprojected, repaired and dissolved into one geometry."""
-    gdf = gpd.read_file(path, layer=layer) if layer else gpd.read_file(path)
+def read_union(path, crs, layer=None, where=None, touching=None):
+    """All polygons of a vector file, reprojected, repaired and dissolved into one geometry.
+    where: SQL filter on the attributes; touching: only features that intersect this geometry (in crs)."""
+    gdf = gpd.read_file(path, **{k: v for k, v in (("layer", layer), ("where", where)) if v})
     gdf = gdf[gdf.geometry.notna() & ~gdf.geometry.is_empty]
     if gdf.crs is None:
         raise SystemExit(f"{path} has no CRS; set one in QGIS (Layer Properties -> Source) and save again")
     gdf = gdf.to_crs(crs)
+    if touching is not None:
+        gdf = gdf[gdf.intersects(shapely.box(*touching.bounds))]
     return polys_only(shapely.union_all(shapely.make_valid(gdf.geometry.values))), len(gdf)
 
 
@@ -305,7 +315,70 @@ def stage_land_mask(C, force):
     stage_done(C, "land_mask", sig)
 
 
-# ---------------------------------------------------------------- stage 2: DEM
+# ---------------------------------------------------------------- stage 2: unmapped land (neighbouring land, e.g. Canada)
+UNMAPPED_VERSION = "unmapped-v1"
+
+
+def unmapped_path(C):
+    """The unmapped mask this config builds, or None if it has no [unmapped] section."""
+    return Path(C["INTERIM_FOLDER"]) / "unmapped_mask.gpkg" if C["UNMAPPED_SOURCE"] else None
+
+
+def stage_unmapped(C, force):
+    if not C["UNMAPPED_SOURCE"]:
+        info("Unmapped land: none (no [unmapped] section)")
+        return
+    out = unmapped_path(C)
+    dbg = out.with_name("unmapped_mask_debug.gpkg")
+    land_path = out.with_name("land_mask.gpkg")
+    if not land_path.exists():
+        raise SystemExit("unmapped stage needs interim/land_mask.gpkg: run the land_mask stage first")
+    params = {k: C[k] for k in ("UNMAPPED_SOURCE_LAYER", "UNMAPPED_WHERE", "UNMAPPED_MIN_ISLAND_KM2", "CRS_WKT")}
+    sig = stage_signature("unmapped", UNMAPPED_VERSION, params, [C["UNMAPPED_SOURCE"], C["OCEAN_PATH"], str(land_path)])
+    if not force and stage_is_current(C, "unmapped", sig, [out, dbg]):
+        info("Unmapped land: up to date")
+        return
+    info(f"Unmapped land from {os.path.basename(C['UNMAPPED_SOURCE'])}")
+    crs, border = C["CRS"], ocean_border(C)
+    with step("Reading and dissolving the neighbouring land"):
+        near, n_src = read_union(C["UNMAPPED_SOURCE"], crs, C["UNMAPPED_SOURCE_LAYER"], C["UNMAPPED_WHERE"], touching=border)
+        near = polys_only(near.intersection(border))
+    if near.is_empty:
+        warn("no neighbouring land inside the ocean border: check UNMAPPED_SOURCE and UNMAPPED_WHERE")
+    with step("Fitting it to the land mask"):
+        land = polys_only(gpd.read_file(land_path).to_crs(crs).geometry.union_all().intersection(border))
+        # islands are judged before the land mask is cut out, so pieces of mainland cut off along the shared border stay
+        min_island = C["UNMAPPED_MIN_ISLAND_KM2"] * 1e6
+        parts = [p for p in shapely.get_parts(near) if not p.is_empty]
+        kept = [p for p in parts if p.area >= min_island]
+        dropped = [p for p in parts if p.area < min_island]
+        near = shapely.union_all(kept)
+        overlap = polys_only(near.intersection(land))     # the two sources draw the shared border differently: the land mask wins
+        near = polys_only(near.difference(land))
+        # gaps along the shared border: areas in neither mask, closed in by land all around and touching both. Water that is open
+        # to the sea (a fjord on the border) is never one of them, however narrow.
+        free = shapely.get_parts(polys_only(border.difference(shapely.union_all([land, near]))))
+        edge = border.boundary
+        for g in (land, near, edge):
+            shapely.prepare(g)
+        tol = 0.01                                        # metres: shared edges don't match to the last digit
+        gaps = [p for p in free if shapely.dwithin(land, p, tol) and shapely.dwithin(near, p, tol) and not shapely.dwithin(edge, p, tol)]
+        near = polys_only(shapely.union_all([near, *gaps]))
+    final = [p for p in shapely.get_parts(near) if not p.is_empty]
+    with step(f"Writing {out.name}"):
+        write_layers(out, {"unmapped_mask": parts_gdf(final, crs)}, crs)
+        write_layers(dbg, {"filled_gaps": parts_gdf(gaps, crs), "overlap_removed": parts_gdf(shapely.get_parts(overlap), crs),
+                           "dropped_islands": parts_gdf(dropped, crs)}, crs)
+
+    def km2(geoms):
+        return sum(p.area for p in geoms) / 1e6
+    info(f"  {n_src:,} source features -> {len(final):,} polygons, {km2(final):,.0f} km2; removed {overlap.area / 1e6:,.1f} km2 of overlap "
+         f"with the land mask, filled {len(gaps):,} gaps along the shared border ({km2(gaps):,.1f} km2)"
+         + (f", dropped {len(dropped):,} islands < {C['UNMAPPED_MIN_ISLAND_KM2']:g} km2 ({km2(dropped):,.1f} km2)" if dropped else ""))
+    stage_done(C, "unmapped", sig)
+
+
+# ---------------------------------------------------------------- stage 3: DEM
 DEM_VERSION = "dem-v4"
 CHUNK = 2048                       # cells per side of a processing window
 
@@ -345,10 +418,13 @@ def stage_dem(C, force):
     land_path = folder / "land_mask.gpkg"
     if not land_path.exists():
         raise SystemExit("DEM stage needs interim/land_mask.gpkg: run the land_mask stage first")
+    masks = [str(p) for p in (land_path, unmapped_path(C)) if p]       # together: what counts as land
+    if not os.path.exists(masks[-1]):
+        raise SystemExit("DEM stage needs interim/unmapped_mask.gpkg: run the unmapped stage first")
     params = {k: C[k] for k in ("DEM_RES_M", "DEM_RESAMPLING", "DEM_FILL_MAX_DIST_KM", "DEM_FILL_SMOOTHING", "CRS_WKT", "NODATA")}
     params["order"] = C["DEM_SOURCES"]                    # the priority order matters, not only the files
     sig = stage_signature("dem", DEM_VERSION, params,
-                          C["DEM_SOURCES"] + C["DEM_EXTRA_LAND_MASKS"] + [C["OCEAN_PATH"], str(land_path)])
+                          C["DEM_SOURCES"] + masks + [C["OCEAN_PATH"]])
     if not force and stage_is_current(C, "dem", sig, [mosaic_path, out, dbg]):
         info("DEM: up to date")
         return
@@ -411,10 +487,7 @@ def stage_dem(C, force):
 
     with step("Rasterizing the ocean border and the land masks"):
         border = cells_in(shapely.get_parts(ocean_border(C)))
-        geoms = list(shapely.get_parts(gpd.read_file(land_path).to_crs(crs).geometry.values))
-        for p in C["DEM_EXTRA_LAND_MASKS"]:
-            geoms += list(shapely.get_parts(read_union(p, crs)[0]))
-        land = cells_in(geoms)
+        land = cells_in([g for p in masks for g in shapely.get_parts(gpd.read_file(p).to_crs(crs).geometry.values)])
     dist_px = max(1, int(math.ceil(C["DEM_FILL_MAX_DIST_KM"] * 1000.0 / res)))
     halo = dist_px + int(C["DEM_FILL_SMOOTHING"]) + 2     # a filled cell only depends on cells this close: chunks match at their seams
     filled_all = np.zeros((H, W), dtype=bool)
@@ -459,7 +532,7 @@ def stage_dem(C, force):
 
 
 # ---------------------------------------------------------------- main
-STAGES = [("land_mask", stage_land_mask), ("dem", stage_dem)]
+STAGES = [("land_mask", stage_land_mask), ("unmapped", stage_unmapped), ("dem", stage_dem)]
 
 
 def main():

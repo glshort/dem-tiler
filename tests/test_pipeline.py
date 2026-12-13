@@ -8,8 +8,9 @@ import numpy as np
 import pytest
 import rasterio
 import rasterio.features
+from shapely.geometry import Point
 
-from synthetic import NODATA, ROOT, make_project
+from synthetic import CENTRE, H_M, NODATA, ROOT, make_project
 from tiler.core.build_tiles import build
 from tiler.core.config import load_config
 
@@ -58,6 +59,24 @@ def test_prep_outputs(tmp_path):
         assert (z[on_land & (raw == NODATA)] > 0).all()  # hole on the slope filled
     again = run("tiler.core.prep_inputs", prep)
     assert "Land mask: up to date" in again and "DEM: up to date" in again
+
+
+def test_unmapped_land(tmp_path):
+    """Neighbouring land is fitted to the land mask: overlap cut out, closed gap filled, inlet left open, islet and other features out."""
+    _, prep = project(tmp_path, variant="full")
+    interim = tmp_path / "interim"
+    land, near = (gpd.read_file(interim / f"{n}.gpkg").union_all() for n in ("land_mask", "unmapped_mask"))
+    assert land.intersection(near).area < 1
+    cx, cy = CENTRE
+    assert near.contains(Point(cx + 11_100, cy))                      # the closed gap
+    assert not near.intersects(Point(cx + 11_000, 2_200))             # the inlet
+    assert not near.intersects(Point(2_250, 2_250)) and not near.intersects(Point(2_000, H_M - 2_000))
+    assert len(gpd.read_file(interim / "unmapped_mask_debug.gpkg", layer="filled_gaps")) == 1
+    with rasterio.open(interim / "dem.tif") as src:
+        on_land = rasterio.features.geometry_mask([land, near], src.shape, src.transform, invert=True)
+        assert (src.read(1)[~on_land & (src.read(1) != NODATA)] == 0).all()
+    again = run("tiler.core.prep_inputs", prep)
+    assert "Unmapped land: up to date" in again and "DEM: up to date" in again
 
 
 def test_command_line_with_workers(tmp_path):
