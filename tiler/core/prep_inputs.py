@@ -1,4 +1,4 @@
-"""prep_inputs.py: rebuild the tiler's input layers (land mask, unmapped land, DEM, vegetation, ...) from the raw source data.
+"""prep_inputs.py: rebuild the tiler's input layers (land mask, unmapped land, DEM, vegetation, glaciers, ...) from the raw source data.
 
 Run from the repository folder:
 
@@ -11,7 +11,7 @@ Run from the repository folder:
 Each stage writes its result to INTERIM_FOLDER plus a *_debug.gpkg showing what it changed. A stage is skipped when its inputs,
 settings and the outputs of the stages it depends on are unchanged since its last run (recorded in INTERIM_FOLDER/<stage>.sig.json).
 A result you edited by hand is used as it is; a stage that would have to overwrite it stops. Better: draw changes in the edits files
-(LAND_EDITS, UNMAPPED_EDITS, ALL_VEG_EDITS, FOREST_EDITS), which are applied on every run.
+(LAND_EDITS, UNMAPPED_EDITS, ALL_VEG_EDITS, FOREST_EDITS, ICE_EDITS), which are applied on every run.
 """
 import argparse
 import hashlib
@@ -51,11 +51,12 @@ _REQUIRED = {
 _COVER_KEYS = ("SOURCE", "CLASSES", "RES_M", "MIN_COVER", "MIN_PATCH_KM2", "CLOSE_GAPS_M", "GROW_M", "FILL_HOLES_KM2", "SMOOTH_PASSES")
 _OPTIONAL_STAGES = {"unmapped": ("UNMAPPED_SOURCE", "UNMAPPED_MIN_ISLAND_KM2"),      # required only if the section is there
                     "all_veg": tuple(f"ALL_VEG_{k}" for k in _COVER_KEYS),
-                    "forest": tuple(f"FOREST_{k}" for k in _COVER_KEYS)}
+                    "forest": tuple(f"FOREST_{k}" for k in _COVER_KEYS),
+                    "ice": ("ICE_SOURCE", "ICE_MIN_AREA_KM2")}
 _OPTIONAL = ("VERBOSE", "LAND_SOURCE_LAYER", "LAND_EDITS", "UNMAPPED_SOURCE_LAYER", "UNMAPPED_WHERE", "UNMAPPED_EDITS", "DEM_RES_M",
-             "ALL_VEG_EDITS", "FOREST_EDITS")
+             "ALL_VEG_EDITS", "FOREST_EDITS", "ICE_SOURCE_LAYER", "ICE_EDITS")
 _PATH_KEYS = ("BUILD_CONFIG", "INTERIM_FOLDER", "LAND_SOURCE", "LAND_EDITS", "UNMAPPED_SOURCE", "UNMAPPED_EDITS",
-              "ALL_VEG_SOURCE", "ALL_VEG_EDITS", "FOREST_SOURCE", "FOREST_EDITS")
+              "ALL_VEG_SOURCE", "ALL_VEG_EDITS", "FOREST_SOURCE", "FOREST_EDITS", "ICE_SOURCE", "ICE_EDITS")
 _PATH_LIST_KEYS = ("DEM_SOURCES",)
 
 
@@ -264,7 +265,8 @@ def stage_is_current(C, name, label, sig, results, others, force):
         info(f"{label}: up to date" + (f" (using your hand-edited {', '.join(edited)})" if edited else ""))
         return True
     if edited and not C["OVERWRITE_EDITS"]:
-        key = {"land_mask": "LAND_EDITS", "unmapped": "UNMAPPED_EDITS", "all_veg": "ALL_VEG_EDITS", "forest": "FOREST_EDITS"}.get(name)
+        key = {"land_mask": "LAND_EDITS", "unmapped": "UNMAPPED_EDITS", "all_veg": "ALL_VEG_EDITS", "forest": "FOREST_EDITS",
+               "ice": "ICE_EDITS"}.get(name)
         raise SystemExit(f"{label}: stopped. {', '.join(edited)} in {C['INTERIM_FOLDER']} was edited by hand, and this stage has to run "
                          f"again, which would overwrite it.\n"
                          + (f"  To keep the changes: draw them in the edits file ({key} in the config), which is applied on every run.\n" if key
@@ -804,9 +806,56 @@ def stage_forest(C, force):
     _stage_cover(C, force, "forest", "FOREST", "Forest")
 
 
+# ---------------------------------------------------------------- stage 6: glaciers
+ICE_VERSION = "ice-v1"
+
+
+def stage_ice(C, force):
+    """Glacier polygons -> dissolved, small ones dropped, clipped to the land mask. The outlines are kept as they are."""
+    if not C["ICE_SOURCE"]:
+        info("Glaciers: none (no [ice] section)")
+        return
+    folder, crs = Path(C["INTERIM_FOLDER"]), C["CRS"]
+    out, dbg, land_path = folder / "ice_mask.gpkg", folder / "ice_mask_debug.gpkg", folder / "land_mask.gpkg"
+    if not land_path.exists():
+        raise SystemExit("ice stage needs interim/land_mask.gpkg: run the land_mask stage first")
+    params = {k: C[k] for k in ("ICE_SOURCE_LAYER", "ICE_MIN_AREA_KM2", "CRS_WKT")}
+    params["edits"] = edits_id(C, "ICE_EDITS")
+    sig = stage_signature("ice", ICE_VERSION, params, [C["ICE_SOURCE"], C["OCEAN_PATH"], str(land_path)])
+    if stage_is_current(C, "ice", "Glaciers", sig, [out], [dbg], force):
+        return
+    info(f"Glaciers from {os.path.basename(C['ICE_SOURCE'])}")
+    with step("Reading and dissolving the glaciers"):
+        ice, n_src = read_union(C["ICE_SOURCE"], crs, C["ICE_SOURCE_LAYER"], touching=ocean_border(C))
+    parts = [p for p in shapely.get_parts(ice) if not p.is_empty]
+    if not parts:
+        warn("no glaciers on this map: check ICE_SOURCE")
+    min_area = C["ICE_MIN_AREA_KM2"] * 1e6                # judged before clipping: a glacier cut by the coast is still a big glacier
+    kept, dropped = [p for p in parts if p.area >= min_area], [p for p in parts if p.area < min_area]
+    with step("Clipping to the land mask"):
+        land = polys_only(gpd.read_file(land_path).to_crs(crs).geometry.union_all())
+        whole = polys_only(shapely.union_all(kept))
+        ice = polys_only(whole.intersection(land))
+        off_land = polys_only(whole.difference(land))
+        edited, added, removed = apply_edits(C, "ICE_EDITS", ice)
+        if not (added.is_empty and removed.is_empty):     # the land mask still wins over anything drawn
+            edited = polys_only(edited.intersection(land))
+            added, removed, ice = polys_only(edited.difference(ice)), polys_only(ice.difference(edited)), edited
+    final = [p for p in shapely.get_parts(ice) if not p.is_empty]
+    with step(f"Writing {out.name}"):
+        write_layers(out, {"ice_mask": parts_gdf(final, crs)}, crs)
+        write_layers(dbg, {"off_land": parts_gdf(shapely.get_parts(off_land), crs), "dropped_small": parts_gdf(dropped, crs),
+                           "edits_added": parts_gdf(shapely.get_parts(added), crs),
+                           "edits_removed": parts_gdf(shapely.get_parts(removed), crs)}, crs)
+    info(f"  {n_src:,} glaciers -> {len(final):,} polygons, {ice.area / 1e6:,.0f} km2; left out {off_land.area / 1e6:,.1f} km2 outside the land mask"
+         + (f"; dropped {len(dropped):,} smaller than {C['ICE_MIN_AREA_KM2']:g} km2 ({sum(p.area for p in dropped) / 1e6:,.1f} km2)" if dropped else "")
+         + edits_note(added, removed))
+    stage_done(C, "ice", sig, [out])
+
+
 # ---------------------------------------------------------------- main
 STAGES = [("land_mask", stage_land_mask), ("unmapped", stage_unmapped), ("dem", stage_dem), ("all_veg", stage_all_veg),
-          ("forest", stage_forest)]
+          ("forest", stage_forest), ("ice", stage_ice)]
 
 
 def main():

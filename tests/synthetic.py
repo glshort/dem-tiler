@@ -39,8 +39,9 @@ VARIANTS = {
         "mounting_templates": {"TEMPLATES_3MF": "layout_templates.3mf", "TEMPLATES_BAMBU_TEMPLATE_3MF": "template.3mf"},
         "logging": {"VERBOSE": True},
     },
-    # vegetation made by the prep stages instead of ready-made masks
-    "veg": {"paths": {"ALL_VEG_PATH": "interim/all_veg_mask.gpkg", "FOREST_PATH": "interim/forest_mask.gpkg"}},
+    # vegetation and glaciers made by the prep stages instead of ready-made masks
+    "veg": {"paths": {"ALL_VEG_PATH": "interim/all_veg_mask.gpkg", "FOREST_PATH": "interim/forest_mask.gpkg",
+                      "SURFACE_ICE_PATH": "interim/ice_mask.gpkg"}},
     "stl": {"colours": {"OUTPUT_FORMAT": "stl"}, "marks": {"MARKS_ENABLED": True}},
 }
 
@@ -169,6 +170,10 @@ def make_project(folder, n_workers=1, variant="basic", overrides=None):
         for section, pre, own in (("all_veg", "ALL_VEG", {"CLASSES": [1, 2], "GROW_M": 0.0}),
                                   ("forest", "FOREST", {"CLASSES": [1], "GROW_M": 100.0, "EDITS": "forest_edits.gpkg"})):
             tables[section] = {f"{pre}_{k}": v for k, v in {**shared, **own}.items()}
+        # two glaciers that overlap, one that runs into the sea, one too small
+        _save(folder / "glaciers.gpkg", [box(cx - 2_000, cy - 1_000, cx + 500, cy + 1_000), box(cx, cy - 1_000, cx + 2_000, cy + 1_000),
+                                         box(cx - 1_000, cy + 9_000, cx + 1_000, cy + 13_000), box(cx, cy - 5_000, cx + 100, cy - 4_900)])
+        tables["ice"] = {"ICE_SOURCE": "glaciers.gpkg", "ICE_MIN_AREA_KM2": 0.1, "ICE_EDITS": "ice_edits.gpkg"}
     _write_toml(prep, tables)
     return build, prep
 

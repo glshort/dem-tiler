@@ -7,10 +7,11 @@
 #   A stage is skipped when its inputs and settings are unchanged since its last run (--force to redo all).
 # - Results you edit by hand in INTERIM_FOLDER are used as they are, and a stage that would have to overwrite them stops. To make changes
 #   that survive every run, draw them in the edits files instead (LAND_EDITS, UNMAPPED_EDITS,
-#   ALL_VEG_EDITS, FOREST_EDITS).
+#   ALL_VEG_EDITS, FOREST_EDITS, ICE_EDITS).
 # - Point the tiler at the results in project.toml, e.g.  LAND_MASK_PATH = "interim/land_mask.gpkg",
 #   UNMAPPED_PATH = "interim/unmapped_mask.gpkg",  DEM_PATH = "interim/dem.tif",
-#   ALL_VEG_PATH = "interim/all_veg_mask.gpkg",  FOREST_PATH = "interim/forest_mask.gpkg"
+#   ALL_VEG_PATH = "interim/all_veg_mask.gpkg",  FOREST_PATH = "interim/forest_mask.gpkg",
+#   SURFACE_ICE_PATH = "interim/ice_mask.gpkg"
 
 
 [general]
@@ -96,3 +97,14 @@ FOREST_GROW_M = 100.0
 FOREST_FILL_HOLES_KM2 = 10.0
 FOREST_SMOOTH_PASSES = 3
 FOREST_EDITS = "forest_edits.gpkg"
+
+
+# ---------------------------------------------------------------- stage 6: glaciers
+# Source polygons -> reprojected, repaired, dissolved, small ones dropped, clipped to the land mask. The outlines stay exact (no buffering).
+# Leave out this section if the map has no glaciers.
+# Output: interim/ice_mask.gpkg, interim/ice_mask_debug.gpkg (ice outside the land mask, dropped small glaciers).
+[ice]
+ICE_SOURCE = "sources/AK_2020_overall_glacier_covered_area/AK_2020_overall_glacier_covered_area.shp"   # Alaska glacier outlines, 2020
+# ICE_SOURCE_LAYER = ""            # layer name inside a multi-layer gpkg; omit = first layer
+ICE_MIN_AREA_KM2 = 0.0             # drop glaciers smaller than this (km2), touching ones counted as one; 0 = keep all
+ICE_EDITS = "ice_edits.gpkg"       # your own changes, like LAND_EDITS. Nothing is ever added outside the land mask

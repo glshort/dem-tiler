@@ -140,6 +140,25 @@ def test_vegetation(tmp_path):
     assert "4 built" in out and "FAILED" not in out, out
 
 
+def test_glaciers(tmp_path):
+    """Glaciers are dissolved, small ones dropped, clipped to the land mask; hand edits can't reach past it."""
+    _, prep = make_project(tmp_path, variant="veg")
+    run("tiler.core.prep_inputs", prep, "--only", "land_mask,ice")
+    interim = tmp_path / "interim"
+    land, ice = gpd.read_file(interim / "land_mask.gpkg").union_all(), gpd.read_file(interim / "ice_mask.gpkg")
+    cx, cy = CENTRE
+    assert len(ice) == 2 and ice.area_km2.max() == pytest.approx(8.0)                       # 4 x 2 km, the overlap counted once
+    assert ice.union_all().difference(land).area < 1 and ice.area_km2.min() == pytest.approx(4.0, abs=0.1)     # cut at the coast
+    assert len(gpd.read_file(interim / "ice_mask_debug.gpkg", layer="dropped_small")) == 1
+    assert "Glaciers: up to date" in run("tiler.core.prep_inputs", prep, "--only", "ice")
+    for layer, shape in (("remove", box(cx - 500, cy + 8_000, cx + 2_000, cy + 14_000)), ("add", box(cx + 9_000, cy, cx + 14_000, cy + 1_000))):
+        gpd.GeoDataFrame({"note": ["x"]}, geometry=[MultiPolygon([shape])], crs=ice.crs).to_file(
+            tmp_path / "ice_edits.gpkg", layer=layer, driver="GPKG", mode="a")
+    assert "hand edits added" in run("tiler.core.prep_inputs", prep, "--only", "ice")
+    ice = gpd.read_file(interim / "ice_mask.gpkg").union_all()
+    assert ice.contains(Point(cx + 10_000, cy + 500)) and not ice.intersects(Point(cx, cy + 10_000)) and ice.difference(land).area < 1
+
+
 def land_crs(interim):
     return gpd.read_file(interim / "land_mask.gpkg").crs
 
