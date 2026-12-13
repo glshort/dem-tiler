@@ -1,0 +1,287 @@
+# tile_dem_win.py configuration
+#
+# - Relative paths are resolved against THIS file's folder (not the current directory).
+# - Key names match the old constants in the script, so you can search for them.
+# - TOML has no "None": for keys marked "omit = off", delete or comment out the line.
+# - Section names are only for organising; every key must be unique across the file.
+# - Missing or unknown keys stop the script with a clear error.
+
+
+# ---------------------------------------------------------------- paths
+[paths]
+DEM_PATH = "interim/dem.tif"           # built by prep_inputs.py (was the hand-made "Alaska_DEM_250m.tif")
+OCEAN_PATH = "ocean_border.gpkg"
+SURFACE_ICE_PATH = "surface_ice_mask.gpkg"   # glacier polygons painted white on the tiles (see [glacier]); omit = no glacier painting
+SURFACE_WATER_PATH = "surface_water_mask.gpkg"   # lake/river polygons painted SURFACE_WATER_FILAMENT on the tiles (see [surface_water]); omit = no water painting
+LAND_MASK_PATH = "interim/land_mask.gpkg"   # built by prep_inputs.py; land polygons (the land/sea mask): outside = 0 m (sea), inside = at least MIN_LAND_ELEV_M (see [terrain]); omit = no land mask
+ALL_VEG_PATH = "all_veg_mask.gpkg"       # all vegetation (grass/scrub/tundra AND forest) painted ALL_VEG_FILAMENT (see [vegetation]); omit = none
+FOREST_PATH = "forest_mask.gpkg"         # forest painted FOREST_FILAMENT over the all-vegetation layer (see [vegetation]); omit = none
+UNMAPPED_PATH = "unmapped_mask.gpkg"    # unmapped land (e.g. Canada): real DEM terrain, counts as land, painted UNMAPPED_FILAMENT (see [unmapped]); omit = none
+GRID_PATH = "alaska_tiles.gpkg"
+OVERHANG_PATH = "overhang_border.gpkg"   # used only by the mounting templates (tiles are bounded by OCEAN_PATH)
+#MOUNT_POINTS_PATH = "mount_points.gpkg"   # point layer: one mounting hole per point; omit = no mounting holes
+OUTPUT_FOLDER = "6x3_alaska_tiles"
+
+
+# ---------------------------------------------------------------- map projection and print size (shared with prep_inputs.py)
+# The scale is worked out from the size you want the print to be; prep_inputs.py then builds the DEM at the mesh cell size
+# (CELL_NOZZLE_RATIO x NOZZLE_MM on the print), so STEP below stays 1.
+[print]
+CRS = 3338                         # projected CRS in metres everything is reprojected to: an EPSG number, "EPSG:32606",
+                                   # a PROJ string ("+proj=laea +lat_0=63 +lon_0=-150 +units=m") or WKT. 3338 = Alaska Albers
+PRINT_SIZE_MM = 2000.0             # size of the whole map (the ocean border's bounding box) on the print, in mm ...
+PRINT_SIZE_AXIS = "long"           # ... along: "long" (its longer side), "width" (east-west) or "height" (north-south)
+NOZZLE_MM = 0.4                    # nozzle the detail is sized for
+CELL_NOZZLE_RATIO = 0.67           # mesh cell = this x NOZZLE_MM on the print (0.67 x 0.4 = 0.27 mm, the old STEP = 2 x 250 m at 1 : 1,861,616).
+                                   # Smaller = more detail than the nozzle can show and bigger files; ~0.5-1 is sensible
+# SCALE = 1861616.0                # fixed scale (1 : SCALE) instead of PRINT_SIZE_MM; omit = from PRINT_SIZE_MM
+
+
+# ---------------------------------------------------------------- terrain
+[terrain]
+STEP = 1                           # DEM block-average factor: 1 with a DEM from prep_inputs.py (already at the mesh cell size).
+                                   # The script warns when DEM cell x STEP is far from the cell the print size and nozzle call for
+OCEAN_LAYER_MM = 0.20              # layer height everywhere below sea level (first layer included)
+BASE_MM = 10.0                     # solid base under sea level (Z=0) = 50 x 0.20 mm layers, so sea level is a layer boundary
+VERT_EXAG = 2.0                    # vertical exaggeration
+COAST_STEP_MM = 0.24               # added to every land cell (DEM > 0): three 0.08 mm layers, so land always starts on a layer boundary
+NODATA = -9999.0
+MIN_LAND_ELEV_M = 2.0              # land mask (LAND_MASK_PATH): DEM cells inside the mask are raised to at least this elevation (m); higher cells are untouched.
+                                   # Cells outside the mask are set to exactly 0 m. Must be > SEA_THRESHOLD_M. 2 m = ~0.003 mm of model height: far below one
+                                   # layer (invisible in print), but clearly above sea so the cell counts as land and gets COAST_STEP_MM (solid first layer),
+                                   # and big enough that flat shelves still merge into large triangles (FLAT_TOL_MM)
+SEA_THRESHOLD_M = 0.0              # DEM cells at or below this elevation (m) are sea (exactly flat at BASE_MM). 0.0 = ANY value
+                                   # above zero is land and gets COAST_STEP_MM added, so all land has a solid first layer
+
+
+# ---------------------------------------------------------------- output / colours
+# Each tile is ONE mesh. There is no sea/land split and no layer-range modifiers: all colouring is PAINT on the triangles
+# (see [paint], [vegetation], [surface_water], [glacier]). The object's default filament is BAMBU_SEA_FILAMENT, so everything up to sea level (flat ocean,
+# bullnose, back, lower walls) prints in the sea colour; everything above sea level is painted stone, then the land colours over it.
+#   "3mf" : one .3mf per tile, each a complete one-plate Bambu project (template settings, variable layer height, tile fitted
+#           to the plate, prime tower placed): open a tile and print it
+#   "stl" : one plain .stl per tile (geometry only, no colour or layer information)
+[colours]
+OUTPUT_FORMAT = "3mf"
+SEA_COLOR = "#1F5FBF"                 # only used to label the dovetail keys file (the real colours are the filament colours in the Studio template)
+
+
+# ---------------------------------------------------------------- land top-surface modifier (Bambu Studio "modifier" part)
+# Each tile 3MF gets one box-shaped modifier part that covers the whole tile footprint, but only from just above sea level
+# upward. The ocean (flat at BASE_MM) lies below it and keeps the default top surface pattern; every top surface of the
+# land (>= BASE_MM + COAST_STEP_MM) lies inside it and gets LAND_TOP_PATTERN (and
+# LAND_WALL_SEQUENCE, from the box floor up only). Tiles with no land get no modifier.
+# The modifier does NOT set a filament: the land's base colour is painted (LAND_BASE_FILAMENT, see [paint]).
+[land_modifier]
+LAND_MODIFIER_ENABLED = true
+LAND_TOP_PATTERN = "concentric"    # any Bambu top_surface_pattern value (monotonic, monotonicline, concentric, zig-zag, ...)
+LAND_BASE_FILAMENT = 4             # stone: painted on every face above sea level (walls included) before the other land colours
+LAND_WALL_SEQUENCE = "outer wall/inner wall"   # wall order applied by the same modifier: "outer wall/inner wall", "inner wall/outer wall", "inner-outer-inner wall"; omit = don't set
+MODIFIER_ABOVE_SEA_MM = 0.01       # modifier floor sits this far above sea level, tight against the ocean. Studio slices each layer at its
+                                   # middle: the lowest land's top layer (0.16-0.24) is sliced at 0.20, which must be INSIDE the box, so the
+                                   # floor must be above 0 and below COAST_STEP_MM - LAYER_HEIGHT_ABOVE_SEA_MM / 2. The script checks this.
+MODIFIER_PAD_MM = 0.5              # modifier extends this far past the tile footprint in X/Y
+
+
+# ---------------------------------------------------------------- Bambu 3MF package / layer heights
+# Bambu Studio only skips its colour-import wizard for 3MFs it believes it wrote itself, so the script mimics its package.
+# Filament slots: 1 = water (sea, lakes, rivers), 2 = forest, 3 = all vegetation, 4 = stone, 5 = ice.
+[bambu]
+BAMBU_APP_VERSION = "BambuStudio-01.10.00.00"   # fallback only: the version in BAMBU_TEMPLATE_3MF is used when available
+BAMBU_SEA_FILAMENT = 1             # the object's default filament: prints everything at and below sea level
+
+# Variable layer height (written to Metadata/layer_heights_profile.txt for every object).
+# Below sea level: a constant OCEAN_LAYER_MM all the way up, first layer included. BASE_MM must stay an exact multiple of
+# OCEAN_LAYER_MM so the last ocean layer ends exactly at sea level (the below-sea profile is derived from those two values).
+# At and above sea level: a constant LAYER_HEIGHT_ABOVE_SEA_MM, with a sharp step at sea level.
+# Keep this in step with the printer profile: min_layer_height <= LAYER_HEIGHT_ABOVE_SEA_MM and max_layer_height >= OCEAN_LAYER_MM.
+VARIABLE_LAYER_HEIGHT = true
+LAYER_HEIGHT_ABOVE_SEA_MM = 0.08
+
+
+# ---------------------------------------------------------------- land colours (painted per triangle)
+# Filament slots: 1 = water (sea, lakes, rivers), 2 = forest, 3 = all vegetation, 4 = stone, 5 = ice.
+# Layers, each over the one before (paint only touches upward-facing land; walls, bullnose and back are never painted):
+#   object default        BAMBU_SEA_FILAMENT (1)       everything at and below sea level
+#   stone base paint      LAND_BASE_FILAMENT (4)       every face above sea level, walls included (faces crossing sea level are cut there first)
+#   ALL_VEG_PATH          ALL_VEG_FILAMENT (3)
+#   FOREST_PATH           FOREST_FILAMENT (2)
+#   SURFACE_WATER_PATH    SURFACE_WATER_FILAMENT (1)
+#   SURFACE_ICE_PATH      SURFACE_ICE_FILAMENT (5)
+#   UNMAPPED_PATH         UNMAPPED_FILAMENT (4)         every land face inside it (slopes and cliffs too), over everything
+#   - needs OUTPUT_FORMAT = "3mf"
+#   - every slot used must exist in the Studio template (BAMBU_TEMPLATE_3MF): 5 filaments here
+# Big triangles (edge > PAINT_SPLIT_MIN_EDGE_MM) are cut exactly along the mask outlines (the shape does not change); every other
+# triangle an outline crosses is painted as a subdivision tree down to PAINT_LEAF_MM.
+[paint]
+PAINT_SPLIT_MIN_EDGE_MM = 0.5       # only triangles with an edge longer than this get cut along the contours. A terrain cell is ~0.27 mm
+                                   # (diagonal ~0.38 mm), so ordinary terrain is not cut; 0 = cut every triangle (exact contours, much bigger files)
+PAINT_LEAF_MM = 0.05               # every triangle a colour border crosses is painted as a subdivision tree (as Studio's own brush does): it is split
+                                   # 4 ways, again and again, down to sub-triangles about this big, so borders (vegetation, river and glacier outlines)
+                                   # run through triangles instead of stepping one whole ~0.27 mm triangle at a time. The geometry does not change.
+PAINT_MAX_DEPTH = 8                # most subdivision levels per triangle (Studio's brush uses 8). 0 = whole triangles only (the old behaviour)
+WALL_COLOR_DEPTH_MM = 0.4          # vertical land walls (tile seams, coast and cliff walls) take the colour on top straight down this far
+                                   # (0.4 = 5 x 0.08 mm land layers), stone below, so no knife-edge of stone reaches the top. 0 = walls all stone
+
+
+# ---------------------------------------------------------------- glacier paint (white top surface where glaciers are)
+# Painted LAST, after vegetation and surface water, over the whole map: every upward-facing LAND surface inside the glacier
+# polygons is painted SURFACE_ICE_FILAMENT (white), whatever its altitude. Sea, walls, bullnose and the back are never glacier-painted.
+# Resolution is one terrain triangle (~0.27 mm).
+#   - needs OUTPUT_FORMAT = "3mf"
+#   - SURFACE_ICE_PATH is set in [paths]; the file is reprojected to CRS and invalid rings are repaired.
+[glacier]
+SURFACE_ICE_FILAMENT = 5           # glacier colour (required when SURFACE_ICE_PATH is set)
+
+
+# ---------------------------------------------------------------- vegetation paint
+# All vegetation first, then forest over it (so forest polygons win where both overlap), both under surface water and glaciers.
+# Big triangles are cut along the outlines and every border is painted as a subdivision tree, like water and ice.
+# ALL_VEG_PATH / FOREST_PATH are set in [paths]; reprojected to CRS, invalid rings repaired, simplified by SIMPLIFY_MM.
+[vegetation]
+ALL_VEG_FILAMENT = 3
+FOREST_FILAMENT = 2
+
+
+# ---------------------------------------------------------------- surface water paint (lakes and rivers)
+# Painted after the land rules but BEFORE the glaciers, over the whole map (ice wins where both overlap): every upward-facing LAND triangle whose centre lies
+# inside the SURFACE_WATER_PATH polygons gets SURFACE_WATER_FILAMENT. Sea, walls, bullnose and the back are never water-painted.
+# Big triangles (edge > PAINT_SPLIT_MIN_EDGE_MM, e.g. merged flat lake surfaces or coastal flats) are first cut along the
+# water outline (and the glacier outline), so they are not painted all-or-nothing.
+#   - needs OUTPUT_FORMAT = "3mf"
+#   - SURFACE_WATER_PATH is set in [paths]; the file is reprojected to CRS and invalid rings are repaired.
+[surface_water]
+SURFACE_WATER_FILAMENT = 6         # filament slot for lakes and rivers; omit = BAMBU_SEA_FILAMENT (same blue as the sea)
+SURFACE_WATER_MIN_WIDTH_MM = 0.0   # parts of the water polygons narrower than this (model mm) are widened to it, so thin rivers survive slicing
+                                   # (try ~0.4 = one line width); wide lakes keep their outline. 0 = paint the polygons exactly as they are
+
+
+# ---------------------------------------------------------------- unmapped land (neighbouring land outside the map, e.g. Canada)
+# Inside UNMAPPED_PATH the terrain is the real DEM, exactly like mapped land, so it runs smoothly across the border; only its colour
+# differs. It counts as land: only cells outside BOTH the land mask (LAND_MASK_PATH) and UNMAPPED_PATH are set to sea (0 m).
+# Every face above sea level inside it is painted UNMAPPED_FILAMENT, over vegetation, water and ice. Make the polygon with Difference
+# against LAND_MASK_PATH so the shared border matches (hairline gaps along it are closed automatically).
+[unmapped]
+# UNMAPPED_FILAMENT = 4            # omit = LAND_BASE_FILAMENT (stone)
+
+
+# ---------------------------------------------------------------- plate fitting (applied to every tile 3MF, the keys file and the templates)
+# Each tile 3MF is its own one-plate project: turned if needed, centred in the dual-nozzle zone, prime tower moved clear of it.
+# Changing anything in this section or re-saving BAMBU_TEMPLATE_3MF re-fits the existing tile files on the next run (fast: the
+# geometry and paint are reused, nothing is rebuilt).
+[plate_fitting]
+BED_W_MM = 350.0                   # fallback bed size, used only when the template has no printable_area (H2D: 350 x 320 mm)
+BED_D_MM = 320.0
+DUAL_W_MM = 300.0                  # width of the zone BOTH nozzles can reach (H2D: 300 x 320 of the 350 x 320 bed). Tiles use two
+DUAL_D_MM = 320.0                  # filaments (sea + land), so each must fit this zone; it is turned to whatever angle fits best.
+                                   # The zone is assumed centred on the bed (H2D: 25 mm unreachable-by-both strip on each side).
+
+# Prime tower: whether it is enabled, its width and its brim come from the template (enable_prime_tower, prime_tower_width,
+# prime_tower_brim_width) and are never overridden here. The script only moves it (wipe_tower_x / wipe_tower_y, per plate).
+PRIME_TOWER_AUTOPLACE = true       # move the tower on every plate to a spot clear of the tile (skipped if the template disables it)
+PRIME_TOWER_DEPTH_MM = 45.0        # assumed minimum tower depth (Studio sizes it from filament volumes and the template doesn't store it); the tower is never assumed shallower than it is wide
+PRIME_TOWER_GAP_MM = 5.0           # extra gap kept between the tile and the tower's brim
+PRIME_TOWER_CORNER = "rear_right"  # preferred spot inside the dual zone: rear_right, rear_left, front_right, front_left
+TILE_SHIFT_FOR_TOWER = true        # if the tower has no clear spot beside the centred tile, slide the tile (staying inside the dual zone) by the smallest amount that frees one
+TILE_SHIFT_STEP_MM = 2.0           # resolution of that shift search
+ROTATE_FOR_BALANCE = true          # true = turn each tile to ANY angle: the one leaving the largest smallest margin to the dual-nozzle zone,
+                                   # then the most even left/right/front/back margins. false = turn only when the tile doesn't fit as is
+ROTATE_MIN_GAIN_MM = 1.0           # an odd angle (not 0/90 deg) is used only if it gains at least this much on the smallest margin over
+                                   # the better of 0/90 deg; 0 = always the exact best angle
+
+PLATE_MARGIN_MM = 5.0              # keys and the prime tower stay this far from the bed edges (tiles are centred on their plate)
+
+# Bambu Studio only treats a 3MF as a full project (creating the plates, printer and filaments) when it carries a complete
+# Metadata/project_settings.config. To get one: in Studio pick the H2D, set up the filaments (slots as in [bambu]), save any project
+# as .3mf, and point this at it. Copied into every tile 3MF and the keys file: its project settings (only the prime tower position
+# is changed), its Studio version and its plate's filament-to-nozzle map. The template's models are ignored.
+BAMBU_TEMPLATE_3MF = "h2d_template.3mf"   # optional (omit = none); skipped if the file is not there
+
+
+# ---------------------------------------------------------------- dovetail connectors (pockets open to the bed, one per shared tile edge)
+# A double-ended dovetail key ("bow-tie"): wide at both ends, narrowest at the seam, half in each tile.
+# Pockets are only placed where the whole pocket sits inside the ocean border (tiles) or the overhang border (templates),
+# at least DOVETAIL_EDGE_MARGIN_MM away from its edge.
+[dovetail]
+DOVETAIL_ENABLED = false
+DOVETAIL_WIDTH_MM = 20.0           # width at the wide ends of the key
+DOVETAIL_WAIST_MM = 15.0           # width at the seam (narrowest point)
+DOVETAIL_LENGTH_MM = 20.0          # total key length across the seam (half in each tile)
+DOVETAIL_HEIGHT_MM = 7.4           # pocket depth up from the bed (~3/4 of the ocean height; 37 x 0.20 mm layers, so it ends on a layer boundary)
+DOVETAIL_CLEARANCE_MM = 0.0        # side fit: 0 = zero-tolerance, the pocket outline is exactly the key outline (>0 = pocket larger per side)
+DOVETAIL_HEIGHT_CLEARANCE_MM = 0.2 # the key is this much shorter than the pocket is deep
+DOVETAIL_EDGE_MARGIN_MM = 3.0      # minimum solid wall around a pocket
+DOVETAIL_KEYS_FILE = "dovetail_keys.3mf"   # one project holding every key needed (right count of each size), on as many plates as needed
+KEYS_SPACING_MM = 5.0              # gap between keys on the plate
+DOVETAIL_TWO_KEY_RATIO = 5.0      # if the usable edge is longer than this x the (full) key width, use TWO keys instead of one:
+DOVETAIL_TWO_KEY_INSET = 0.25      # one at each end of the usable edge, this fraction of the usable length in from its end. omit = off
+DOVETAIL_FALLBACK_SCALES = [0.5, 0.25]   # if the full key doesn't fit an edge, try these smaller sizes in turn (width, waist, length; same depth). [] = off
+
+
+# ---------------------------------------------------------------- mounting holes (points from MOUNT_POINTS_PATH)
+# One round hole per point. Tiles: blind hole open to the bed (bottom side). Templates: hole straight through.
+# A point's hole is cut in every tile / template it touches. Marks and dovetail pockets are kept clear of the holes.
+[mounting_holes]
+MOUNT_HOLE_DIAMETER_MM = 5.6       # tile hole diameter
+# MOUNT_HOLE_DEPTH_MM = 7.4        # tile hole depth up from the bed; omit = same as DOVETAIL_HEIGHT_MM
+TEMPLATES_MOUNT_HOLE_DIAMETER_MM = 4.5   # template hole diameter (through)
+
+
+# ---------------------------------------------------------------- back markings (assembly aids)
+# Inlaid into the flat back, only inside the tile footprint (never over a dovetail pocket or mounting hole):
+#  - the tile ID from the tile gpkg (mirrored, so it reads correctly when the tile is flipped over about its Y axis)
+#  - an arrow pointing to map north (+Y of the projected CRS, i.e. "up" on the map)
+# Each mark is a recess in the back that is filled flush by a separate mesh (its own part in the 3MF, printed in filament MARK_FILAMENT),
+# so the back stays flat and the marks show in that colour. The tile itself stays one mesh. (OUTPUT_FORMAT "stl": the inlay is merged into the one uncoloured file.)
+[marks]
+MARKS_ENABLED = false
+MARK_FILAMENT = 2                  # filament slot of the inlay part (ID + arrow); must exist in the Studio template
+# TILE_ID_FIELD = "tile_id"        # column in the tile gpkg holding the tile ID; omit = auto-detect (tile_id, id, ...)
+# MARK_DEPTH_MM = 0.20             # inlay depth; omit = exactly 1 layer (OCEAN_LAYER_MM)
+ID_TEXT_HEIGHT_MM = 12.0           # digit height
+ARROW_LENGTH_MM = 20.0
+ARROW_WIDTH_MM = 12.0              # width across the arrow head
+MARK_EDGE_MARGIN_MM = 2.0          # keep marks this far from pockets and tile edges
+MARK_GAP_MM = 2.0                  # gap between the ID and the arrow
+MARK_SCALES = [1.0, 0.8, 0.65, 0.5]   # sizes tried; the largest that fits wins
+MARK_SEARCH_STEP_MM = 1.0          # position search resolution
+
+
+# ---------------------------------------------------------------- top/bottom edge bullnose (grows out from ocean_border.gpkg)
+# A full bullnose runs along the whole outer edge: one circular arc centred at mid-height of the BASE_MM wall, meeting the flat top
+# and flat bottom at 45 deg (BULLNOSE_ANGLE_DEG in the script). The arc is cut as BULLNOSE_ROWS straight facets: each row is an exact
+# offset ring of the border, cut with a sloped cutter, so the model itself is smooth-faceted with no stairs.
+# The bullnose is ADDED outside the ocean border: the tiles grow outward by the bullnose depth (BASE_MM = 10 -> ~2.07 mm) and the arc's
+# top edge lies exactly on the ocean border. The added skirt is flat at sea level, so land that runs off the map edge stops in a vertical
+# cliff on the border. Grid cells must reach at least that far past the border (the script warns if they don't).
+[top_edge]
+BULLNOSE_ENABLED = false            # false = no bullnose: plain vertical outer wall exactly on the ocean border (the settings below are then ignored); omit = true
+BULLNOSE_ROWS = 10                 # facets across the whole bullnose, half above and half below mid-height (odd numbers round up to even); 2..40
+FILLET_PAD_MM = 2.0                # cutter extends this far outside the border (avoids coplanar slivers)
+CUT_TOP_MM = 60.0                  # cutters reach this height (above any terrain)
+
+
+# ---------------------------------------------------------------- mounting templates (separate 3MF, one tile per plate)
+# Each tile's grid cell clipped to overhang_border.gpkg and extruded straight up: plain vertical walls, no bevel, no chamfer,
+# no marks; the bow-tie pockets are cut straight through. ALWAYS uses overhang_border, even if you answer "n" to the overhang prompt. Oriented like the
+# matching tile. Single colour, so no prime tower and no variable layer height; print settings come from the template 3MF below.
+[mounting_templates]
+#TEMPLATES_3MF = "alaska_tiles_templates.3mf"   # omit = skip the templates
+TEMPLATES_HEIGHT_MM = 5.0
+TEMPLATES_DOVETAILS = true         # cut the same bow-tie pockets as the tile (DOVETAIL_*), all the way through. Needs DOVETAIL_ENABLED
+TEMPLATES_BAMBU_TEMPLATE_3MF = "h2d_layout_template.3mf"   # omit = none; skipped (with a warning) if the file is not there
+
+
+# ---------------------------------------------------------------- performance
+[performance]
+SIMPLIFY_MM = 0.02                 # simplify border polygons by this tolerance (0 = off)
+FLAT_TOL_MM = 0.001                # areas flatter than this are merged into big triangles
+MAX_MERGE_CELLS = 64               # largest merged flat block, in cells (power of two)
+N_WORKERS = 8                      # tiles processed in parallel (lower it if you run out of RAM; 1 = no multiprocessing)
+RESUME = true                      # skip tiles that already exist in OUTPUT_FOLDER
+
+
+# ---------------------------------------------------------------- console output
+[logging]
+VERBOSE = false                    # true = also print the per-tile details (mask/paint statistics, rotations, prime tower moves, ...);
+                                   # false = short output with progress bars. Warnings are shown either way. Omit = false
