@@ -6,18 +6,12 @@ from PySide6.QtGui import QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
                                QPushButton, QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
 
+from tiler.ui.generate_tab import GenerateTab
 from tiler.ui.prep_tab import PrepTab
 from tiler.ui.project import PROJECTS, Project, ProjectError, list_projects
 from tiler.ui.project_tab import ProjectTab
 
 APP_NAME = "DEM Tiler"
-
-
-def _placeholder(text):
-    label = QLabel(text)
-    label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    label.setEnabled(False)
-    return label
 
 
 class MainWindow(QMainWindow):
@@ -50,7 +44,10 @@ class MainWindow(QMainWindow):
         self.prep_tab = PrepTab(self)
         self.prep_tab.changed.connect(self._update)
         self.tabs.addTab(self.prep_tab, "Prep")
-        self.tabs.addTab(_placeholder("Building the tiles will be here."), "Generate")
+        self.generate_tab = GenerateTab(self)
+        self.generate_tab.changed.connect(self._update)
+        self.prep_tab.ran.connect(self.generate_tab.refresh)
+        self.tabs.addTab(self.generate_tab, "Generate")
 
         self.pages = QStackedWidget()
         self.pages.addWidget(start)
@@ -120,6 +117,7 @@ class MainWindow(QMainWindow):
             return False
         self._update()
         self.prep_tab.refresh()
+        self.generate_tab.refresh()
         self.statusBar().showMessage("Saved", 3000)
         return True
 
@@ -130,6 +128,7 @@ class MainWindow(QMainWindow):
     def _show_start(self):
         self.project = None
         self.prep_tab.show_project(None)
+        self.generate_tab.show_project(None)
         self.list.clear()
         for folder in list_projects(self.projects_folder):
             item = QListWidgetItem(folder.name)
@@ -142,6 +141,7 @@ class MainWindow(QMainWindow):
         self.project = project
         self.project_tab.show_project(project)
         self.prep_tab.show_project(project)
+        self.generate_tab.show_project(project)
         self.tabs.setCurrentIndex(0)
         self.pages.setCurrentIndex(1)
         self._update()
@@ -153,6 +153,22 @@ class MainWindow(QMainWindow):
         self.folder_action.setEnabled(self.project is not None)
         self.close_action.setEnabled(self.project is not None)
         self.prep_tab.show_saved()
+        self.generate_tab.show_saved()
+
+    # ---------------------------------------------------------------- one after the other
+    # The tiler reads the layers the prep stages make, all the time it runs, and on Windows a file that is being read can't be replaced.
+    def may_prep(self):
+        if self.generate_tab.running:
+            self.error("The stages can't run now", "Tiles are being built from their results. Wait until that is done, or stop it in the Generate tab")
+            return False
+        self.generate_tab.stop_check()
+        return True
+
+    def may_build(self):
+        if self.prep_tab.running:
+            self.error("The tiles can't be built now", "The prep stages are still running, and the tiles are made from their results")
+            return False
+        return True
 
     # ---------------------------------------------------------------- questions
     def may_leave(self):
@@ -164,7 +180,11 @@ class MainWindow(QMainWindow):
         if self.prep_tab.running:
             if not self.ask("The prep stages are still running.", "Stop them? Finished stages keep their results.", "Stop"):
                 return False
+        if self.generate_tab.running:
+            if not self.ask("Tiles are still being built.", "Stop? Finished tiles are kept; those being built now have to start all over.", "Stop"):
+                return False
         self.prep_tab.stop()
+        self.generate_tab.stop()
         return True
 
     def ask_unsaved(self):

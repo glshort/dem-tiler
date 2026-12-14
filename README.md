@@ -47,7 +47,7 @@ No ocean border (the outline of the map) or tile grid yet? Two prep stages make 
 the target printer, to be refined in QGIS. New projects made in the app have both; by hand, copy `[ocean_border]` and `[tile_grid]` from
 `configs/prep_optional.toml` and set `OCEAN_PATH` and `GRID_PATH` to their results.
 
-Or use the app (in progress: it creates projects, edits their settings and runs the prep stages, but doesn't build tiles yet). Double-click
+Or use the app: it creates projects, edits their settings, runs the prep stages and builds the tiles you pick from a list or the map. Double-click
 `DEM Tiler.bat` (Windows) or `DEM Tiler.command` (macOS, and Linux if the file manager runs scripts), or:
 
 ```

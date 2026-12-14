@@ -1,4 +1,4 @@
-"""The map in the Prep tab: the layers the tiler will use, each one switched on and off with a checkbox.
+"""The map in the Prep and Generate tabs: the layers the tiler will use, each one switched on and off with a checkbox.
 
 Layers are read in a thread, simplified to what can be seen, and only once they are switched on. Nothing here changes a file."""
 import os
@@ -16,12 +16,12 @@ import rasterio
 import shapely
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QImage, QMouseEvent, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QTransform
-from PySide6.QtWidgets import (QCheckBox, QGraphicsItem, QGraphicsPathItem, QGraphicsPixmapItem, QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QGraphicsItem, QGraphicsPathItem, QGraphicsPixmapItem, QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView,
                                QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget)
 from rasterio.enums import Resampling
 from rasterio.vrt import WarpedVRT
 
-from tiler.core.common import parse_crs, tile_id_column, tile_label
+from tiler.core.common import parse_crs, tile_id_column, tile_label, tile_tags
 from tiler.core.config import load_config
 from tiler.core.layout import check_grid
 from tiler.ui.project import FILES
@@ -59,6 +59,9 @@ LAYERS = (                         # from the bottom up
     Layer("tile_grid", "GRID_PATH", "Tile grid", "", "#4a4a4a", True),
 )
 TILE_PENS = {None: ("#4a4a4a", 1.5), True: ("#1f8f43", 1.5), False: ("#d32020", 3.0)}    # fits the printer: not known, yes, no. The last is on top
+# in the Generate tab: what a tile looks like by its state, and the outline of the ticked ones
+TILE_FILLS = {"current": "#2e9e4f", "empty": "#8a8a8a", "refit": "#2e9e4f", "outdated": "#e0a100", "failed": "#d32020", "running": "#2f7fd6"}
+TICKED = ("#1245a8", 3.5)
 CROSS = 5                          # half the size of a connector's mark on screen
 
 
@@ -134,6 +137,7 @@ class Tile(NamedTuple):
     label: str
     fits: bool | None = None       # the printer; None = not known, or a cell the tiler leaves out
     why_not: str = ""
+    tag: str = ""                  # the name of its file
 
 
 class Grid(NamedTuple):
@@ -149,6 +153,7 @@ def read_grid(path, crs, id_field=None, settings=None, ocean=None):
     good = _features(path, crs)
     column = tile_id_column([c for c in good.columns if c != good.geometry.name], id_field)
     labels = {i: tile_label(None if column is None else good.at[i, column], i) for i in good.index}
+    tags, _ = tile_tags(labels)
     check, on, unchecked = None, False, "" if ocean else "there is no ocean border yet"
     if ocean and len(good):
         try:
@@ -159,7 +164,7 @@ def read_grid(path, crs, id_field=None, settings=None, ocean=None):
     tiles = []
     for i, g in good.geometry.items():
         at = g.centroid if g.contains(g.centroid) else g.representative_point()
-        tiles.append(Tile(_path(_polygons([g])), (at.x, -at.y), labels[i], check and check.fits[i], check.why.get(i, "") if check else ""))
+        tiles.append(Tile(_path(_polygons([g])), (at.x, -at.y), labels[i], check and check.fits[i], check.why.get(i, "") if check else "", tags[i]))
     return Grid(tiles, [(x, -y) for x, y in check.connectors] if check else [], on,
                 [(labels[a], labels[b]) for a, b in check.unconnected] if check else [], unchecked)
 
@@ -306,13 +311,33 @@ class GridItem(ShapeItem):
             mark.setPos(x, y)
             mark.setToolTip("Bow-tie connector" if grid.connected else "A bow-tie connector would go here, but they are switched off")
             self.crosses.append(mark)
+        self.marks = None
+
+    def mark(self, marks):
+        """marks: {tag: (state, ticked)} to show the tiles as the Generate tab needs them; None: whether they fit the printer."""
+        if marks != self.marks:
+            self.marks = marks
+            self.update()
 
     def _draw(self, painter, blocks):
+        seen = [(path, pen) for path, pen in self.pens if any(path is b for b in blocks)]
+        if self.marks is not None:
+            tag_of = {id(t.path): t.tag for t in self.grid.tiles}
+            state = {id(path): self.marks.get(tag_of[id(path)], ("", False)) for path, _ in seen}
+            painter.setPen(Qt.PenStyle.NoPen)
+            for path, _ in seen:
+                if fill := TILE_FILLS.get(state[id(path)][0]):
+                    colour = QColor(fill)
+                    colour.setAlphaF(0.45)
+                    painter.setBrush(colour)
+                    painter.drawPath(path)
+            ticked = QPen(QColor(TICKED[0]), TICKED[1])
+            ticked.setCosmetic(True)
+            seen = [s for s in seen if not state[id(s[0])][1]] + [(path, ticked) for path, _ in seen if state[id(path)][1]]       # on top
         painter.setBrush(self.brush)
-        for path, pen in self.pens:
-            if any(path is b for b in blocks):
-                painter.setPen(pen)
-                painter.drawPath(path)
+        for path, pen in seen:
+            painter.setPen(pen)
+            painter.drawPath(path)
 
 
 class TerrainItem(QGraphicsPixmapItem):
@@ -326,6 +351,7 @@ class TerrainItem(QGraphicsPixmapItem):
 
 class MapView(QGraphicsView):
     """Drag to move, wheel to zoom."""
+    clicked = Signal(QPointF)                                       # a place on the map; not at the end of a drag
 
     def __init__(self):
         super().__init__()
@@ -340,7 +366,7 @@ class MapView(QGraphicsView):
         palette.setColor(self.viewport().backgroundRole(), QColor("#ffffff"))                    # in the window's dark grey that left lines
         self.viewport().setPalette(palette)
         self.setMinimumHeight(140)
-        self.extent, self.fitted, self._grip = QRectF(), True, QPointF()
+        self.extent, self.fitted, self._grip, self._moved = QRectF(), True, QPointF(), False
         self.exposed = []                                           # what is being painted, for the layers
 
     def fit(self):
@@ -366,12 +392,19 @@ class MapView(QGraphicsView):
         self.scale(factor, factor)
 
     def mousePressEvent(self, event):
-        self.fitted, self._grip = False, event.position()
+        self.fitted, self._grip, self._moved = False, event.position(), False
         super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        super().mouseReleaseEvent(event)
+        if event.button() == Qt.MouseButton.LeftButton and not self._moved:
+            self.clicked.emit(self.mapToScene(event.position().toPoint()))
 
     def mouseMoveEvent(self, event):
         """On a screen scaled to 150% the map is moved by an even number of points at a time, and so on: whole pixels. Then Qt moves the picture and
         draws only what is new; by half a pixel it would have to draw everything again."""
+        if (event.position() - self._grip).manhattanLength() >= QApplication.startDragDistance():
+            self._moved = True
         step = Fraction(self.devicePixelRatioF()).limit_denominator(4).denominator
         if event.buttons() & Qt.MouseButton.LeftButton and step > 1:
             d = event.position() - self._grip
@@ -388,6 +421,7 @@ class MapView(QGraphicsView):
 class Preview(QWidget):
     loaded = Signal(object, object, str)                            # (job, result, error) from the thread
     grid_checked = Signal()                                         # what `grid` says has changed
+    picked = Signal(str)                                            # a tile that was clicked on, by the name of its file
 
     def __init__(self):
         super().__init__()
@@ -401,6 +435,8 @@ class Preview(QWidget):
         self.loaded.connect(self._loaded)
 
         self.view = MapView()
+        self.view.clicked.connect(self._clicked)
+        self.marks = None                                           # see mark_tiles
         self.boxes = {}
         # two short rows: what is on at the start, then the rest
         rows = [QHBoxLayout(), QHBoxLayout()]
@@ -482,6 +518,18 @@ class Preview(QWidget):
         """The tile grid on the map with what is known about it, or None."""
         item = self.items.get("tile_grid")
         return item.grid if item else None
+
+    def mark_tiles(self, marks):
+        """{tag: (state, ticked)}: show this about the tiles; None: whether they fit the printer."""
+        self.marks = marks
+        if "tile_grid" in self.items:
+            self.items["tile_grid"].mark(marks)
+
+    def _clicked(self, at):
+        for t in self.grid.tiles if self.grid else ():
+            if t.path.contains(at):
+                self.picked.emit(t.tag)
+                return
 
     def _state(self, layer):
         """running or waiting if the run on its way will make this layer anew, else empty. A file of the user's own isn't made by any stage."""
@@ -613,6 +661,8 @@ class Preview(QWidget):
         else:
             item = GridItem(result) if layer.name == "tile_grid" else self._make_item(layer, *result)
             item.job = job
+            if layer.name == "tile_grid":
+                item.mark(self.marks)
             item.setZValue(LAYERS.index(layer))
             item.setVisible(self.boxes[layer.name].isChecked() and not self._state(layer))
             self.view.scene().addItem(item)

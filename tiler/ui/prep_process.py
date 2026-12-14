@@ -1,6 +1,8 @@
-"""Runs the prep command as a separate process, the same one as on the command line, and passes on what it says while it runs."""
+"""Runs the prep or the build command as a separate process, the same one as on the command line, and passes on what it says while it runs."""
 import codecs
 import json
+import os
+import signal
 import sys
 
 from PySide6.QtCore import QObject, QProcess, Signal
@@ -9,6 +11,7 @@ from tiler.ui.project import ROOT
 
 
 class PrepProcess(QObject):
+    module = "tiler.core.prep_inputs"
     text = Signal(str)             # output as it comes, also half lines ("Reading ..." now, " done (3s)" later)
     event = Signal(dict)           # what --events adds, see event() in prep_inputs.py
     ended = Signal(bool)           # True if it ran to the end without an error; not sent after stop()
@@ -22,7 +25,7 @@ class PrepProcess(QObject):
         p.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         p.setWorkingDirectory(str(ROOT))
         p.setProgram(sys.executable)
-        p.setArguments(["-m", "tiler.core.prep_inputs", str(config), "--events", *args])
+        p.setArguments(["-m", self.module, str(config), "--events", *args])
         p.readyReadStandardOutput.connect(self._read)
         p.finished.connect(self._finished)
         p.errorOccurred.connect(self._error)
@@ -50,14 +53,17 @@ class PrepProcess(QObject):
                 if not end:
                     return                                # the rest of the line is still to come
                 self._buffer = rest
-                if not self._stopped:
-                    self.event.emit(json.loads(line[1:]))
+                self._got(json.loads(line[1:]))
             else:
                 text, mark, rest = self._buffer.partition("\x1e")
                 self._buffer = mark + rest
                 self.output += text
                 if not self._stopped:
                     self.text.emit(text)
+
+    def _got(self, event):
+        if not self._stopped:
+            self.event.emit(event)
 
     def _finished(self, code, status):
         self._read()
@@ -69,3 +75,27 @@ class PrepProcess(QObject):
             self.output += f"{sys.executable} can't be started: {self._process.errorString()}\n"
             self.text.emit(self.output)
             self.ended.emit(False)
+
+
+class BuildProcess(PrepProcess):
+    """The tiler. It has worker processes of its own, which have to end with it."""
+    module = "tiler.core.build_tiles"
+
+    def __init__(self, config, args, parent=None):
+        self._workers = []
+        super().__init__(config, args, parent)
+
+    def _got(self, event):
+        if event["event"] == "worker":
+            self._workers.append(event["pid"])
+        else:
+            super()._got(event)
+
+    def stop(self):
+        was_running = self.running
+        super().stop()
+        for pid in self._workers if was_running else ():   # they also notice by themselves (_end_with_parent), but that can take a while
+            try:
+                os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))      # on Windows, SIGTERM ends it at once, too
+            except OSError:
+                pass                                      # gone already

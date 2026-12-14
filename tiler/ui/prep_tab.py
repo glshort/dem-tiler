@@ -34,6 +34,17 @@ def _dot(colour):
     return QIcon(pixmap)
 
 
+def add_text(log, text):
+    """At the end of a log, without pulling the user away from what they scrolled to."""
+    bar = log.verticalScrollBar()
+    follow = bar.value() >= bar.maximum() - 2
+    cursor = QTextCursor(log.document())
+    cursor.movePosition(QTextCursor.MoveOperation.End)
+    cursor.insertText(text)
+    if follow:
+        bar.setValue(bar.maximum())
+
+
 # ---------------------------------------------------------------- fields
 class NumberField(QDoubleSpinBox):
     def __init__(self, setting, value):
@@ -175,6 +186,7 @@ def make_field(setting, project, change):
 # ---------------------------------------------------------------- tab
 class PrepTab(QWidget):
     changed = Signal()                                              # a setting
+    ran = Signal()                                                  # stages ended, or were stopped: there may be new results
 
     def __init__(self, window):
         """window: the main window, for saving and for its questions and messages."""
@@ -244,11 +256,14 @@ class PrepTab(QWidget):
         row.addWidget(self.progress, 1)
         column.addLayout(row)
         column.addWidget(self.log, 1)
-        self.preview = Preview()
+        self.preview = Preview()                                    # the Generate tab shows the same one while it is open
+        self.map_place = QWidget()
+        QVBoxLayout(self.map_place).setContentsMargins(0, 0, 0, 0)
+        self.map_place.layout().addWidget(self.preview)
         self.preview.grid_checked.connect(self._show_status)
         left, right = QSplitter(Qt.Orientation.Vertical), QSplitter(Qt.Orientation.Vertical)
         split = QSplitter(Qt.Orientation.Horizontal)
-        for splitter, parts, sizes in ((left, (upper, lower), (300, 400)), (right, (self.panel, self.preview), (300, 400)), (split, (left, right), (400, 700))):
+        for splitter, parts, sizes in ((left, (upper, lower), (300, 400)), (right, (self.panel, self.map_place), (300, 400)), (split, (left, right), (400, 700))):
             for i, part in enumerate(parts):
                 splitter.addWidget(part)
                 splitter.setStretchFactor(i, sizes[i])
@@ -499,6 +514,8 @@ class PrepTab(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
+        self.map_place.layout().addWidget(self.preview)
+        self.preview.mark_tiles(None)
         if self._stale:
             self.check()
 
@@ -556,6 +573,8 @@ class PrepTab(QWidget):
     def run(self, stage=None):
         """Put one stage in the queue, or (None) everything that is out of date. Before the first one the state is checked: it says what would be
         overwritten. Stages read the settings when they start, so changes are saved first."""
+        if not self.window_.may_prep():
+            return
         if self.project.modified and not self.window_.save():
             return
         if self.running:
@@ -752,6 +771,7 @@ class PrepTab(QWidget):
         self._finished, self._failed = [], []
         self.preview.run_ends()
         self.check()
+        self.ran.emit()
 
     def stop_clicked(self):
         was_running = self.running
@@ -759,6 +779,7 @@ class PrepTab(QWidget):
         if was_running:
             self._say("\nStopped. Finished stages keep their results.\n\n")
         self.check()
+        self.ran.emit()
 
     def stop(self):
         """End whatever runs, without a word."""
@@ -774,10 +795,4 @@ class PrepTab(QWidget):
         self._show_running()
 
     def _say(self, text):
-        bar = self.log.verticalScrollBar()
-        follow = bar.value() >= bar.maximum() - 2                   # don't pull the user away from what they scrolled to
-        cursor = QTextCursor(self.log.document())
-        cursor.movePosition(QTextCursor.MoveOperation.End)
-        cursor.insertText(text)
-        if follow:
-            bar.setValue(bar.maximum())
+        add_text(self.log, text)

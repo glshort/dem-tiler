@@ -1,6 +1,8 @@
 """The app: project files and the main window (drawn off screen)."""
 import json
 import os
+import subprocess
+import sys
 import time
 import zipfile
 
@@ -778,3 +780,185 @@ def test_open_a_result(window, prep_tab, monkeypatch, tmp_path):
     window.settings.setValue("qgis", str(program))
     prep_tab.open(prep_tab.stage.result)
     assert opened[1][0] == str(program) and opened[1][1][0].endswith("ice_mask.gpkg") and len(window.errors) == 1
+
+
+
+# ---------------------------------------------------------------- generate
+@pytest.fixture
+def generate(window, app, tmp_path):
+    """The Generate tab of a project whose layers are ready; tab.wait as for the Prep tab."""
+    _, prep = make_project(tmp_path / "projects" / "isle", n_workers=2)
+    prep_inputs_run(prep)
+    tab = window.generate_tab
+    tab.idle = lambda: not tab.running and tab._check is None and tab._asked is None
+
+    def wait(condition):
+        end = time.time() + 180
+        while not condition():
+            assert time.time() < end, tab.log.toPlainText()
+            app.processEvents()
+            time.sleep(0.01)
+    tab.wait = wait
+    window.show()
+    window.open_project(tmp_path / "projects" / "isle")
+    assert tab._check is None                                        # nothing is started before the tab is opened
+    window.tabs.setCurrentWidget(tab)
+    wait(tab.idle)
+    yield tab
+    tab.stop()
+
+
+def prep_inputs_run(prep):
+    subprocess.run([sys.executable, "-m", "tiler.core.prep_inputs", str(prep)], cwd=ROOT, check=True, capture_output=True)
+
+
+def tile_texts(tab):
+    return [i.text(1) for i in tab.items.values()]
+
+
+def test_build_from_the_generate_tab(window, generate):
+    """Ticked tiles are built, with their state in the list and on the map; a changed setting puts them out of date."""
+    tab, folder = generate, window.project.folder / "tiles"
+    assert list(tab.items) == ["tile_01", "tile_02", "tile_03", "tile_04"] and tile_texts(tab) == ["not built yet"] * 4
+    assert tab.build_button.text() == "Build 4 tiles" and not window.isWindowModified()
+    tab.wait(lambda: not tab.preview.busy and tab.preview.grid)
+    tab.tick(["tile_01"])
+    place = next(t for t in tab.preview.grid.tiles if t.tag == "tile_03").at
+    tab.preview.view.clicked.emit(QPointF(*place))                   # on the map
+    assert tab.ticked == ["tile_01", "tile_03"] and tab.preview.items["tile_grid"].marks["tile_03"] == ("new", True)
+    seen = set()
+    tab.build()
+    tab.wait(lambda: seen.update(tile_texts(tab)) or tab.idle())
+    assert tile_texts(tab) == ["up to date", "not built yet"] * 2 and tab.ticked == []
+    assert sorted(p.name for p in folder.glob("*.3mf")) == ["tile_01.3mf", "tile_03.3mf"]
+    assert {"waiting", "painting"} <= seen and any(t.startswith("done") for t in seen), seen
+    log = tab.log.toPlainText()
+    assert "\x1e" not in log and "Building 2 tiles on 2 workers" in log and tab.progress.isHidden()
+
+    tab.tick(tab.due_button.click() or tab.ticked)
+    assert tab.ticked == ["tile_02", "tile_04"]
+    tab.fields["VERT_EXAG"].setValue(3)
+    assert "unsaved" in tab.note.text() and window.isWindowModified()
+    tab.tick(["tile_01"])
+    questions = []
+    window.ask = lambda *a: questions.append(a[0])
+    tab.build()                                                      # saved, checked, asked, and no
+    tab.wait(tab.idle)
+    assert questions == ["Tile 1 is there already, built with other settings or input files."] and not window.isWindowModified()
+    assert tile_texts(tab)[0].startswith("out of date") and not tab.running and tab.ticked == ["tile_01"]
+    window.ask = lambda *a: True
+    tab.build()
+    tab.wait(tab.idle)
+    assert tile_texts(tab)[0] == "up to date" and tile_texts(tab)[2].startswith("out of date") and window.errors == []
+
+
+def test_what_is_up_to_date_is_asked_about(window, generate, monkeypatch):
+    class Fake(QObject):
+        text, event, ended = Signal(str), Signal(dict), Signal(bool)
+        made = []
+
+        def __init__(self, config, args, parent=None):
+            super().__init__(parent)
+            self.args, self.output = args, ""
+            self.made.append(self)
+
+        def start(self):
+            pass
+
+        def stop(self):
+            pass
+    tab, asked = generate, []
+    monkeypatch.setattr("tiler.ui.generate_tab.BuildProcess", Fake)
+    tab.tiles["tile_02"] |= {"state": "current", "text": "up to date"}
+    tab.tick(["tile_01", "tile_02"])
+    for answer, args in ((None, None), (0, ["--tiles", "tile_01"]), (1, ["--tiles", "tile_01", "tile_02", "--rebuild"])):
+        window.choose = lambda *a, answer=answer: asked.append(a[0]) or answer
+        Fake.made.clear()
+        tab.build()
+        assert [f.args for f in Fake.made] == ([args] if args else [])
+        tab.stop()
+    assert asked == ["Tile 2 is up to date."] * 3 and tab.tiles["tile_01"]["state"] == "new"
+
+    window.choose = lambda *a: 0
+    tab.build()
+    window.prep_tab.run()                                            # not at the same time
+    assert "being built" in window.errors.pop() and not window.prep_tab.running
+    run = tab._run
+    run.event.emit({"event": "tile", "tag": "tile_01", "state": "running", "text": "painting"})
+    assert tab.progress_text.text() == "1 being built, 0 waiting" and tile_texts(tab)[0] == "painting"
+    run.event.emit({"event": "tile", "tag": "tile_01", "state": "fail", "text": "MemoryError()", "warnings": []})
+    run.ended.emit(True)
+    assert tab.tiles["tile_01"]["state"] == "failed" and "tile_01" in tab.ticked
+    tab._check.event.emit({"event": "status", "problem": "", "tiles": [{"tag": "tile_01", "label": "1", "state": "new", "text": "not built yet"}]})
+    tab._check.ended.emit(True)
+    assert tile_texts(tab) == ["stopped by an error, see below"] and tab.ticked == ["tile_01"]
+
+
+def test_stop_building(window, generate):
+    tab, folder = generate, window.project.folder / "tiles"
+    tab.build()
+    tab.wait(lambda: any(t["state"] == "running" for t in tab.tiles.values()) or tab.idle())
+    assert tab.running
+    window.ask = lambda *a: False
+    window.close_project()                                           # asked, and no
+    assert window.project is not None and tab.running
+    tab.stop_clicked()
+    files = {f: f.stat().st_mtime_ns for f in folder.iterdir()}
+    time.sleep(2)
+    assert {f: f.stat().st_mtime_ns for f in folder.iterdir()} == files and not tab.running       # the workers ended, too
+    tab.wait(tab.idle)
+    tab.tick(tab.tiles)
+    window.choose = lambda *a: 0                                     # one may have been finished
+    tab.build()
+    tab.wait(tab.idle)
+    assert tile_texts(tab) == ["up to date"] * 4
+
+
+def test_settings_of_the_tiler(window, generate):
+    """Colours come from the Studio template; a slot left out goes along with the one it stands for."""
+    tab, project = generate, window.project
+    assert tab.fields["FOREST_FILAMENT"].currentData() == 2 and tab.fields["FOREST_FILAMENT"].count() == 18 and not tab.colours_note.isHidden()
+    assert not tab.fields["UNMAPPED_FILAMENT"].isEnabled() and not tab.fields["MARK_FILAMENT"].isEnabled()
+    tab.fields["BAMBU_TEMPLATE_3MF"].edit.setText("template.3mf")
+    tab.fields["BAMBU_TEMPLATE_3MF"].edit.editingFinished.emit()
+    assert tab.fields["FOREST_FILAMENT"].count() == 6 and tab.colours_note.isHidden()
+    tab.fields["LAND_BASE_FILAMENT"].setCurrentIndex(4)
+    assert project.get("LAND_BASE_FILAMENT") == 5 and tab.fields["UNMAPPED_FILAMENT"].currentData() == 5 and project.get("UNMAPPED_FILAMENT") is None
+    tab.fields["MARKS_ENABLED"].setChecked(True)
+    assert tab.fields["MARK_FILAMENT"].isEnabled()
+    tab.at_once.setValue(3)
+    assert project.get("N_WORKERS") == 3 and window.save()
+    read_toml(project.folder / "project.toml")
+
+
+def test_generate_says_what_is_missing(window, app, tmp_path):
+    window.show()
+    window.new_project("a")
+    tab = window.generate_tab
+    window.tabs.setCurrentWidget(tab)
+    end = time.time() + 60
+    while tab._check:
+        assert time.time() < end
+        app.processEvents()
+        time.sleep(0.01)
+    assert tab.note.text() and "Traceback" not in tab.note.text() and not tab.build_button.isEnabled() and not window.isWindowModified()
+
+
+def test_the_map_is_in_the_open_tab(window, generate):
+    """Both tabs show the same map; a drag is not a click."""
+    tab, view = generate, generate.preview.view
+    assert tab.map_place.isAncestorOf(view) and view.isVisible()
+    tab.wait(lambda: not tab.preview.busy and tab.preview.grid)
+    assert tab.preview.items["tile_grid"].marks is not None
+    clicks, left = [], Qt.MouseButton.LeftButton
+    view.clicked.connect(clicks.append)
+    for moves in ((), (150, 200)):
+        for kind, x in (("Press", 100), *(("Move", x) for x in moves), ("Release", moves[-1] if moves else 100)):
+            event = QMouseEvent(getattr(QEvent.Type, f"MouseButton{kind}" if kind != "Move" else "MouseMove"), QPointF(x, 50), QPointF(x, 50),
+                                Qt.MouseButton.NoButton if kind == "Move" else left, Qt.MouseButton.NoButton if kind == "Release" else left,
+                                Qt.KeyboardModifier.NoModifier)
+            getattr(view, f"mouse{kind}Event")(event)
+    assert len(clicks) == 1
+    window.tabs.setCurrentWidget(window.prep_tab)
+    tab.wait(view.isVisible)                                         # Qt shows a moved widget a moment later
+    assert window.prep_tab.map_place.isAncestorOf(view) and view.isVisible() and tab.preview.items["tile_grid"].marks is None
