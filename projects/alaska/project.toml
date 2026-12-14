@@ -9,6 +9,7 @@
 
 # ---------------------------------------------------------------- paths
 [paths]
+MOUNT_POINTS_PATH = "interim/mount_points.gpkg"
 DEM_PATH = "interim/dem.tif"           # built by prep_inputs.py (was the hand-made "Alaska_DEM_250m.tif")
 OCEAN_PATH = "interim/ocean_border.gpkg"
 SURFACE_ICE_PATH = "interim/ice_mask.gpkg"   # built by prep_inputs.py; glacier polygons painted white on the tiles (see [glacier]); omit = no glacier painting
@@ -277,7 +278,7 @@ TEMPLATES_BAMBU_TEMPLATE_3MF = "../../assets/bambu_layout_template.3mf"   # omit
 SIMPLIFY_MM = 0.02                 # simplify border polygons by this tolerance (0 = off)
 FLAT_TOL_MM = 0.001                # areas flatter than this are merged into big triangles
 MAX_MERGE_CELLS = 64               # largest merged flat block, in cells (power of two)
-N_WORKERS = 8                      # tiles processed in parallel (lower it if you run out of RAM; 1 = no multiprocessing)
+N_WORKERS = 6                      # tiles processed in parallel (lower it if you run out of RAM; 1 = no multiprocessing)
 RESUME = true                      # skip tiles that already exist in OUTPUT_FOLDER; false = always delete that folder and build every tile
 
 

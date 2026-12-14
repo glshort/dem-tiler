@@ -147,3 +147,14 @@ WATER_MIN_AREA_KM2 = 1.5           # then drop pieces smaller than this (km2); 0
 WATER_FILL_HOLES_KM2 = 2.0         # fill islands smaller than this (km2); 0 = none
 WATER_GROW_M = 200.0               # widen everything by this much on each side (m), so rivers show on the print
 WATER_EDITS = "water_edits.gpkg"   # your own changes, like LAND_EDITS
+
+
+# ---------------------------------------------------------------- stage 9: mounting holes
+# A few screw holes in the back of every tile: one in each sharp corner, then more only where a part would stick out far beyond the holes. They
+# stay clear of the bow-tie connectors. Move, add or delete points in QGIS as you like: an edited file is used as it is and never replaced
+# unasked. Width and depth of the holes are in project.toml (MOUNT_HOLE_*). Sizes are on the print.
+# Leave out this section to use points of your own (MOUNT_POINTS_PATH in project.toml), or for tiles without holes.
+# Output: interim/mount_points.gpkg.
+[mount_points]
+MOUNT_EDGE_MM = 20.0               # distance from the edges of the tile; less from the map's own edge where a tile is narrow, and on small tiles
+MOUNT_OVERHANG_MM = 40.0           # how far a part of a tile may stick out beyond its holes; lower = more holes
