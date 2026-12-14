@@ -152,10 +152,12 @@ def _check(v):
         raise SystemExit(f"config: MIN_LAND_ELEV_M ({v['MIN_LAND_ELEV_M']}) must be greater than SEA_THRESHOLD_M ({v['SEA_THRESHOLD_M']}), otherwise masked land would be flattened back to sea.")
 
 
-def load_config(path):
-    """Config of the project file `path`. Reads the ocean border too when SCALE has to be worked out from PRINT_SIZE_MM."""
+def load_config(path, **files):
+    """Config of the project file `path`. Reads the ocean border too when SCALE has to be worked out from PRINT_SIZE_MM.
+    files: other files in place of those it names, e.g. OCEAN_PATH=a copy."""
     path = Path(path).resolve()
     v = read_toml(path)
+    v.update(files)
     v["CONFIG_PATH"] = path
     v["IGNORED_KEYS"] = [k for k in UNUSED_KEYS if v[k] is not None]
 

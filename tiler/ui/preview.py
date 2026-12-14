@@ -16,12 +16,15 @@ import rasterio
 import shapely
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QImage, QMouseEvent, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QTransform
-from PySide6.QtWidgets import (QCheckBox, QGraphicsItem, QGraphicsPixmapItem, QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView,
+from PySide6.QtWidgets import (QCheckBox, QGraphicsItem, QGraphicsPathItem, QGraphicsPixmapItem, QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView,
                                QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget)
 from rasterio.enums import Resampling
 from rasterio.vrt import WarpedVRT
 
 from tiler.core.common import parse_crs, tile_id_column, tile_label
+from tiler.core.config import load_config
+from tiler.core.layout import check_grid
+from tiler.ui.project import FILES
 
 # Every layer is simplified on its own, so shared edges only meet as well as this allows. Layers with few points are drawn exactly; others in the
 # finest of these steps (parts of the layer's longer side) that leaves few enough points to draw quickly
@@ -53,8 +56,10 @@ LAYERS = (                         # from the bottom up
     Layer("ice", "SURFACE_ICE_PATH", "Glaciers", "#ffffff", opacity=0.85),
     Layer("water", "SURFACE_WATER_PATH", "Surface water", "#3f8fd0", opacity=0.85),
     Layer("dem", "DEM_PATH", "Terrain"),                            # light and shadow on the colours below, see TerrainItem
-    Layer("tile_grid", "GRID_PATH", "Tile grid", "", "#c62828", True),
+    Layer("tile_grid", "GRID_PATH", "Tile grid", "", "#4a4a4a", True),
 )
+TILE_PENS = {None: ("#4a4a4a", 1.5), True: ("#1f8f43", 1.5), False: ("#d32020", 3.0)}    # fits the printer: not known, yes, no. The last is on top
+CROSS = 5                          # half the size of a connector's mark on screen
 
 
 # ---------------------------------------------------------------- reading (in the thread)
@@ -99,15 +104,19 @@ def _simplified(shapes, size):
     return out
 
 
-def read_vector(path, crs, id_field=None, labels=False, whole=False):
-    """([painter path of each block], [(x, y, text)]) of a polygon file. whole: one block, for layers with an outline, which would show the cuts."""
+def _features(path, crs):
     gdf = gpd.read_file(path)
     if gdf.crs is None:
         raise ValueError("the file has no projection")
     gdf = gdf.to_crs(crs)
-    good = gdf[gdf.geometry.notna() & ~gdf.geometry.is_empty]
+    return gdf[gdf.geometry.notna() & ~gdf.geometry.is_empty]
+
+
+def read_vector(path, crs, whole=False):
+    """[painter path of each block] of a polygon file. whole: one block, for layers with an outline, which would show the cuts."""
+    good = _features(path, crs)
     if good.empty:
-        return [], []
+        return []
     x0, y0, x1, y1 = good.total_bounds
     size = max(x1 - x0, y1 - y0)
     parts = _simplified(np.asarray(good.geometry.values), size)
@@ -116,13 +125,43 @@ def read_vector(path, crs, id_field=None, labels=False, whole=False):
     else:
         bad = ~shapely.is_valid(parts)                               # after simplifying; cutting needs valid ones
         blocks = _blocks(_polygons(np.where(bad, shapely.make_valid(parts), parts)), x0, y0, size, size * BLOCK_MIN, size * BLOCK_OVERLAP)
-    texts = []
-    if labels:
-        column = tile_id_column([c for c in gdf.columns if c != gdf.geometry.name], id_field)
-        for i, g in good.geometry.items():
-            at = g.representative_point() if not g.contains(g.centroid) else g.centroid
-            texts.append((at.x, -at.y, tile_label(None if column is None else gdf.at[i, column], i)))
-    return [_path(shapely.normalize(b)) for b in blocks], texts      # outer and inner rings the opposite way round, so holes stay open
+    return [_path(shapely.normalize(b)) for b in blocks]             # outer and inner rings the opposite way round, so holes stay open
+
+
+class Tile(NamedTuple):
+    path: QPainterPath
+    at: tuple                      # where its name goes
+    label: str
+    fits: bool | None = None       # the printer; None = not known, or a cell the tiler leaves out
+    why_not: str = ""
+
+
+class Grid(NamedTuple):
+    tiles: list
+    connectors: list               # where the bow-tie connectors go
+    connected: bool                # they are switched on
+    unconnected: list              # (label, label) of neighbours without one
+    unchecked: str                 # why it isn't known what fits
+
+
+def read_grid(path, crs, id_field=None, settings=None, ocean=None):
+    """The tile grid, checked by the tiler's own rules if the project's settings file and the ocean border are given."""
+    good = _features(path, crs)
+    column = tile_id_column([c for c in good.columns if c != good.geometry.name], id_field)
+    labels = {i: tile_label(None if column is None else good.at[i, column], i) for i in good.index}
+    check, on, unchecked = None, False, "" if ocean else "there is no ocean border yet"
+    if ocean and len(good):
+        try:
+            cfg = load_config(settings, OCEAN_PATH=str(ocean), GRID_PATH=str(path))
+            check, on = check_grid(cfg, good, ocean), cfg.DOVETAIL_ENABLED
+        except (Exception, SystemExit) as e:                         # the core reports bad settings with SystemExit
+            unchecked = str(e) or type(e).__name__
+    tiles = []
+    for i, g in good.geometry.items():
+        at = g.centroid if g.contains(g.centroid) else g.representative_point()
+        tiles.append(Tile(_path(_polygons([g])), (at.x, -at.y), labels[i], check and check.fits[i], check.why.get(i, "") if check else ""))
+    return Grid(tiles, [(x, -y) for x, y in check.connectors] if check else [], on,
+                [(labels[a], labels[b]) for a, b in check.unconnected] if check else [], unchecked)
 
 
 def read_terrain(path, crs):
@@ -232,6 +271,50 @@ class ShapeItem(QGraphicsItem):
             painter.drawPath(path)
 
 
+class GridItem(ShapeItem):
+    """The tiles, each outlined by whether it fits the printer, with their names and a cross where each connector goes."""
+
+    def __init__(self, grid):
+        tiles = sorted(grid.tiles, key=lambda t: list(TILE_PENS).index(t.fits))            # a shared edge is red if one of the two doesn't fit
+        super().__init__([t.path for t in tiles], QBrush(Qt.BrushStyle.NoBrush), None)
+        self.grid, self.pens = grid, []
+        for t in tiles:
+            colour, width = TILE_PENS[t.fits]
+            self.pens.append((t.path, QPen(QColor(colour), width)))
+            self.pens[-1][1].setCosmetic(True)                      # as thick at every zoom
+        fixed = QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations
+        for t in grid.tiles:
+            label = QGraphicsSimpleTextItem(t.label, self)
+            label.setFlag(fixed)
+            font = label.font()
+            font.setBold(True)
+            label.setFont(font)
+            label.setBrush(QColor(TILE_PENS[t.fits][0]))
+            size = label.boundingRect()
+            label.setTransform(QTransform.fromTranslate(-size.width() / 2, -size.height() / 2))
+            label.setPos(*t.at)
+            label.setToolTip(t.why_not)
+        cross = QPainterPath()
+        for way in (1, -1):
+            cross.moveTo(-CROSS, -CROSS * way)
+            cross.lineTo(CROSS, CROSS * way)
+        self.crosses = []
+        for x, y in grid.connectors:
+            mark = QGraphicsPathItem(cross, self)
+            mark.setFlag(fixed)
+            mark.setPen(QPen(QColor("#202020" if grid.connected else "#8a8a8a"), 2))
+            mark.setPos(x, y)
+            mark.setToolTip("Bow-tie connector" if grid.connected else "A bow-tie connector would go here, but they are switched off")
+            self.crosses.append(mark)
+
+    def _draw(self, painter, blocks):
+        painter.setBrush(self.brush)
+        for path, pen in self.pens:
+            if any(path is b for b in blocks):
+                painter.setPen(pen)
+                painter.drawPath(path)
+
+
 class TerrainItem(QGraphicsPixmapItem):
     """The shaded relief, laid over the other layers as light and shadow."""
 
@@ -304,6 +387,7 @@ class MapView(QGraphicsView):
 
 class Preview(QWidget):
     loaded = Signal(object, object, str)                            # (job, result, error) from the thread
+    grid_checked = Signal()                                         # what `grid` says has changed
 
     def __init__(self):
         super().__init__()
@@ -326,7 +410,7 @@ class Preview(QWidget):
             box.setChecked(layer.shown)
             box.toggled.connect(lambda _on: self.refresh())
             rows[0 if layer.shown else 1].addWidget(box)
-        self.fit_button = QPushButton("Show everything")
+        self.fit_button = QPushButton("Zoom to fit")
         self.fit_button.clicked.connect(self.view.fit)
         for row in rows:
             row.addStretch(1)
@@ -370,9 +454,9 @@ class Preview(QWidget):
             if not there or self.crs is None:
                 self._drop(layer.name)
                 continue
-            job = (layer, path, self.crs, _stamp(path), self.project.get("TILE_ID_FIELD") if layer.name == "tile_grid" else None)
+            job = (layer, path, self.crs, _stamp(path), self._to_check_with() if layer.name == "tile_grid" else None)
             if self.jobs.get(layer.name) != job:
-                if box.isChecked() and self.isVisible() and not state:
+                if (box.isChecked() or layer.name == "tile_grid") and self.isVisible() and not state:    # the grid: for the warning in the list
                     self.jobs[layer.name] = job
                     self.errors.pop(layer.name, None)
                     self._pool.submit(self._read, job)
@@ -382,6 +466,22 @@ class Preview(QWidget):
 
     def _file(self, layer):
         return self.project.to_path(self.project.get(layer.key)) if self.project else None
+
+    def _to_check_with(self):
+        """(settings file, ocean border, ID column, state of all files that count) to check the tile grid with. No border while it is being made."""
+        ocean = LAYERS[0]
+        border = self._file(ocean)
+        if border is None or not border.is_file() or self._state(ocean):
+            border = None
+        settings = self.project.folder / FILES["project"]
+        others = [self.project.to_path(self.project.get(k)) for k in ("BAMBU_TEMPLATE_3MF", "MOUNT_POINTS_PATH")]
+        return settings, border, self.project.get("TILE_ID_FIELD"), tuple(_stamp(p) for p in (settings, border, *others) if p)
+
+    @property
+    def grid(self):
+        """The tile grid on the map with what is known about it, or None."""
+        item = self.items.get("tile_grid")
+        return item.grid if item else None
 
     def _state(self, layer):
         """running or waiting if the run on its way will make this layer anew, else empty. A file of the user's own isn't made by any stage."""
@@ -395,6 +495,8 @@ class Preview(QWidget):
         self.errors.pop(name, None)
         if name in self.items:
             self.view.scene().removeItem(self.items.pop(name))
+            if name == "tile_grid":
+                self.grid_checked.emit()
 
     def _show_note(self):
         waiting = [la.label for la in LAYERS if la.name in self.jobs and self.boxes[la.name].isChecked() and self.jobs[la.name] != self._done(la.name)]
@@ -404,6 +506,8 @@ class Preview(QWidget):
             text = f"Reading {', '.join(waiting)}..."
         else:
             text = "\n".join(f"{la.label} can't be shown: {self.errors[la.name]}" for la in LAYERS if la.name in self.errors and self.boxes[la.name].isChecked())
+            if self.grid and self.grid.connectors and not self.grid.connected and self.boxes["tile_grid"].isChecked():
+                text = "\n".join(t for t in (text, "Grey crosses: where bow-tie connectors would go. They are switched off (DOVETAIL_ENABLED in project.toml).") if t)
             if not text and not self.items and self.project:
                 text = "Nothing to show yet: run the stages, or pick your own ocean border and tile grid."
         self.note.setText(text)
@@ -460,27 +564,38 @@ class Preview(QWidget):
 
     # ---------------------------------------------------------------- reading
     def _read(self, job):
-        layer, path, crs, _stamp_, id_field = job
+        layer, path, crs, _stamp_, check = job
         result, error = None, ""
         try:
             if self.jobs.get(layer.name) == job:                    # else replaced by a newer one while it waited
                 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-                    if path.resolve().parent == self.interim:       # results of stages are read from a copy, so a run can replace them any time
-                        with self._copying:
-                            if layer.name in self.to_make:          # its stage is about to run: see _loaded
-                                self.loaded.emit(job, None, "")
-                                return
-                            for p in (path, Path(f"{path}-wal")):
-                                if p.exists():
-                                    shutil.copyfile(p, os.path.join(tmp, p.name))
-                        path = Path(tmp) / path.name
-                    result = read_terrain(path, crs) if layer.name == "dem" else read_vector(path, crs, id_field, layer.name == "tile_grid", bool(layer.line))
+                    path = self._copy(path, layer.name, tmp)
+                    if path is None:                                # its stage is about to run: see _loaded
+                        self.loaded.emit(job, None, "")
+                        return
+                    if layer.name == "tile_grid":
+                        settings, ocean, id_field, _stamps = check
+                        result = read_grid(path, crs, id_field, settings, ocean and self._copy(ocean, "ocean_border", tmp))
+                    else:
+                        result = read_terrain(path, crs) if layer.name == "dem" else (read_vector(path, crs, bool(layer.line)),)
         except Exception as e:
             error = str(e) or type(e).__name__
         try:
             self.loaded.emit(job, result, error)
         except RuntimeError:                                        # the window is gone
             pass
+
+    def _copy(self, path, stage, folder):
+        """Where to read this file. Results of stages are read from a copy, so a run can replace them any time; None if that is about to happen."""
+        if path.resolve().parent != self.interim:
+            return path
+        with self._copying:
+            if stage in self.to_make:
+                return None
+            for p in (path, Path(f"{path}-wal")):
+                if p.exists():
+                    shutil.copyfile(p, os.path.join(folder, p.name))
+        return Path(folder) / path.name
 
     def _loaded(self, job, result, error):
         layer = job[0]
@@ -496,16 +611,18 @@ class Preview(QWidget):
         if error:
             self.errors[layer.name] = error
         else:
-            item = self._make_item(layer, *result)
+            item = GridItem(result) if layer.name == "tile_grid" else self._make_item(layer, *result)
             item.job = job
             item.setZValue(LAYERS.index(layer))
             item.setVisible(self.boxes[layer.name].isChecked() and not self._state(layer))
             self.view.scene().addItem(item)
             self.items[layer.name] = item
             self._set_extent()
+        if layer.name == "tile_grid":
+            self.grid_checked.emit()
         self._show_note()
 
-    def _make_item(self, layer, shape, extra):
+    def _make_item(self, layer, shape, extra=None):
         if layer.name == "dem":
             item = TerrainItem(QPixmap.fromImage(shape))
             item.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
@@ -513,18 +630,7 @@ class Preview(QWidget):
             return item
         pen = QPen(QColor(layer.line), 1.5) if layer.line else QPen(Qt.PenStyle.NoPen)
         pen.setCosmetic(True)                                       # as thick at every zoom
-        item = ShapeItem(shape, QBrush(QColor(layer.fill)) if layer.fill else QBrush(Qt.BrushStyle.NoBrush), pen, layer.opacity)
-        for x, y, text in extra:
-            label = QGraphicsSimpleTextItem(text, item)
-            label.setFlag(QGraphicsSimpleTextItem.GraphicsItemFlag.ItemIgnoresTransformations)
-            font = label.font()
-            font.setBold(True)
-            label.setFont(font)
-            label.setBrush(QColor(layer.line))
-            size = label.boundingRect()
-            label.setTransform(QTransform.fromTranslate(-size.width() / 2, -size.height() / 2))
-            label.setPos(x, y)
-        return item
+        return ShapeItem(shape, QBrush(QColor(layer.fill)) if layer.fill else QBrush(Qt.BrushStyle.NoBrush), pen, layer.opacity)
 
     def _set_extent(self):
         """Everything that was read, hidden or not, so switching a layer on or off doesn't move the map."""

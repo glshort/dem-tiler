@@ -599,11 +599,11 @@ def test_preview(window, prep_tab):
     tab, view, interim = prep_tab, prep_tab.preview, window.project.folder / "interim"
     tab.wait(lambda: not view.busy)
     assert set(view.items) == {"ocean_border", "tile_grid"} and not view.boxes["land_mask"].isEnabled()       # the rest isn't made yet
-    assert [t.text() for t in view.items["tile_grid"].childItems()] == ["1", "2", "3", "4"]
+    assert [(t.label, t.fits) for t in view.grid.tiles] == [("1", True), ("2", True), ("3", True), ("4", True)]
     assert view.items["ocean_border"].boundingRect().width() == pytest.approx(40_000, rel=0.01)
     tab.run()
     tab.wait(lambda: tab.idle() and not view.busy)
-    assert set(view.items) == {"ocean_border", "tile_grid", "land_mask"} and view.note.isHidden()
+    assert set(view.items) == {"ocean_border", "tile_grid", "land_mask"} and view.note.text().startswith("Grey crosses")
     land = view.items["land_mask"]
     assert land.boundingRect().center().y() == pytest.approx(-CENTRE[1], abs=200)         # north is up
     for name in ("dem", "water", "forest"):
@@ -629,6 +629,37 @@ def test_preview(window, prep_tab):
     assert "Tile grid can't be shown" in view.note.text() and "tile_grid" not in view.items
 
 
+def test_grid_is_checked_for_the_printer(window, prep_tab):
+    """Tiles that don't fit are red, with a warning in the list, and crosses show where the connectors go; saved settings count."""
+    tab, view, project = prep_tab, prep_tab.preview, window.project
+    item = tab.items["tile_grid"]
+    tab.wait(lambda: not view.busy)
+    assert item.text(1) == "your own file" and "switched off" in view.note.text() and not view.grid.connected
+    far = len(view.items["tile_grid"].crosses)
+
+    project.set("DUAL_W_MM", 30.0)                                   # each tile is about 40 x 30 mm
+    project.set("DUAL_D_MM", 35.0)
+    project.set("DOVETAIL_ENABLED", True)
+    for key, value in (("WIDTH", 8.0), ("WAIST", 6.0), ("LENGTH", 8.0)):
+        project.set(f"DOVETAIL_{key}_MM", value)
+    assert window.save()
+    tab.wait(lambda: tab.idle() and not view.busy and view.grid.connected)
+    assert [t.fits for t in view.grid.tiles] == [False] * 4
+    assert item.text(1) == "your own file, 4 tiles do not fit the printer" and not item.icon(1).isNull()
+    assert "Tile 3: " in item.toolTip(1) and "30 x 35 mm" in item.toolTip(1)
+    assert len(view.items["tile_grid"].crosses) >= 4 >= far and view.note.isHidden()
+
+    view.boxes["tile_grid"].setChecked(False)                        # out of sight: still checked
+    project.set("DUAL_W_MM", 300.0)
+    project.set("DUAL_D_MM", 320.0)
+    assert window.save()
+    tab.wait(lambda: tab.idle() and not view.busy and item.text(1) == "your own file")
+    project.set("PRINT_SIZE_MM", 0)                                  # can't be checked: shown all the same
+    assert window.save()
+    tab.wait(lambda: tab.idle() and not view.busy and view.grid.unchecked)
+    assert {t.fits for t in view.grid.tiles} == {None} and "PRINT_SIZE_MM" in item.toolTip(1)
+
+
 def test_preview_is_exact_where_it_can_be(monkeypatch):
     """Simplifying each layer by itself leaves gaps along shared edges: not done to layers with few points."""
     ring = shapely.Point(0, 0).buffer(1_000_000, quad_segs=500)
@@ -651,7 +682,7 @@ def test_preview_blocks_show_no_cuts(app, monkeypatch, tmp_path, opacity, darkes
     gpd.GeoDataFrame(geometry=[land.difference(holes)], crs=CRS).to_file(path, driver="GPKG")
     monkeypatch.setattr(preview, "BLOCK_POINTS", 300)
     pen, brush = QPen(Qt.PenStyle.NoPen), QBrush(QColor("#000000"))
-    items = [preview.ShapeItem(preview.read_vector(path, CRS, whole=whole)[0], brush, pen, opacity) for whole in (True, False)]
+    items = [preview.ShapeItem(preview.read_vector(path, CRS, whole=whole), brush, pen, opacity) for whole in (True, False)]
     assert len(items[0].blocks) == 1 and len(items[1].blocks) > 50 and items[0].bounds == items[1].bounds
     for part in (items[0].bounds.adjusted(-100_000, -100_000, 100_000, 100_000), items[0].bounds, QRectF(-30_000, -30_000, 40_000, 40_000)):
         pictures = []

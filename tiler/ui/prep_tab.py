@@ -5,7 +5,7 @@ that is running reads what it makes."""
 from PySide6.QtCore import QLocale, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap, QTextCursor
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel,
-                               QLineEdit, QListWidget, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter, QStackedWidget,
+                               QLineEdit, QListWidget, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter, QStackedWidget, QStyle,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from tiler.ui.open_file import KEY as QGIS_KEY, open_file, qgis_program
@@ -245,6 +245,7 @@ class PrepTab(QWidget):
         column.addLayout(row)
         column.addWidget(self.log, 1)
         self.preview = Preview()
+        self.preview.grid_checked.connect(self._show_status)
         left, right = QSplitter(Qt.Orientation.Vertical), QSplitter(Qt.Orientation.Vertical)
         split = QSplitter(Qt.Orientation.Horizontal)
         for splitter, parts, sizes in ((left, (upper, lower), (300, 400)), (right, (self.panel, self.preview), (300, 400)), (split, (left, right), (400, 700))):
@@ -442,6 +443,25 @@ class PrepTab(QWidget):
             else:
                 state, text = "problem" if s.name in self._failed else status["state"], status["text"]
             self._show_item(item, state, text)
+            if s.name == "tile_grid" and state != "running" and s.name not in self._queue:
+                self._show_grid_check(item, text)
+
+    def _show_grid_check(self, item, text):
+        """What the map found out about the tiles: a warning if some can't be printed."""
+        grid = self.preview.grid
+        if grid is None:
+            return
+        bad = [t for t in grid.tiles if t.fits is False]
+        lines = [f"Tile {t.label}: {t.why_not}" for t in bad]
+        if grid.connected:
+            lines += [f"No connector fits between tiles {a} and {b}" for a, b in grid.unconnected]
+        if grid.unchecked:
+            lines.append(f"Not checked whether the tiles fit the printer: {grid.unchecked}")
+        if bad:
+            text += f", {len(bad)} {'tile does' if len(bad) == 1 else 'tiles do'} not fit the printer"
+            item.setIcon(1, self.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxWarning))
+            item.setText(1, text)
+        item.setToolTip(1, "\n".join([text, *lines]))
 
     def _show_item(self, item, state, text):
         item.setIcon(1, _dot(COLOURS.get(state)))

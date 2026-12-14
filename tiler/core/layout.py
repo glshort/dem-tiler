@@ -1,0 +1,437 @@
+"""Where things go before anything is built: do the tiles fit on the printer's plate, and where the bow-tie connectors between them sit.
+
+Used by the tiler for the real thing and by the app's map to show it beforehand, so nothing here prints: callers pass warn."""
+import json
+import os
+import zipfile
+from typing import NamedTuple
+
+import geopandas as gpd
+import numpy as np
+import shapely
+from shapely.geometry import Polygon, box
+from shapely.geometry.polygon import orient
+from shapely.ops import linemerge
+
+
+def _silent(_msg):
+    pass
+
+
+# ---------------------------------------------------------------- outline
+def grid_clip_box(cfg, bounds):
+    """The area the tiler looks at: the tile grid with some room around it."""
+    x0, y0, x1, y1 = bounds
+    clip_m = (cfg.BASE_MM + 12.0) * cfg.MM_TO_M
+    return box(x0 - clip_m, y0 - clip_m, x1 + clip_m, y1 + clip_m)
+
+
+def load_outline(cfg, path, clip_box):
+    """Read, reproject, clip to the grid extent once, then simplify."""
+    g = gpd.read_file(path).to_crs(cfg.CRS).geometry.union_all()
+    g = g.intersection(clip_box)
+    if cfg.SIMPLIFY_MM > 0:
+        g = g.simplify(cfg.SIMPLIFY_MM * cfg.MM_TO_M, preserve_topology=True)
+    return g
+
+
+def load_mount_points(cfg):
+    """Points of MOUNT_POINTS_PATH, multipoints taken apart."""
+    points = []
+    for g in gpd.read_file(cfg.MOUNT_POINTS_PATH).to_crs(cfg.CRS).geometry:
+        if g is None or g.is_empty:
+            continue
+        points.extend(shapely.get_parts(g) if g.geom_type == "MultiPoint" else [g])
+    return [p for p in points if p.geom_type == "Point"]
+
+
+BULLNOSE_ANGLE_DEG = 45.0   # the bullnose arc meets the flat top and bottom at this angle (45 -> R = BASE_MM / sqrt(2))
+
+
+def bullnose_levels(cfg, angle_deg=BULLNOSE_ANGLE_DEG):
+    """Full bullnose on a wall of height H = BASE_MM: one circular arc centred at mid-height (H/2), whose apex touches the
+    border at z = H/2. It meets the flat top and the flat bottom at `angle_deg` to the horizontal, so
+    R = (H/2) / sin(90 - angle) (45 deg -> R = H / sqrt(2)); the arc reaches both flats d_c = R (1 - cos(90 - angle)) inward.
+    The arc is divided into equal angular steps: BULLNOSE_ROWS rows across the whole bullnose, half above and half below mid-height
+    (an odd count is rounded up to the next even number).
+    Returns (R, d_c, d): the row breakpoints d (mm inward from the border, d[0] = 0, d[-1] = d_c)."""
+    if not (0.0 < angle_deg < 90.0):
+        raise ValueError("BULLNOSE_ANGLE_DEG must be in (0, 90)")
+    phi = np.radians(90.0 - angle_deg)                  # radius direction above horizontal where the arc meets a flat
+    R = (cfg.BASE_MM / 2.0) / np.sin(phi)
+    d_c = R * (1.0 - np.cos(phi))
+    n = max(1, -(-int(cfg.BULLNOSE_ROWS) // 2))             # rows per half
+    d = R * (1.0 - np.cos(np.linspace(0.0, phi, n + 1)))
+    d[-1] = d_c
+    return R, d_c, d
+
+
+# ---------------------------------------------------------------- the template's settings
+def read_template_raw(template, warn=_silent):
+    """Raw bytes of Metadata/project_settings.config from a template 3MF; None if there is no usable template."""
+    if not (template and os.path.exists(template)):
+        return None
+    try:
+        with zipfile.ZipFile(template) as tz:
+            return tz.read("Metadata/project_settings.config")
+    except Exception as e:
+        warn(f"could not read project_settings.config from {os.path.basename(template)} ({e!r})")
+        return None
+
+
+def parse_template_settings(raw, warn=_silent):
+    """The settings as a dict, or {} if they can't be parsed. The raw bytes are still copied into the project either way,
+    so a parse problem only means the script can't read values from the template (defaults are used)."""
+    if raw is None:
+        return {}
+    try:
+        return json.loads(raw.decode("utf-8-sig"))
+    except Exception as e:
+        warn(f"could not parse the template's project settings ({e!r}); copying them unchanged, "
+             f"prime tower / bed size / layer limits fall back to the script's values")
+        return {}
+
+
+def _tpl_values(tpl, key):
+    """All numeric values of a template setting (per-extruder settings are lists); [] if missing or non-numeric."""
+    v = tpl.get(key)
+    out = []
+    for x in (v if isinstance(v, list) else [v]):
+        try:
+            out.append(float(x))
+        except (TypeError, ValueError):
+            pass
+    return out
+
+
+def template_bed_size(tpl, default_w, default_d):
+    """Bed size from the template's printable_area (e.g. ["0x0","350x0","350x320","0x320"]); falls back to the defaults."""
+    try:
+        pts = [tuple(float(c) for c in str(q).lower().split("x")) for q in tpl["printable_area"]]
+        return (max(x for x, _ in pts) - min(x for x, _ in pts), max(y for _, y in pts) - min(y for _, y in pts))
+    except Exception:
+        return default_w, default_d
+
+
+# ---------------------------------------------------------------- plate
+def _rot_cs(ang):
+    """cos/sin of a Z rotation, snapped so 0/90/45 deg give clean numbers (and never -0.0)."""
+    return round(float(np.cos(ang)), 9) + 0.0, round(float(np.sin(ang)), 9) + 0.0
+
+
+def _rot_bounds(xy, ang):
+    """(min_x, min_y, max_x, max_y) of the points xy after a CCW rotation by ang (rad) about the origin."""
+    c, s = _rot_cs(ang)
+    rx, ry = c * xy[:, 0] - s * xy[:, 1], s * xy[:, 0] + c * xy[:, 1]
+    return float(rx.min()), float(ry.min()), float(rx.max()), float(ry.max())
+
+
+ROTATE_STEP_DEG = 0.5      # plate fitting: coarse angle search step (deg) ...
+ROTATE_FINE_DEG = 0.02     # ... then refined to this step around the best coarse angle
+ROTATE_MARGIN_TOL_MM = 0.1 # smallest margins within this of each other count as equal; the most even margins then win
+
+
+def _margins(hull_xy, angs, zw, zd):
+    """Per angle (rad, CCW): (x margin per side, y margin per side) of the rotated hull centred in a zw x zd zone."""
+    c, s = np.cos(angs)[:, None], np.sin(angs)[:, None]
+    x, y = hull_xy[None, :, 0], hull_xy[None, :, 1]
+    rx, ry = c * x - s * y, s * x + c * y
+    return (zw - (rx.max(axis=1) - rx.min(axis=1))) / 2.0, (zd - (ry.max(axis=1) - ry.min(axis=1))) / 2.0
+
+
+def _best_of(hull_xy, angs, zw, zd):
+    """Index of the angle with the largest smallest margin; among those (within ROTATE_MARGIN_TOL_MM), the most even
+    left/right vs front/back margins. Returns (index, x margins, y margins)."""
+    mx, my = _margins(hull_xy, angs, zw, zd)
+    mn = np.minimum(mx, my)
+    near = mn >= mn.max() - ROTATE_MARGIN_TOL_MM
+    k = int(np.argmin(np.where(near, np.abs(mx - my), np.inf)))
+    return k, mx, my
+
+
+def best_plate_angle(hull_xy, zw, zd, balance=True, min_gain=0.0):
+    """Turn (rad, CCW, in (-90, 90] deg) for an item whose footprint hull is hull_xy, centred in a zw x zd zone.
+    balance=True: any angle; the one that leaves the largest smallest margin, then the most even margins on all four sides.
+    An angle other than 0/90 deg is used only if it beats the better of 0/90 deg by at least min_gain mm on the smallest margin.
+    balance=False: 0 if the item fits as is, otherwise the angle with the most room.
+    Returns (ang, x margin, y margin, fits)."""
+    hull_xy = np.asarray(hull_xy, dtype=np.float64)
+    hull_xy = hull_xy - hull_xy.mean(axis=0)
+    axis = np.array([0.0, np.pi / 2])
+    ka, mxa, mya = _best_of(hull_xy, axis, zw, zd)
+    if not balance and min(mxa[0], mya[0]) >= -1e-6:
+        return 0.0, float(mxa[0]), float(mya[0]), True
+    coarse = np.radians(np.arange(0.0, 180.0, ROTATE_STEP_DEG))
+    kc, _, _ = _best_of(hull_xy, coarse, zw, zd)
+    fine = coarse[kc] + np.radians(np.arange(-ROTATE_STEP_DEG, ROTATE_STEP_DEG + 1e-9, ROTATE_FINE_DEG))
+    kf, mxf, myf = _best_of(hull_xy, fine, zw, zd)
+    ang, mx, my = float(fine[kf]), float(mxf[kf]), float(myf[kf])
+    a_mn = min(mxa[ka], mya[ka])
+    if min(mx, my) - a_mn < max(min_gain, 0.05):                            # 0/90 deg is (nearly) as good: keep the square turn
+        ang, mx, my = float(axis[ka]), float(mxa[ka]), float(mya[ka])
+    ang = (ang + np.pi / 2) % np.pi - np.pi / 2                              # same footprint every 180 deg: smallest turn
+    if abs(ang + np.pi / 2) < 1e-9:
+        ang = np.pi / 2
+    return ang, mx, my, min(mx, my) >= -1e-6
+
+
+def dual_zone_x(cfg, bed_w):
+    """(left, right) edge of the dual-nozzle zone on the plate: centred on the bed unless DUAL_X_MM says where it starts."""
+    if cfg.DUAL_X_MM is None:
+        return (bed_w - cfg.DUAL_W_MM) / 2.0, (bed_w + cfg.DUAL_W_MM) / 2.0
+    return cfg.DUAL_X_MM, cfg.DUAL_X_MM + cfg.DUAL_W_MM
+
+
+def tower_box(cfg, tpl):
+    """(width, depth, brim) in mm of the prime tower to make room for; None if the template has none or it stays where the template has it."""
+    if not (cfg.PRIME_TOWER_AUTOPLACE and tpl) or str(tpl.get("enable_prime_tower", "1")).lower() in ("0", "false"):
+        return None
+    w = (_tpl_values(tpl, "prime_tower_width") or [35.0])[0]
+    brim = max((_tpl_values(tpl, "prime_tower_brim_width") or [3.0])[0], 3.0)   # template uses -1 for "auto" brim; assume >= 3 mm
+    return w, max(cfg.PRIME_TOWER_DEPTH_MM, w), brim
+
+
+def find_prime_tower_spot(cfg, footprints, bed_w, bed_d, w, d, clearance, movable=()):
+    """Lower-left corner (plate-local mm) of a w x d prime-tower box (clearance = brim + gap) inside the dual-nozzle zone that stays clear of every
+    footprint polygon, as near as possible to PRIME_TOWER_CORNER. footprints[k] with k in `movable` (the tiles) may be slid sideways, staying
+    inside the dual-nozzle zone, if that is the only way to clear the tower; the smallest such shift is used.
+    Returns (x, y, dx, dy, clear): tower corner and the shift to apply to the movable footprints. If nothing is clear, returns the spot
+    farthest from the footprints with no shift, and clear is False."""
+    dual_x0, dual_x1 = dual_zone_x(cfg, bed_w)
+    zx0, zx1 = dual_x0 + cfg.PLATE_MARGIN_MM, dual_x1 - cfg.PLATE_MARGIN_MM
+    zy0, zy1 = cfg.PLATE_MARGIN_MM, cfg.DUAL_D_MM - cfg.PLATE_MARGIN_MM
+    xs = np.arange(zx0, zx1 - w + 1e-6, 2.5)
+    ys = np.arange(zy0, zy1 - d + 1e-6, 2.5)
+    if len(xs) == 0 or len(ys) == 0:
+        return zx0, zy0, 0.0, 0.0, True              # as before: no word about a zone smaller than the tower
+    X, Y = np.meshgrid(xs, ys)
+    boxes = shapely.box(X, Y, X + w, Y + d)
+    mov = [f for k, f in enumerate(footprints) if k in movable]
+    fix = [f for k, f in enumerate(footprints) if k not in movable]
+    obs_mov = shapely.union_all(mov).buffer(clearance) if mov else Polygon()
+    obs_fix = shapely.union_all(fix).buffer(clearance) if fix else Polygon()
+    shapely.prepare(obs_mov)
+    shapely.prepare(obs_fix)
+    right, rear = "right" in cfg.PRIME_TOWER_CORNER, "rear" in cfg.PRIME_TOWER_CORNER
+    cx, cy = (zx1 if right else zx0), (zy1 if rear else zy0)
+    dist = np.hypot((X + (w if right else 0.0)) - cx, (Y + (d if rear else 0.0)) - cy)
+
+    # candidate tile shifts: none first, then growing in length; limited so the tile stays inside the dual-nozzle zone
+    shifts = [(0.0, 0.0)]
+    if cfg.TILE_SHIFT_FOR_TOWER and mov:
+        bx0, by0, bx1, by1 = shapely.total_bounds(shapely.union_all(mov))
+        lim_x0, lim_x1 = dual_x0 - bx0, dual_x1 - bx1     # allowed dx range (<= 0 .. >= 0)
+        lim_y0, lim_y1 = (bed_d - cfg.DUAL_D_MM) / 2.0 - by0, (bed_d + cfg.DUAL_D_MM) / 2.0 - by1
+        st = cfg.TILE_SHIFT_STEP_MM
+        dxv = sorted({round(v, 6) for v in list(np.arange(0.0, lim_x1 + 1e-9, st)) + list(-np.arange(0.0, -lim_x0 + 1e-9, st))})
+        dyv = sorted({round(v, 6) for v in list(np.arange(0.0, lim_y1 + 1e-9, st)) + list(-np.arange(0.0, -lim_y0 + 1e-9, st))})
+        cand = [(dx, dy) for dx in dxv for dy in dyv if (dx, dy) != (0.0, 0.0)]
+        cand.sort(key=lambda t: (np.hypot(*t), abs(t[0]) + abs(t[1])))
+        shifts += cand
+    for dx, dy in shifts:
+        hit = shapely.intersects(boxes, obs_fix)
+        if mov:
+            hit |= shapely.intersects(shapely.box(X - dx, Y - dy, X - dx + w, Y - dy + d), obs_mov)   # tile moved by +s == tower moved by -s
+        clear = ~hit
+        if clear.any():
+            k = np.argmin(np.where(clear, dist, np.inf))
+            return float(X.flat[k]), float(Y.flat[k]), float(dx), float(dy), True
+    obstacle = shapely.union_all(footprints) if footprints else Polygon()
+    k = np.argmax(shapely.distance(boxes, obstacle))
+    return float(X.flat[k]), float(Y.flat[k]), 0.0, 0.0, False
+
+
+# ---------------------------------------------------------------- bow-tie connectors
+def mount_circles(cfg, points, footprint, diameter_mm):
+    """Circles (projected metres) of the given diameter around every one of the points that touches `footprint`."""
+    if not points or diameter_mm <= 0:
+        return []
+    r = diameter_mm / 2.0 * cfg.MM_TO_M
+    out = []
+    for p in points:
+        c = p.buffer(r, quad_segs=32)
+        if footprint.intersects(c):
+            out.append(c)
+    return out
+
+
+def bowtie_points_mm(cfg, f=1.0):
+    """Double dovetail outline in mm (scaled by f): u along the key axis (across the seam), v along the seam."""
+    hl, hw, hn = f * cfg.DOVETAIL_LENGTH_MM / 2.0, f * cfg.DOVETAIL_WIDTH_MM / 2.0, f * cfg.DOVETAIL_WAIST_MM / 2.0
+    return [(-hl, -hw), (-hl, hw), (0.0, hn), (hl, hw), (hl, -hw), (0.0, -hn)]
+
+
+def _line_parts(g):
+    if g.is_empty:
+        return []
+    if g.geom_type == "LineString":
+        return [g]
+    if hasattr(g, "geoms"):
+        return [l for part in g.geoms for l in _line_parts(part)]
+    return []
+
+
+def find_dovetail_spot(cfg, line, pair_area, fit_zone, pocket_pts_mm, width_mm, center_only=False, frac=0.5):
+    """Spot at the middle of `line` (the solid part of a shared edge); only if the pocket doesn't fit
+    there does it search outward along the line for the closest spot where it does."""
+    L = line.length
+    half_m = (width_mm / 2.0) * cfg.MM_TO_M
+    step = 1.0 * cfg.MM_TO_M
+    for k in ([0.0] if center_only else np.arange(0.0, L / 2.0 + step, step)):
+        for s_pos in ((L / 2.0 + k, L / 2.0 - k) if k > 0 else (L * frac,)):
+            if s_pos < 0 or s_pos > L:
+                continue
+            c = line.interpolate(s_pos)
+            a = line.interpolate(max(s_pos - half_m, 0.0))
+            b = line.interpolate(min(s_pos + half_m, L))
+            t = np.array([b.x - a.x, b.y - a.y])
+            norm = np.hypot(*t)
+            if norm == 0:
+                continue
+            t /= norm
+            n = np.array([-t[1], t[0]])                    # across the seam
+            poly = orient(Polygon([(c.x + (u * n[0] + v * t[0]) * cfg.MM_TO_M,
+                                    c.y + (u * n[1] + v * t[1]) * cfg.MM_TO_M) for u, v in pocket_pts_mm]), 1.0)
+            if fit_zone.contains(poly) and pair_area.contains(poly):
+                return poly
+    return None
+
+
+def dovetail_sizes(cfg):
+    """([(name, scale, None)], outline of each key, points of each pocket) in mm."""
+    # the key itself (nominal size, a little shorter than the pocket is deep)
+    # full size, plus smaller ones for edges too short for the full key
+    sizes = [("full", 1.0, None)]
+    for f in cfg.DOVETAIL_FALLBACK_SCALES:
+        sizes.append((f"{f:g}x", float(f), None))
+    key_polys, pocket_pts = {}, {}
+    for name, f, _ in sizes:
+        key_polys[name] = orient(Polygon(bowtie_points_mm(cfg, f)), 1.0)
+        pocket_pts[name] = list(orient(key_polys[name].buffer(cfg.DOVETAIL_CLEARANCE_MM, join_style=2), 1.0).exterior.coords)[:-1]
+    return sizes, key_polys, pocket_pts
+
+
+def place_dovetails(cfg, grid, ocean_union, ov_geom, mount_points=(), each=iter):
+    """Place the pockets for every shared edge of the grid's cells, inside ov_geom (the solid-to-bed border) and the ocean; each = progress bar.
+    Returns (pockets per tile, keys used per size, unplaced edge pairs, number of shared edges); tiles by their index in the grid."""
+    sizes, _, pocket_pts = dovetail_sizes(cfg)
+    fit_zone = ov_geom.intersection(ocean_union).buffer(-cfg.DOVETAIL_EDGE_MARGIN_MM * cfg.MM_TO_M, join_style=1)
+    if mount_points:      # keep pockets (and keys) clear of the mounting holes, using the larger of the two hole sizes
+        _holes = shapely.union_all(mount_circles(cfg, mount_points, fit_zone.envelope.buffer(1e9), max(cfg.MOUNT_HOLE_DIAMETER_MM, cfg.TEMPLATES_MOUNT_HOLE_DIAMETER_MM)))
+        fit_zone = fit_zone.difference(_holes.buffer(cfg.DOVETAIL_EDGE_MARGIN_MM * cfg.MM_TO_M, join_style=1))
+    shapely.prepare(fit_zone)
+    # Where a shared edge ends for centering purposes: the edge is cut off at the solid border passed in
+    # (the ocean border for tiles, overhang border for templates). Not eroded: this is the true end of the edge.
+    solid_zone = ov_geom.intersection(ocean_union).buffer(0.02 * cfg.MM_TO_M)
+    shapely.prepare(solid_zone)
+
+    geoms = list(grid.geometry)
+    labels = list(grid.index)
+    tree = shapely.STRtree(geoms)
+    tol = 0.02 * cfg.MM_TO_M
+    pockets = {lab: [] for lab in labels}
+    n_edges = 0
+    n_used = {name: 0 for name, _, _ in sizes}
+    unplaced = []
+    for p, gi in each(list(enumerate(geoms))):
+        if gi is None or gi.is_empty:
+            continue
+        for q in sorted(int(x) for x in tree.query(gi.buffer(tol))):
+            gj = geoms[q]
+            if q <= p or gj is None or gj.is_empty:
+                continue
+            near = gi.boundary.intersection(gj.buffer(tol))
+            lines = [l for l in _line_parts(near) if l.length > 1.0 * cfg.MM_TO_M]
+            if not lines:
+                continue                                    # corner contact only
+            n_edges += 1
+            solid_parts = _line_parts(linemerge(lines).intersection(solid_zone))
+            if not solid_parts:
+                unplaced.append((labels[p], labels[q]))
+                continue
+            parts = sorted(_line_parts(linemerge(solid_parts)), key=lambda g: -g.length)
+            pair_area = shapely.union_all([gi.buffer(tol), gj.buffer(tol)])
+            # centred full, centred 2nd size, off-centre full, off-centre 2nd size; then each further
+            # (smaller) size is a last resort: centred first, then off-centre
+            attempts = ([(True, z) for z in sizes[:2]] + [(False, z) for z in sizes[:2]] +
+                        [(c, z) for z in sizes[2:] for c in (True, False)])
+            # long usable edge: two full keys, one near each end (inset a fraction of the usable length)
+            if cfg.DOVETAIL_TWO_KEY_INSET is not None and parts:
+                name0, f0, _ = sizes[0]
+                line0 = parts[0]
+                if line0.length / cfg.MM_TO_M > cfg.DOVETAIL_TWO_KEY_RATIO * f0 * cfg.DOVETAIL_WIDTH_MM:
+                    two = [find_dovetail_spot(cfg, line0, pair_area, fit_zone, pocket_pts[name0],
+                                              f0 * cfg.DOVETAIL_WIDTH_MM, True, fr)
+                           for fr in (cfg.DOVETAIL_TWO_KEY_INSET, 1.0 - cfg.DOVETAIL_TWO_KEY_INSET)]
+                    if all(sp is not None for sp in two):
+                        for sp in two:
+                            pockets[labels[p]].append(sp)
+                            pockets[labels[q]].append(sp)
+                        n_used[name0] += 2
+                        continue                            # else: fall through to the single-key logic
+            spot = used = None
+            for center_only, (name, f, _) in attempts:
+                for line in parts:
+                    spot = find_dovetail_spot(cfg, line, pair_area, fit_zone, pocket_pts[name],
+                                              f * cfg.DOVETAIL_WIDTH_MM, center_only)
+                    if spot is not None:
+                        used = name
+                        break
+                if spot is not None:
+                    break
+            if spot is None:
+                unplaced.append((labels[p], labels[q]))
+                continue
+            pockets[labels[p]].append(spot)
+            pockets[labels[q]].append(spot)
+            n_used[used] += 1
+    return pockets, n_used, unplaced, n_edges
+
+
+# ---------------------------------------------------------------- the whole grid, before building
+class GridCheck(NamedTuple):
+    fits: dict                     # {row of the grid: True, False, or None for a cell the tiler leaves out, outside the ocean border}
+    why: dict                      # {row: what is wrong} of those that don't fit
+    connectors: list               # centres of the bow-tie connectors, on the map; also worked out if they are switched off (DOVETAIL_ENABLED)
+    unconnected: list              # pairs of rows that share an edge where no connector fits
+
+
+def check_grid(cfg, grid, ocean_path):
+    """What the tiler will make of this grid (in the map projection). A rounded edge (bullnose) is part of the tiles, like on the print."""
+    ocean = load_outline(cfg, ocean_path, grid_clip_box(cfg, grid.total_bounds))
+    outline = ocean.buffer(bullnose_levels(cfg)[1] * cfg.MM_TO_M, join_style=1) if cfg.BULLNOSE_ENABLED else ocean
+    tpl = parse_template_settings(read_template_raw(cfg.BAMBU_TEMPLATE_3MF))
+    bed_w, bed_d = template_bed_size(tpl, cfg.BED_W_MM, cfg.BED_D_MM)
+    tower = tower_box(cfg, tpl)
+    fits, why = {}, {}
+    for i, cell in grid.geometry.items():
+        tile = None if cell is None or cell.is_empty else shapely.convex_hull(outline.intersection(cell))
+        if tile is None or tile.geom_type != "Polygon":
+            fits[i] = None
+            continue
+        why_not = tile_problem(cfg, shapely.get_coordinates(tile.exterior)[:-1] / cfg.MM_TO_M, bed_w, bed_d, tower)
+        fits[i] = not why_not
+        if why_not:
+            why[i] = why_not
+    points = load_mount_points(cfg) if cfg.MOUNT_POINTS_PATH and os.path.exists(cfg.MOUNT_POINTS_PATH) else []
+    pockets, _, unconnected, _ = place_dovetails(cfg, grid, ocean, grid_clip_box(cfg, grid.total_bounds), points)
+    centres = {(p.centroid.x, p.centroid.y) for found in pockets.values() for p in found}           # each one is in both its tiles
+    return GridCheck(fits, why, sorted(centres), unconnected)
+
+
+def tile_problem(cfg, hull_mm, bed_w, bed_d, tower):
+    """What keeps a tile with this outline from being printed, empty if nothing does; the same rules as for its plate."""
+    hull = hull_mm - hull_mm.mean(axis=0)
+    zw, zd = cfg.DUAL_W_MM, cfg.DUAL_D_MM
+    ang, mx, my, fits = best_plate_angle(hull, zw, zd, balance=cfg.ROTATE_FOR_BALANCE, min_gain=cfg.ROTATE_MIN_GAIN_MM)
+    x0, y0, x1, y1 = _rot_bounds(hull, ang)
+    if not fits:
+        return f"{x1 - x0:.0f} x {y1 - y0:.0f} mm at its best turn, more than the {zw:g} x {zd:g} mm the printer can do"
+    if tower is None:
+        return ""
+    c, s = _rot_cs(ang)
+    x, y = c * hull[:, 0] - s * hull[:, 1], s * hull[:, 0] + c * hull[:, 1]
+    on_plate = shapely.convex_hull(shapely.multipoints(np.column_stack([x + sum(dual_zone_x(cfg, bed_w)) / 2 - (x0 + x1) / 2, y + bed_d / 2 - (y0 + y1) / 2])))
+    w, d, brim = tower
+    clear = find_prime_tower_spot(cfg, [on_plate], bed_w, bed_d, w, d, brim + cfg.PRIME_TOWER_GAP_MM, movable={0})[4]
+    return "" if clear else f"{x1 - x0:.0f} x {y1 - y0:.0f} mm at its best turn: fits, but leaves no room for the prime tower"
