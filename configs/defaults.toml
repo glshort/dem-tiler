@@ -21,7 +21,7 @@ ALL_VEG_PATH = ""       # all vegetation (grass/scrub/tundra AND forest) painted
 FOREST_PATH = ""         # forest painted FOREST_FILAMENT over the all-vegetation layer (see [vegetation]); omit = none
 UNMAPPED_PATH = ""    # unmapped land (e.g. Canada): real DEM terrain, counts as land, painted UNMAPPED_FILAMENT (see [unmapped]); omit = none
 GRID_PATH = ""
-OVERHANG_PATH = ""   # used only by the mounting templates (tiles are bounded by OCEAN_PATH)
+OVERHANG_PATH = ""   # outline of the layout templates, a little inside the ocean border (prep stage layout_border); omit = no layout
 #MOUNT_POINTS_PATH = "mount_points.gpkg"   # point layer: one mounting hole per point; omit = no mounting holes
 OUTPUT_FOLDER = ""
 
@@ -266,12 +266,12 @@ FILLET_PAD_MM = 2.0                # cutter extends this far outside the border 
 CUT_TOP_MM = 60.0                  # cutters reach this height (above any terrain)
 
 
-# ---------------------------------------------------------------- mounting templates (separate 3MF, one tile per plate)
-# Each tile's grid cell clipped to overhang_border.gpkg and extruded straight up: plain vertical walls, no bevel, no chamfer,
-# no marks; the bow-tie pockets are cut straight through. ALWAYS uses overhang_border, even if you answer "n" to the overhang prompt. Oriented like the
-# matching tile. Single colour, so no prime tower and no variable layer height; print settings come from the template 3MF below.
+# ---------------------------------------------------------------- layout templates (one 3MF, one tile per plate)
+# Flat sheets that show where the tiles and their screws go: each tile's grid cell clipped to OVERHANG_PATH and extruded straight up, with the
+# mounting holes, the bow-tie pockets, the number and the north arrow cut straight through. Turned like the matching tile. Single colour; print
+# settings come from the template 3MF below. Built only when asked for: "Layout" in the app's list of tiles, or --tiles layout. Output: layout.3mf
+# in OUTPUT_FOLDER.
 [mounting_templates]
-#TEMPLATES_3MF = "alaska_tiles_templates.3mf"   # omit = skip the templates
 TEMPLATES_HEIGHT_MM = 5.0
 TEMPLATES_DOVETAILS = true         # cut the same bow-tie pockets as the tile (DOVETAIL_*), all the way through. Needs DOVETAIL_ENABLED
 TEMPLATES_BAMBU_TEMPLATE_3MF = ""   # omit = none; skipped (with a warning) if the file is not there

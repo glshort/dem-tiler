@@ -355,7 +355,7 @@ class PrepTab(QWidget):
                 column.addLayout(form)
             elif stage.own:
                 column.addWidget(QLabel("Not made in this project: your own file is used. Pick it here, or add this stage to have one made." if stage.own_needed
-                                        else "Not used in this project. Add this stage to have them placed, or pick a file of your own here."))
+                                        else "Not used in this project. Add this stage to have it made, or pick a file of your own here."))
                 field = self.fields[stage.own] = PathField(stage.label, VECTOR_FILTER)
                 field.show_setting(self.project, self.project.get(stage.own))
                 field.changed.connect(lambda value, key=stage.own: self._set_own(key, value))

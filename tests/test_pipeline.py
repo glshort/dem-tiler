@@ -1,6 +1,7 @@
 """End-to-end runs on the synthetic map: prep stages, then the tiler."""
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -17,6 +18,7 @@ from shapely.geometry import MultiPolygon, Point, box
 from synthetic import CENTRE, CRS, H_M, NODATA, ROOT, W_M, make_project
 from tiler.core import build_tiles, prep_inputs
 from tiler.core.build_tiles import build
+from tiler.core.common import LAYOUT
 from tiler.core.config import load_config
 from tiler.core.prep_inputs import load_config as load_prep_config
 
@@ -255,10 +257,84 @@ def test_every_optional_feature(tmp_path, capsys):
     first = contents(tmp_path / "tiles")
     assert list(first) == ["dovetail_keys.3mf"] + TILES
     assert b'name" value="marks"' in first["tile_01.3mf"]["Metadata/model_settings.config"]
-    assert (tmp_path / "layout_templates.3mf").exists()
     build(load_config(cfg))
     assert "4 already built" in capsys.readouterr().out
     assert contents(tmp_path / "tiles") == first
+
+
+def test_layout(tmp_path, capsys):
+    """Built on its own, without what only the tiles need; out of date by itself; in the way of nothing."""
+    cfg, _ = project(tmp_path, variant="full")
+    (tmp_path / "forest.gpkg").unlink()
+    path = tmp_path / "tiles" / "layout.3mf"
+
+    def state():
+        layout = build_tiles.tile_status(load_config(cfg))[0][-1]
+        return layout.tag, layout.label, layout.state
+    assert state() == (LAYOUT, "Layout", "new")
+    build(load_config(cfg), tiles=[LAYOUT])
+    out = capsys.readouterr().out
+    assert "WARNING" not in out and "FAILED" not in out and os.listdir(tmp_path / "tiles") == ["layout.3mf"], out
+    model = contents(tmp_path / "tiles")["layout.3mf"]["Metadata/model_settings.config"].decode()
+    assert all(f"tile_0{i}_template" in model for i in (1, 2, 3, 4)) and "template_key" in model
+    assert state()[2] == "current"
+    stamp = path.stat().st_mtime_ns
+    assert "Layout: up to date" in run("tiler.core.build_tiles", cfg, "--tiles", "layout") and path.stat().st_mtime_ns == stamp
+
+    text = cfg.read_text(encoding="utf-8")
+    cfg.write_text(text.replace("TEMPLATES_HEIGHT_MM = 5.0", "TEMPLATES_HEIGHT_MM = 3.0"), encoding="utf-8")
+    assert state()[2] == "outdated"
+    old = path.read_bytes()
+    build(load_config(cfg), tiles=[LAYOUT])
+    assert state()[2] == "current" and path.read_bytes() != old
+    key = re.search(r"(?m)^OVERHANG_PATH.*\n", text)[0]
+    cfg.write_text(text.replace(key, ""), encoding="utf-8")
+    assert state()[2] == "unavailable"
+    with pytest.raises(SystemExit, match="layout_border"):
+        build(load_config(cfg), tiles=[LAYOUT])
+
+
+def test_holes_at_the_edge_of_the_layout(tmp_path, capsys):
+    """A warning for those too close to it and for those outside, only if there are holes."""
+    cfg, _ = project(tmp_path, overrides={"paths": {"OVERHANG_PATH": "inner.gpkg"}})
+    c = load_config(cfg)
+    ocean, mm = gpd.read_file(c.OCEAN_PATH), c.MM_TO_M
+    inner = ocean.buffer(-5 * mm)
+    inner.to_file(tmp_path / "inner.gpkg")
+    build(c, tiles=[LAYOUT])
+    assert "mounting hole" not in capsys.readouterr().out
+    x, _, _, _ = inner.total_bounds
+    y = inner.union_all().centroid.y + 8 * mm
+    places = gpd.GeoSeries([Point(x + d * mm, y + k * 2 * mm) for k, d in enumerate((20, 6, 4, -1))], crs=ocean.crs)
+    r = c.TEMPLATES_MOUNT_HOLE_DIAMETER_MM / 2
+    places.to_file(tmp_path / "holes.gpkg")
+    cfg.write_text(cfg.read_text(encoding="utf-8").replace("[paths]", '[paths]\nMOUNT_POINTS_PATH = "holes.gpkg"'), encoding="utf-8")
+    edge = [inner.union_all().boundary.distance(p) / mm - r if inner.union_all().contains(p) else -9 for p in places]
+    build(load_config(cfg), tiles=[LAYOUT])
+    out = capsys.readouterr().out
+    for n, what in ((sum(0 < e < 3 for e in edge), "less than 3 mm from the edge of the layout"), (sum(e <= 0 for e in edge), "cut off by the edge")):
+        assert n == 1 and f"1 mounting hole {what}" in out, (edge, out)
+
+
+def test_layout_border_and_tiles(tmp_path, capsys):
+    """The prep stage sets the outline back by so many mm on the print; tiles and layout in one run, each out of date on its own."""
+    cfg, prep = make_project(tmp_path, overrides={"paths": {"OVERHANG_PATH": "interim/layout_border.gpkg"}})
+    prep.write_text(prep.read_text(encoding="utf-8") + "\n[layout_border]\nLAYOUT_SETBACK_MM = 4.0\n", encoding="utf-8")
+    assert "Layout border 4 mm inside" in run("tiler.core.prep_inputs", prep)
+    c = load_config(cfg)
+    inner, ocean = (gpd.read_file(p).union_all() for p in (c.OVERHANG_PATH, c.OCEAN_PATH))
+    assert inner.within(ocean) and inner.boundary.distance(ocean.boundary) == pytest.approx(4 * c.MM_TO_M, rel=1e-3)
+    build(c, tiles=["1", LAYOUT])
+    out = capsys.readouterr().out
+    assert "1 built" in out and "Building the layout" in out and "FAILED" not in out, out
+    assert sorted(os.listdir(tmp_path / "tiles")) == ["layout.3mf", "tile_01.3mf"]
+    cfg.write_text(cfg.read_text(encoding="utf-8").replace("TEMPLATES_HEIGHT_MM = 5.0", "TEMPLATES_HEIGHT_MM = 3.0"), encoding="utf-8")
+    assert tile_states(cfg) == ["current", "new", "new", "new"]
+    build(load_config(cfg))                                          # an old layout doesn't stop a run for the tiles
+    assert tile_states(cfg) == ["current"] * 4
+    prep.write_text(prep.read_text(encoding="utf-8").replace("SETBACK_MM = 4.0", "SETBACK_MM = 500"), encoding="utf-8")
+    with pytest.raises(AssertionError, match="lower LAYOUT_SETBACK_MM"):
+        run("tiler.core.prep_inputs", prep, "--only", "layout_border")
 
 
 def test_moved_project_and_rebuild(tmp_path, capsys):
@@ -323,7 +399,7 @@ def test_status_changes_nothing_and_agrees_with_a_run(tmp_path):
     files = sorted(tmp_path.rglob("*"))
     waiting, new, off, problem, current = (("waiting", False), ("new", False), ("off", False), ("problem", False), ("current", False))
     assert states(prep) == {"land_mask": new, "unmapped": waiting, "dem": waiting, "all_veg": off, "forest": off, "ice": problem, "water": off,
-                            "ocean_border": off, "tile_grid": off, "mount_points": off}
+                            "ocean_border": off, "tile_grid": off, "mount_points": off, "layout_border": off}
     out = run("tiler.core.prep_inputs", prep, "--status")
     assert "Land mask: not run yet" in out and "DEM: waiting for Land mask" in out and "Glaciers: ICE_SOURCE is not set" in out
     assert sorted(tmp_path.rglob("*")) == files                       # no edits file, no interim folder
@@ -338,7 +414,7 @@ def test_status_changes_nothing_and_agrees_with_a_run(tmp_path):
     land.assign(geometry=land.buffer(-100)).to_file(mask, layer="land_mask", driver="GPKG")
     assert states(prep) | {"ice": None} == {"land_mask": ("current", True), "unmapped": ("outdated", False), "dem": ("outdated", False),
                                             "all_veg": off, "forest": off, "ice": None, "water": off,
-                                            "ocean_border": off, "tile_grid": off, "mount_points": off}
+                                            "ocean_border": off, "tile_grid": off, "mount_points": off, "layout_border": off}
     prep.write_text(prep.read_text(encoding="utf-8").replace("LAND_CLIP_PAD_KM = 20.0", "LAND_CLIP_PAD_KM = 10.0"), encoding="utf-8")
     assert states(prep)["land_mask"] == ("outdated", True)
     run("tiler.core.prep_inputs", prep, "--only", "land_mask", "--overwrite-edits-of", "land_mask")
@@ -399,6 +475,7 @@ def test_result_open_in_another_program(tmp_path):
 def tile_states(cfg):
     tiles, problem = build_tiles.tile_status(load_config(cfg))
     assert not problem
+    assert tiles.pop().tag == LAYOUT
     return [t.state for t in tiles]
 
 
@@ -440,7 +517,7 @@ def test_only_some_tiles(tmp_path):
     assert "Re-fitting 1 existing" in out and tile_states(cfg) == ["refit"] * 3 + ["current"]
     (tmp_path / "a" / "forest.gpkg").unlink()
     states, problem = build_tiles.tile_status(load_config(cfg))
-    assert "FOREST_PATH not found" in problem and {t.state for t in states} == {"unknown"}
+    assert "FOREST_PATH not found" in problem and {t.state for t in states if t.tag != LAYOUT} == {"unknown"}
 
 
 def test_build_stopped_at_a_bad_moment(tmp_path):

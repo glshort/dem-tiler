@@ -66,6 +66,7 @@ _OPTIONAL_STAGES = {"ocean_border": ("OCEAN_MARGIN_MM", "OCEAN_CLOSE_GAPS_MM", "
                                      "OCEAN_MIN_PART_PERCENT"),
                     "tile_grid": ("GRID_TILE_MARGIN_MM", "GRID_JOIN_BELOW_PERCENT"),
                     "mount_points": ("MOUNT_EDGE_MM", "MOUNT_OVERHANG_MM"),
+                    "layout_border": ("LAYOUT_SETBACK_MM",),
                     "unmapped": ("UNMAPPED_SOURCE", "UNMAPPED_MIN_ISLAND_KM2"),      # required only if the section is there
                     "all_veg": tuple(f"ALL_VEG_{k}" for k in _COVER_KEYS),
                     "forest": tuple(f"FOREST_{k}" for k in _COVER_KEYS),
@@ -1451,6 +1452,8 @@ def plan_mount(C, create=False):
     own, made = ocean_input(C)
     (made if grid_made else own).append(str(grid))
     params = {k: C[k] for k in (*keys, "SCALE", "CRS_WKT")} | {k: b.get(k) for k in _MOUNT_BUILD_KEYS}
+    if C["LAYOUT_SETBACK_MM"]:                                           # the layout shows the holes, too
+        params["LAYOUT_SETBACK_MM"] = C["LAYOUT_SETBACK_MM"]
     return Plan(stage_signature("mount_points", MOUNT_VERSION, params, own, made), out, [])
 
 
@@ -1481,8 +1484,11 @@ def stage_mount(C, force):
                 continue
             name = tile_label(None if column is None else grid.at[i, column], i)
             taken = shapely.union_all(pockets[i]).buffer((radius + cfg.DOVETAIL_EDGE_MARGIN_MM) * mm) if pockets[i] else Polygon()
-            found, without = place_holes(shape, shape.boundary.difference(edge), taken, C["MOUNT_EDGE_MM"] * mm, C["MOUNT_OVERHANG_MM"] * mm,
-                                         (radius + MOUNT_WALL_MM) * mm)
+            for setback in sorted({C["LAYOUT_SETBACK_MM"] or 0, 0}, reverse=True):       # clear of the edge of the layout, too, if there is room
+                found, without = place_holes(shape, shape.boundary.difference(edge), taken, C["MOUNT_EDGE_MM"] * mm, C["MOUNT_OVERHANG_MM"] * mm,
+                                             (radius + MOUNT_WALL_MM + setback) * mm)
+                if found and not without:
+                    break
             points += found
             names += [name] * len(found)
             if not found:
@@ -1499,6 +1505,43 @@ def stage_mount(C, force):
         warn(f"a separate piece without a mounting hole in tile {', '.join(loose)}")
     info("  move, add or delete points in QGIS as you like, your version is kept")
     stage_done(C, "mount_points", plan)
+
+
+# ---------------------------------------------------------------- stage 10: layout border
+LAYOUT_VERSION = "layout-v1"
+
+
+def plan_layout(C, create=False):
+    out = Path(C["INTERIM_FOLDER"]) / "layout_border.gpkg"
+    need_own_path(C, "OVERHANG_PATH", out, "layout_border")
+    need_ocean(C, "Layout border")
+    keys = _OPTIONAL_STAGES["layout_border"]
+    need_numbers(C, keys)
+    own, made = ocean_input(C)
+    return Plan(stage_signature("layout_border", LAYOUT_VERSION, {k: C[k] for k in (*keys, "SCALE", "CRS_WKT")}, own, made), out, [])
+
+
+def stage_layout(C, force):
+    """The ocean border, moved inward: the outline of the layout templates, which have to stay out of sight behind the tiles."""
+    if C["LAYOUT_SETBACK_MM"] is None:
+        info("Layout border: " + ("your own file" if C["BUILD"].get("OVERHANG_PATH") else "none") + " (no [layout_border] section)")
+        return
+    plan = plan_layout(C, create=True)
+    if stage_is_current(C, "layout_border", "Layout border", plan, force):
+        return
+    mm = C["SCALE"] / 1000.0
+    info(f"Layout border {C['LAYOUT_SETBACK_MM']:g} mm inside the ocean border")
+    ocean = ocean_border(C)
+    inner = polys_only(ocean.buffer(-C["LAYOUT_SETBACK_MM"] * mm, quad_segs=16))
+    parts = [p for p in shapely.get_parts(inner) if not p.is_empty]
+    if not parts:
+        raise SystemExit("config: nothing is left of the ocean border: lower LAYOUT_SETBACK_MM")
+    with step(f"Writing {plan.out.name}"):
+        write_result(C, "layout_border", plan, parts)
+    lost = sum(not p.intersects(inner) for p in shapely.get_parts(ocean))
+    if lost:
+        warn(f"{lost} part{'s' if lost > 1 else ''} of the ocean border too narrow for it: no layout there")
+    stage_done(C, "layout_border", plan)
 
 
 # ---------------------------------------------------------------- main
@@ -1520,7 +1563,8 @@ STAGES = [Stage("ocean_border", "Ocean border", stage_ocean, plan_ocean, "OCEAN_
           Stage("ice", "Glaciers", stage_ice, plan_ice, "ICE_SOURCE", ("ocean_border", "land_mask")),
           Stage("water", "Surface water", stage_water, plan_water, "WATER_SOURCE", ("ocean_border", "land_mask")),
           Stage("tile_grid", "Tile grid", stage_grid, plan_grid, "GRID_TILE_MARGIN_MM", ("ocean_border",)),
-          Stage("mount_points", "Mounting holes", stage_mount, plan_mount, "MOUNT_EDGE_MM", ("ocean_border", "tile_grid"))]
+          Stage("mount_points", "Mounting holes", stage_mount, plan_mount, "MOUNT_EDGE_MM", ("ocean_border", "tile_grid")),
+          Stage("layout_border", "Layout border", stage_layout, plan_layout, "LAYOUT_SETBACK_MM", ("ocean_border",))]
 
 
 def stage_status(C):

@@ -48,7 +48,9 @@ the target printer, to be refined in QGIS. New projects made in the app have bot
 `configs/prep_optional.toml` and set `OCEAN_PATH` and `GRID_PATH` to their results.
 
 To screw the tiles to a board, the `[mount_points]` stage places a few holes in the back of every tile, in the corners and clear of the connectors
-(`MOUNT_POINTS_PATH`; points of your own work too).
+(`MOUNT_POINTS_PATH`; points of your own work too). To mark where the screws go, the tiler can also make a layout: flat sheets with the same holes cut
+through, one plate per tile in `layout.3mf`. Its outline comes from the `[layout_border]` stage; tick Layout in the app's list of tiles, or run
+`build_tiles` with `--tiles layout`.
 
 Or use the app: it creates projects, edits their settings, runs the prep stages and builds the tiles you pick from a list or the map. Double-click
 `DEM Tiler.bat` (Windows) or `DEM Tiler.command` (macOS, and Linux if the file manager runs scripts), or:

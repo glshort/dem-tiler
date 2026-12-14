@@ -10,6 +10,7 @@ from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPlainTextEdit,
                                QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter, QStyle, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
+from tiler.core.common import LAYOUT
 from tiler.core.layout import parse_template_settings, read_template_raw
 from tiler.ui.prep_process import BuildProcess
 from tiler.ui.prep_tab import COLOURS, NumberField, _dot, add_text
@@ -18,7 +19,7 @@ from tiler.ui.project_tab import AXES, PathField
 from tiler.ui.stages import Setting
 
 TO_BUILD = ("new", "outdated", "refit", "failed")                   # states of tiles that a build does something for
-DOTS = {**COLOURS, "new": "", "empty": "", "unknown": "", "refit": COLOURS["outdated"], "failed": COLOURS["problem"]}
+DOTS = {**COLOURS, "new": "", "empty": "", "unknown": "", "unavailable": "", "refit": COLOURS["outdated"], "failed": COLOURS["problem"]}
 SLOTS = 18                         # as many as the tiler can paint with; the Studio template usually has fewer
 
 
@@ -51,6 +52,12 @@ def template_colours(project):
     """The filament colours of the slicer template (a Bambu Studio project), in order; [] if there is no template or it doesn't say."""
     colours = parse_template_settings(read_template_raw(project.to_path(project.get("BAMBU_TEMPLATE_3MF")))).get("filament_colour")
     return [str(c) for c in colours] if isinstance(colours, list) else []
+
+
+def count_text(tags):
+    """What the Build button builds: 3 tiles + layout"""
+    n = sum(t != LAYOUT for t in tags)
+    return " + ".join(([f"{n} tile{'' if n == 1 else 's'}"] if n else []) + (["layout"] if LAYOUT in tags else []))
 
 
 def _in_order(label):
@@ -228,6 +235,14 @@ class GenerateTab(QWidget):
                 field.valueChanged.connect(lambda v, key=key: self._set(key, v or "", "mounting_holes"))
                 form.addRow(text, field)
 
+            value = p.get("TEMPLATES_HEIGHT_MM")
+            field = self.fields["TEMPLATES_HEIGHT_MM"] = NumberField(Setting("TEMPLATES_HEIGHT_MM", "", "number", unit="mm", maximum=50),
+                                                                     value if isinstance(value, (int, float)) else 5)
+            field.setMinimum(0.2)
+            field.setToolTip("Of the flat sheets that show where the tiles go (Layout, in the list). Their outline is made in the Prep tab.")
+            field.valueChanged.connect(lambda v: self._set("TEMPLATES_HEIGHT_MM", v, "mounting_templates"))
+            form.addRow("Layout thickness", field)
+
             colours = template_colours(p)
             for c in PAINTS:
                 field = self.fields[c.key] = SlotField(colours, p.get(c.key) or (p.get(c.same_as) if c.same_as else None))
@@ -292,7 +307,7 @@ class GenerateTab(QWidget):
         return [tag for tag, item in self.items.items() if item.checkState(0) == Qt.CheckState.Checked]
 
     def tick(self, tags):
-        tags = set(tags)
+        tags = {t for t in tags if self.tiles[t]["state"] != "unavailable"}
         self._filling = True
         for tag, item in self.items.items():
             item.setCheckState(0, Qt.CheckState.Checked if tag in tags else Qt.CheckState.Unchecked)
@@ -305,21 +320,26 @@ class GenerateTab(QWidget):
 
     def _picked(self, tag):
         """Clicked on the map, which the Prep tab shows too."""
-        if self.isVisible() and tag in self.items:
+        if self.isVisible() and tag in self.items and tag != LAYOUT:
             self.tick(set(self.ticked) ^ {tag})
             self.list.setCurrentItem(self.items[tag])
 
     def _fill_list(self):
-        """One line for each tile. Ticks stay; at first, what isn't built or is out of date is ticked."""
+        """One line for each tile, the layout last. Ticks stay; at first, what isn't built or is out of date is ticked, but not a new layout:
+        not everybody wants one."""
         ticked = set(self.ticked)
         before = set(self.items)
         self._filling = True
         self.list.clear()
         self.items = {}
-        for tag, t in sorted(self.tiles.items(), key=lambda x: _in_order(x[1]["label"])):
+        for tag, t in sorted(self.tiles.items(), key=lambda x: (x[0] == LAYOUT, _in_order(x[1]["label"]))):
             item = self.items[tag] = QTreeWidgetItem([t["label"], ""])
             item.setData(0, Qt.ItemDataRole.UserRole, tag)
-            on = tag in ticked if tag in before else t["state"] in TO_BUILD
+            on = tag in ticked and t["state"] != "unavailable" if tag in before else t["state"] in TO_BUILD and (tag, t["state"]) != (LAYOUT, "new")
+            item.setDisabled(t["state"] == "unavailable")
+            if tag == LAYOUT:
+                item.setToolTip(0, "Flat sheets, one plate for each tile, with the mounting holes and connectors cut through: to mark where the tiles and\n"
+                                   "their screws go on the wall")
             item.setCheckState(0, Qt.CheckState.Checked if on else Qt.CheckState.Unchecked)
             self.list.addTopLevelItem(item)
         self._filling = False
@@ -341,7 +361,7 @@ class GenerateTab(QWidget):
         self._show_running()
 
     def _file(self, tag):
-        ending = ".stl" if self.project.get("OUTPUT_FORMAT") == "stl" else ".3mf"
+        ending = ".stl" if self.project.get("OUTPUT_FORMAT") == "stl" and tag != LAYOUT else ".3mf"
         return self._folder() / (tag + ending)
 
     def _folder(self):
@@ -375,7 +395,7 @@ class GenerateTab(QWidget):
         n = len(self.ticked)
         for b in (self.all_button, self.none_button, self.due_button):
             b.setEnabled(bool(self.items))
-        self.build_button.setText(f"Build {n} tile{'' if n == 1 else 's'}" if n else "Build")
+        self.build_button.setText(f"Build {count_text(self.ticked)}" if n else "Build")
         self.build_button.setEnabled(n > 0 and not busy)
         self.stop_button.setEnabled(busy)
         self.check_button.setEnabled(self.project is not None and not busy and self._check is None)
@@ -481,8 +501,11 @@ class GenerateTab(QWidget):
             by_state.setdefault(self.tiles[tag]["state"], []).append(tag)
 
         def names(some):
-            labels = ", ".join(self.tiles[t]["label"] for t in some[:12]) + (", ..." if len(some) > 12 else "")
-            return f"Tile {labels} is" if len(some) == 1 else f"Tiles {labels} are"
+            tiles, layout = [t for t in some if t != LAYOUT], LAYOUT in some
+            if not tiles:
+                return "The layout is"
+            labels = ", ".join(self.tiles[t]["label"] for t in tiles[:12]) + (", ..." if len(tiles) > 12 else "")
+            return f"Tile{'s' if len(tiles) > 1 else ''} {labels}{' and the layout' if layout else ''} {'are' if len(some) > 1 else 'is'}"
         done = by_state.get("current", []) + by_state.get("empty", [])
         if done:
             if len(done) == len(tags):

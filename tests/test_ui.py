@@ -222,8 +222,10 @@ def test_add_and_remove_stages(tmp_path):
         if p.has_stage(stage):
             p.remove_stage(stage)
         p.set(STAGE_RESULTS[stage][0], own)
-    if not p.has_stage("mount_points"):
-        p.add_stage("mount_points")
+    for stage in ("mount_points", "layout_border"):
+        if not p.has_stage(stage):
+            p.set(STAGE_RESULTS[stage][0], "", section="paths")
+            p.add_stage(stage)
     p.save()
     original = (tmp_path / "prep.toml").read_text(encoding="utf-8")
     in_use = [s for s in STAGE_RESULTS if s not in MADE_UNLESS_GIVEN]
@@ -239,12 +241,13 @@ def test_add_and_remove_stages(tmp_path):
     for stage in in_use:
         p.remove_stage(stage)
     assert "stages 4 and 5" not in p._doc["prep"].as_string()
-    for stage in ("mount_points", "tile_grid", "water", "forest", "ocean_border", "unmapped", "ice", "all_veg"):
+    for stage in ("layout_border", "mount_points", "tile_grid", "water", "forest", "ocean_border", "unmapped", "ice", "all_veg"):
         p.add_stage(stage)
     p.save()
     with open(tmp_path / "prep.toml", "rb") as fh:
         saved = tomllib.load(fh)
-    assert list(saved) == ["general", "ocean_border", "land_mask", "unmapped", "dem", "all_veg", "forest", "ice", "water", "tile_grid", "mount_points"]
+    assert list(saved) == ["general", "ocean_border", "land_mask", "unmapped", "dem", "all_veg", "forest", "ice", "water", "tile_grid", "mount_points",
+                           "layout_border"]
     assert p.get("OCEAN_PATH") == "ocean_border.gpkg" and not p.tiler_uses("ocean_border")       # their own file stays until asked
     assert saved["water"]["WATER_SOURCE"] == "" and p.get("SURFACE_WATER_PATH") == "interim/water_mask.gpkg"
     p.set("SURFACE_ICE_PATH", "my_ice.gpkg")                         # someone's own file: not touched
@@ -369,15 +372,16 @@ def test_queue_runs_side_by_side_in_the_right_order(queue):
     tab.wait(lambda: tab.running)
     assert tab.going() == {"ocean_border"} and tab.items["dem"].text(1) == "in the queue, after Ocean border and Land mask and Unmapped land"
     tab.end("ocean_border")
-    assert tab.going() == {"land_mask", "tile_grid"}
+    assert tab.going() == {"land_mask", "tile_grid", "layout_border"}
+    tab.end("layout_border")
     tab.at_once.setValue(3)
     tab.end("land_mask")
-    assert tab.going() == {"tile_grid", "unmapped", "all_veg"} and tab.progress_text.text() == "3 running, 4 waiting"
+    assert tab.going() == {"tile_grid", "unmapped", "all_veg"} and tab.progress_text.text() == "3 running, 5 waiting"
     tab.at_once.setValue(4)                                          # takes effect at once
     assert tab.going() == {"tile_grid", "unmapped", "all_veg", "forest"}
     tab.end("unmapped")
     assert "dem" in tab.going()
-    for name in ("tile_grid", "all_veg", "forest", "dem", "ice", "water"):
+    for name in ("tile_grid", "all_veg", "forest", "dem", "ice", "water", "mount_points"):
         assert tab.running
         tab.end(name)
     tab.wait(tab.idle)
@@ -391,11 +395,11 @@ def test_an_error_only_stops_what_depends_on_it(queue):
     for name in ("ocean_border", "land_mask"):
         tab.end(name)
     tab.end("unmapped", ok=False)
-    assert "dem" not in tab._queue and tab.going() == {"tile_grid", "all_veg", "forest", "ice", "water"} and "DEM is left out" in tab.log.toPlainText()
+    assert "dem" not in tab._queue and tab.going() == {"tile_grid", "all_veg", "forest", "ice", "water", "layout_border"} and "DEM is left out" in tab.log.toPlainText()
     assert "stopped by an error" in tab.items["unmapped"].text(1)
     tab.run("unmapped")                                              # it can be tried again
     tab.run("dem")
-    assert "unmapped" in tab.going() and set(tab._queue) == {"dem"} and tab._failed == []
+    assert "unmapped" in tab.going() and set(tab._queue) == {"dem", "mount_points"} and tab._failed == []
 
 
 def test_a_stage_others_are_reading(queue):
@@ -477,7 +481,7 @@ def test_stop(window, prep_tab, tmp_path):
     tab, interim = prep_tab, tmp_path / "projects" / "isle" / "interim"
     tab.run()
     tab.at_once.setValue(1)
-    tab.wait(lambda: "all_veg" in tab._runs and "Reading" in tab.items["all_veg"].text(1) or tab.idle())
+    tab.wait(lambda: "all_veg" in tab._runs or tab.idle())
     assert tab.running
     window.ask = lambda *a: False
     window.close_project()                                           # asked, and no
@@ -572,6 +576,7 @@ def test_border_and_grid_are_made_unless_given(window, prep_tab, tmp_path):
     """A project with its own files uses them; the stages can take over, and a refined grid stays when it gets out of date."""
     tab, project = prep_tab, window.project
     assert tab.items["ocean_border"].text(1) == tab.items["tile_grid"].text(1) == "your own file"
+    project.set("OVERHANG_PATH", "")
     select(tab, "tile_grid")
     assert tab.fields["GRID_PATH"].edit.text() == "tiles.gpkg"
     tab.fields["GRID_PATH"].edit.setText("")
@@ -856,13 +861,13 @@ def prep_inputs_run(prep):
 
 
 def tile_texts(tab):
-    return [i.text(1) for i in tab.items.values()]
+    return [i.text(1) for tag, i in tab.items.items() if tag != "layout"]
 
 
 def test_build_from_the_generate_tab(window, generate):
     """Ticked tiles are built, with their state in the list and on the map; a changed setting puts them out of date."""
     tab, folder = generate, window.project.folder / "tiles"
-    assert list(tab.items) == ["tile_01", "tile_02", "tile_03", "tile_04"] and tile_texts(tab) == ["not built yet"] * 4
+    assert list(tab.items) == ["tile_01", "tile_02", "tile_03", "tile_04", "layout"] and tile_texts(tab) == ["not built yet"] * 4
     assert tab.build_button.text() == "Build 4 tiles" and not window.isWindowModified()
     tab.wait(lambda: not tab.preview.busy and tab.preview.grid)
     tab.tick(["tile_01"])
@@ -879,7 +884,7 @@ def test_build_from_the_generate_tab(window, generate):
     assert "\x1e" not in log and "Building 2 tiles on 2 workers" in log and tab.progress.isHidden()
 
     tab.tick(tab.due_button.click() or tab.ticked)
-    assert tab.ticked == ["tile_02", "tile_04"]
+    assert tab.ticked == ["tile_02", "tile_04", "layout"]
     tab.fields["VERT_EXAG"].setValue(3)
     assert "unsaved" in tab.note.text() and window.isWindowModified()
     tab.tick(["tile_01"])
@@ -937,6 +942,40 @@ def test_what_is_up_to_date_is_asked_about(window, generate, monkeypatch):
     assert tile_texts(tab) == ["stopped by an error, see below"] and tab.ticked == ["tile_01"]
 
 
+def test_layout_in_the_list(window, generate):
+    """Last in the list, not ticked by itself, and not to be had without its outline, which a prep stage makes."""
+    tab, project = generate, window.project
+    tab.wait(lambda: not tab.preview.busy and tab.preview.grid)
+    assert list(tab.items)[-1] == "layout" and "layout" not in tab.ticked and tab.tiles["layout"]["state"] == "new"
+    tab.all_button.click()
+    assert tab.build_button.text() == "Build 4 tiles + layout"
+    tab.tick(["layout"])
+    assert tab.build_button.text() == "Build layout"
+    project.set("OVERHANG_PATH", "")
+    assert window.save()
+    tab.check()
+    tab.wait(tab.idle)
+    assert tab.items["layout"].isDisabled() and "Layout border" in tab.items["layout"].text(1) and tab.ticked == []
+    tab.all_button.click()
+    assert "layout" not in tab.ticked
+
+    window.tabs.setCurrentWidget(window.prep_tab)
+    select(window.prep_tab, "layout_border")
+    window.prep_tab.add_stage()
+    window.prep_tab.fields["LAYOUT_SETBACK_MM"].setValue(2)
+    assert window.save()
+    window.prep_tab.run("layout_border")
+    tab.wait(lambda: not window.prep_tab.running and window.prep_tab._check is None)
+    window.tabs.setCurrentWidget(tab)
+    tab.wait(tab.idle)
+    tab.tick(["layout"])
+    tab.fields["TEMPLATES_HEIGHT_MM"].setValue(3)
+    tab.build()
+    tab.wait(tab.idle)
+    assert tab.items["layout"].text(1) == "up to date" and (project.folder / "tiles" / "layout.3mf").is_file() and window.errors == []
+    assert tab._file("layout").name == "layout.3mf" and tab.preview.grid
+
+
 def test_stop_building(window, generate):
     tab, folder = generate, window.project.folder / "tiles"
     tab.build()
@@ -950,7 +989,7 @@ def test_stop_building(window, generate):
     time.sleep(2)
     assert {f: f.stat().st_mtime_ns for f in folder.iterdir()} == files and not tab.running       # the workers ended, too
     tab.wait(tab.idle)
-    tab.tick(tab.tiles)
+    tab.tick(t for t in tab.tiles if t != "layout")
     window.choose = lambda *a: 0                                     # one may have been finished
     tab.build()
     tab.wait(tab.idle)

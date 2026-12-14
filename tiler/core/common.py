@@ -16,6 +16,9 @@ def utf8_output():
             stream.reconfigure(encoding="utf-8", errors="replace")
 
 
+LAYOUT = "layout"                  # goes by this name among the tiles: the layout templates (tiles' own file names start with tile_)
+
+
 def file_bytes_id(path):
     """Fingerprint of a file's bytes."""
     h = hashlib.sha256()

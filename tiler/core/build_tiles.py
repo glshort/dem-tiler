@@ -44,7 +44,7 @@ from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[2]   # repository folder
 from tiler.core import common
-from tiler.core.common import crs_label, file_bytes_id, map_extent_m, utf8_output, vector_id
+from tiler.core.common import LAYOUT, crs_label, file_bytes_id, map_extent_m, utf8_output, vector_id
 from tiler.core.config import load_config
 from tiler.core.layout import (BULLNOSE_ANGLE_DEG, _rot_bounds, _rot_cs, _tpl_values, best_plate_angle, bullnose_levels, dovetail_sizes, dual_zone_x,
                                grid_clip_box, load_mount_points, load_outline, mount_circles, place_dovetails, template_bed_size, tile_areas, tower_box,
@@ -1403,12 +1403,10 @@ def write_bambu_project(cfg, path, plates, bed_w, bed_d, template=None, profile=
     return placed_angles
 
 
-def build_templates(cfg, job, ov, pockets, key_groups):
-    """Mounting templates (with the bow-tie pockets cut through): every tile's grid cell clipped to overhang_border, extruded straight up TEMPLATES_HEIGHT_MM
-    (plain vertical walls, nothing cut). One plate per tile in TEMPLATES_3MF, settings from TEMPLATES_BAMBU_TEMPLATE_3MF.
-    Always uses the overhang border; the tiles themselves never do."""
-    if not cfg.TEMPLATES_3MF:
-        return
+def build_templates(cfg, job, ov, pockets, key_groups, path):
+    """Layout templates (with the bow-tie pockets cut through): every tile's grid cell clipped to ov, the layout border, extruded straight up
+    TEMPLATES_HEIGHT_MM (plain vertical walls). One plate per tile in the file `path`, settings from TEMPLATES_BAMBU_TEMPLATE_3MF.
+    Returns the number of plates; 0 = nothing to make, no file."""
     plates, skipped, no_marks, n_cut, n_holes, n_marks = [], [], [], 0, 0, 0
     for idx in progress_iter(job.grid.index, "Template shapes", name=lambda i: job.tile_tags[i]):
         cell = job.grid.at[idx, "geometry"]
@@ -1462,8 +1460,7 @@ def build_templates(cfg, job, ov, pockets, key_groups):
     if no_marks:
         warn("templates without room for the full ID/arrow: " + ", ".join(no_marks))
     if not plates:
-        info("Templates: nothing to package.")
-        return
+        return 0
     tpl_path = cfg.TEMPLATES_BAMBU_TEMPLATE_3MF
     if tpl_path and not os.path.exists(tpl_path):
         warn(f"{tpl_path} not found; templates are written without project settings")
@@ -1475,13 +1472,13 @@ def build_templates(cfg, job, ov, pockets, key_groups):
         for i, items in enumerate(key_plates):
             plates.append(dict(name="template_keys" if len(key_plates) == 1 else f"template_keys_{i + 1}", items=items))
         n_key_plates, n_tpl_keys = len(key_plates), sum(c for _, _, c in key_groups)
-    tmp = cfg.TEMPLATES_3MF + ".part"
+    tmp = path + ".part"
     write_bambu_project(cfg, tmp, plates, bed_w, bed_d, template=tpl_path, profile=False, tower=False, bar_label="Templates")
-    os.replace(tmp, cfg.TEMPLATES_3MF)
+    os.replace(tmp, path)
     if n_tpl_keys:
         detail(f"  {n_tpl_keys} template keys ({cfg.TEMPLATES_HEIGHT_MM:g} mm thick) on {n_key_plates} extra plate(s)")
     detail(f"  templates: {cfg.TEMPLATES_HEIGHT_MM:g} mm tall, {n_cut} bow-tie cut-outs, {n_holes} mounting holes, {n_marks} ID/arrow cut-outs (all through)")
-    info(f"  -> {os.path.basename(cfg.TEMPLATES_3MF)}: {len(plates)} plates, {os.path.getsize(cfg.TEMPLATES_3MF) / 1e6:.1f} MB")
+    return len(plates)
 
 
 def export_tile(cfg, mesh, out_base, inlay=None, paint=None):
@@ -1502,7 +1499,7 @@ def export_tile(cfg, mesh, out_base, inlay=None, paint=None):
 
 
 def output_path(cfg, tag):
-    return os.path.join(cfg.OUTPUT_FOLDER, tag + (".3mf" if cfg.OUTPUT_FORMAT == "3mf" else ".stl"))
+    return os.path.join(cfg.OUTPUT_FOLDER, tag + (".3mf" if cfg.OUTPUT_FORMAT == "3mf" or tag == LAYOUT else ".stl"))
 
 
 def output_exists(cfg, tag):
@@ -1555,7 +1552,7 @@ class TileRecord:
 
     def there(self, tags):
         """Files of tiles in the folder: of these tiles, and those of other grids built before."""
-        return sorted(n for n in {*self.files, *map(self.name, tags)} if self._stamp(n))
+        return sorted(n for n in {*self.files, *map(self.name, tags)} - {self.name(LAYOUT)} if self._stamp(n))
 
     def starts(self, tags, sig, fit):
         for name in map(self.name, tags):
@@ -2267,7 +2264,7 @@ def plate_fit_signature(cfg):
 def input_files(cfg):
     """{setting: the file it points to, or None}; stops if one isn't there."""
     vectors = ["GRID_PATH", "OCEAN_PATH", "MOUNT_POINTS_PATH", "SURFACE_ICE_PATH", "SURFACE_WATER_PATH", "LAND_MASK_PATH", "UNMAPPED_PATH",
-               "ALL_VEG_PATH", "FOREST_PATH"] + (["OVERHANG_PATH"] if cfg.TEMPLATES_3MF else [])
+               "ALL_VEG_PATH", "FOREST_PATH"]
     files = {key: getattr(cfg, key) for key in ["DEM_PATH"] + vectors}
     for key, path in files.items():
         if path and not os.path.exists(path):
@@ -2301,15 +2298,49 @@ def tile_signature(cfg):
     return hashlib.sha256(repr(parts).encode("utf-8", "replace")).hexdigest()
 
 
+def layout_files(cfg):
+    """{setting: the file it points to, or None} for the layout templates, which need far less than the tiles; stops if one isn't there."""
+    if not cfg.OVERHANG_PATH:
+        raise SystemExit("The layout needs its outline: add the prep stage layout_border, or set OVERHANG_PATH to a file of your own")
+    files = {key: getattr(cfg, key) for key in ("GRID_PATH", "OCEAN_PATH", "OVERHANG_PATH", "MOUNT_POINTS_PATH")}
+    for key, path in files.items():
+        if path and not os.path.exists(path):
+            raise SystemExit(f"{key} not found: {path}")
+    return files
+
+
+def layout_signature(cfg):
+    """Fingerprint of everything the layout templates depend on."""
+    tpl = cfg.TEMPLATES_BAMBU_TEMPLATE_3MF
+    return hashlib.sha256(repr((
+        "layout-v1", {k: vector_id(p) if p else None for k, p in layout_files(cfg).items()}, file_bytes_id(tpl) if tpl and os.path.exists(tpl) else None,
+        cfg.TEMPLATES_HEIGHT_MM, cfg.TEMPLATES_DOVETAILS, cfg.TEMPLATES_MOUNT_HOLE_DIAMETER_MM, cfg.MOUNT_HOLE_DIAMETER_MM, cfg.SCALE, cfg.CRS.to_wkt(),
+        cfg.SIMPLIFY_MM, cfg.BULLNOSE_ENABLED, cfg.BASE_MM, cfg.DOVETAIL_ENABLED, cfg.DOVETAIL_FALLBACK_SCALES, cfg.DOVETAIL_WIDTH_MM, cfg.DOVETAIL_WAIST_MM,
+        cfg.DOVETAIL_LENGTH_MM, cfg.DOVETAIL_CLEARANCE_MM, cfg.DOVETAIL_EDGE_MARGIN_MM, cfg.DOVETAIL_TWO_KEY_RATIO, cfg.DOVETAIL_TWO_KEY_INSET,
+        cfg.MARKS_ENABLED, cfg.TILE_ID_FIELD, cfg.ID_TEXT_HEIGHT_MM, cfg.ARROW_LENGTH_MM, cfg.ARROW_WIDTH_MM, cfg.MARK_EDGE_MARGIN_MM, cfg.MARK_GAP_MM,
+        cfg.MARK_SCALES, cfg.MARK_SEARCH_STEP_MM, cfg.BED_W_MM, cfg.BED_D_MM, cfg.PLATE_MARGIN_MM, cfg.KEYS_SPACING_MM,
+        cfg.BAMBU_APP_VERSION)).encode("utf-8", "replace")).hexdigest()
+
+
+def _layout_status(cfg, record):
+    """(state, text) of the layout templates; unavailable = its files aren't there."""
+    try:
+        layout_files(cfg)
+    except SystemExit as e:
+        return "unavailable", str(e) if cfg.OVERHANG_PATH else "needs the Layout border: add that stage in the Prep tab"
+    return _tile_state(cfg, record, LAYOUT, layout_signature(cfg) if output_exists(cfg, LAYOUT) else "", None)
+
+
 class TileStatus(NamedTuple):
     tag: str                       # name of its file, without the ending
     label: str                     # its name in the grid
-    state: str                     # new, current, empty (nothing to build), outdated, refit (only has to be put on its plate again) or unknown
+    state: str                     # new, current, empty (nothing to build), outdated, refit (only has to be put on its plate again), unknown,
+                                   # or unavailable (the layout, without an outline)
     text: str
 
 
 def tile_status(cfg):
-    """([TileStatus], what keeps the tiles from being built or ""). Changes nothing."""
+    """([TileStatus], what keeps the tiles from being built or ""); the last one is the layout. Changes nothing."""
     job, record, problem, sig, fit = load_grid(cfg), TileRecord(cfg), "", None, None
     try:
         input_files(cfg)
@@ -2317,7 +2348,8 @@ def tile_status(cfg):
             sig, fit = tile_signature(cfg), plate_fit_signature(cfg)
     except SystemExit as e:
         problem = str(e)
-    return [TileStatus(tag, tile_label(job, i), *_tile_state(cfg, record, tag, sig, fit)) for i, tag in job.tile_tags.items()], problem
+    return [TileStatus(tag, tile_label(job, i), *_tile_state(cfg, record, tag, sig, fit)) for i, tag in job.tile_tags.items()] + [
+        TileStatus(LAYOUT, "Layout", *_layout_status(cfg, record))], problem
 
 
 def _tile_state(cfg, record, tag, sig, fit):
@@ -2425,57 +2457,16 @@ def pick_tiles(job, wanted):
     return [i for i in job.grid.index if i in set(out)]
 
 
-def build(cfg, rebuild=False, tiles=None):
-    """Build the tiles of the project described by cfg (tiler.core.config.Config).
-    tiles=None: all that aren't there yet. If settings or inputs changed since those in OUTPUT_FOLDER were built, it stops, unless rebuild is
-    True: then that folder is deleted first.
-    tiles=[names]: only these, unless they are up to date; rebuild: also then. The other tiles stay as they are, whatever they were built with."""
-    global _VERBOSE
-    _VERBOSE = cfg.VERBOSE
-    _SEEN_WARN.clear()
-    if (cfg.SURFACE_ICE_PATH or cfg.SURFACE_WATER_PATH or cfg.ALL_VEG_PATH or cfg.FOREST_PATH or cfg.UNMAPPED_PATH) and cfg.OUTPUT_FORMAT != "3mf":
-        info("config: note - painting only exists in 3MF output; OUTPUT_FORMAT = 'stl' ignores every paint mask.")
-    t_run = time.time()
-    job = load_grid(cfg)
-    wanted = list(job.grid.index) if tiles is None else pick_tiles(job, tiles)
-    info(f"{Path(__file__).name}: {cfg.CONFIG_PATH.name} -> {os.path.basename(cfg.OUTPUT_FOLDER)}"
-         + ("  (verbose)" if cfg.VERBOSE else ""))
-    _w_mm, _h_mm = (v * 1000.0 / cfg.SCALE for v in map_extent_m(cfg.OCEAN_PATH, cfg.CRS))
-    info(f"Map: {crs_label(cfg.CRS)}, scale 1 : {cfg.SCALE:,.0f}" + (f" (from PRINT_SIZE_MM, {cfg.PRINT_SIZE_AXIS})" if cfg.SCALE_FROM_SIZE else " (fixed SCALE)")
-         + f"; ocean border {_w_mm:,.0f} x {_h_mm:,.0f} mm")
-    with rasterio.open(cfg.DEM_PATH) as _src:
-        _dem_res = abs(_src.transform.a)
-        if _src.crs is not None and not cfg.CRS.equals(_src.crs.to_wkt(), ignore_axis_order=True):
-            warn(f"DEM_PATH is in {_src.crs.to_string()}, not the map CRS; run prep_inputs.py or reproject it")
-    _cell_m = _dem_res * cfg.STEP
-    info(f"Mesh cell: {_cell_m:g} m = {_cell_m * 1000.0 / cfg.SCALE:.3f} mm on the print "
-         f"(target {cfg.CELL_NOZZLE_RATIO:g} x {cfg.NOZZLE_MM:g} mm nozzle = {cfg.TARGET_CELL_M:g} m)")
-    if abs(_cell_m / cfg.TARGET_CELL_M - 1.0) > 0.1:
-        warn(f"the DEM cell ({_dem_res:g} m) x STEP ({cfg.STEP}) is {_cell_m:g} m, not the {cfg.TARGET_CELL_M:g} m the print size and nozzle "
-             f"call for; run prep_inputs.py (and set STEP = 1) or change STEP")
-    if cfg.IGNORED_KEYS:
-        info(f"config: {', '.join(cfg.IGNORED_KEYS)} no longer used (every tile 3MF is its own fitted plate; keys get their own plates); ignored.")
-    template_key_groups = []   # bow-tie keys for the layout templates (same count/sizes as the template pockets, TEMPLATES_HEIGHT_MM thick)
-    # ---------------------------------------------------------------- setup
-    sig, fit, record = tile_signature(cfg), plate_fit_signature(cfg), TileRecord(cfg)
-    if tiles is None:
-        old = record.there(job.tile_tags.values())
-        stale = [n for n in old if record.files.get(n, {}).get("sig") != sig]
-        if stale and cfg.RESUME and not rebuild:
-            raise SystemExit(f"Stopped: settings or input files changed since {len(stale)} of the {len(old)} tiles in {cfg.OUTPUT_FOLDER} were built.\n"
-                             f"  To keep those files: set another OUTPUT_FOLDER, or move them somewhere else.\n"
-                             f"  To build only some tiles again: run again with --tiles and their names.\n"
-                             f"  To delete that folder and build every tile again: run again with --rebuild.")
-        if (stale or not cfg.RESUME) and os.path.exists(cfg.OUTPUT_FOLDER):
-            info("Settings or input files changed since the last run: rebuilding every tile" if cfg.RESUME else "RESUME is off: rebuilding every tile")
-            shutil.rmtree(cfg.OUTPUT_FOLDER)
-            record.files = {}
+def _ready_folder(cfg, record):
     os.makedirs(cfg.OUTPUT_FOLDER, exist_ok=True)
     record.save()
     for leftover in os.listdir(cfg.OUTPUT_FOLDER):
         if leftover.endswith(".part"):
             os.remove(os.path.join(cfg.OUTPUT_FOLDER, leftover))
 
+
+def _load_outline(cfg, job):
+    """Ocean border, tile outline and what each tile may fill -> job. Returns the box around the grid that all layers are cut to."""
     with step(f"Loading ocean border ({os.path.basename(cfg.OCEAN_PATH)})"):
         clip_box = grid_clip_box(cfg, job.grid.total_bounds)
         job.ocean_union = load_outline(cfg, cfg.OCEAN_PATH, clip_box)
@@ -2492,6 +2483,176 @@ def build(cfg, rebuild=False, tiles=None):
             _sizes = ", ".join(f"{a:,.0f}" for a in _left[:5]) + (", ..." if len(_left) > 5 else "")
             warn(f"{len(_left)} part{'s' if len(_left) > 1 else ''} of the ocean border ({_sizes} mm2) in no grid cell: not printed. "
                  f"Add cells there to print {'them' if len(_left) > 1 else 'it'}")
+    return clip_box
+
+
+def _load_holes(cfg, job):
+    job.mount_points = []
+    if cfg.MOUNT_POINTS_PATH:
+        if not os.path.exists(cfg.MOUNT_POINTS_PATH):
+            raise SystemExit(f"MOUNT_POINTS_PATH not found: {cfg.MOUNT_POINTS_PATH} (delete the key in the config to build without mounting holes)")
+        job.mount_points = load_mount_points(cfg)
+        detail(f"Mounting holes: {len(job.mount_points)} points; tiles {cfg.MOUNT_HOLE_DIAMETER_MM:g} mm dia x {cfg.MOUNT_HOLE_DEPTH_MM:g} mm deep "
+              f"from the back, templates {cfg.TEMPLATES_MOUNT_HOLE_DIAMETER_MM:g} mm dia all the way through")
+        n_hit = sum(1 for p in job.mount_points if any(p.within(c) for c in job.grid.geometry if c is not None and not c.is_empty))
+        if n_hit < len(job.mount_points):
+            warn(f"{len(job.mount_points) - n_hit} mounting points lie outside every tile cell and are ignored")
+
+
+def _warn_collisions(cfg, job, pocket_map, diameter_mm, what):
+    """Warn for every mounting hole (of the given diameter) that overlaps a bow-tie pocket."""
+    r = diameter_mm / 2.0 * cfg.MM_TO_M
+    hits = []
+    for k, p in enumerate(job.mount_points):
+        c = p.buffer(r, quad_segs=32)
+        for idx, polys in pocket_map.items():
+            if any(c.intersects(pk) for pk in polys):
+                hits.append(f"point #{k + 1} ({p.x:.1f}, {p.y:.1f}) / {job.tile_tags[idx]}")
+    if hits:
+        warn(f"{len(hits)} mounting hole(s) collide with a bow-tie pocket in the {what}: " + "; ".join(hits))
+
+
+LAYOUT_WALL_MM = 3.0               # less than this between a mounting hole and the edge of the layout is too little
+
+
+def _warn_holes_at_edge(cfg, job, ov):
+    """Warn for mounting holes that the layout can't show well: cut off by its edge, outside it, or so close that the rest would break."""
+    r, close, outside = cfg.TEMPLATES_MOUNT_HOLE_DIAMETER_MM / 2, {}, {}
+    for p in job.mount_points:
+        tile = next((i for i, cell in job.grid.geometry.items() if cell is not None and p.within(cell)), None)
+        if tile is not None and not p.buffer((r + LAYOUT_WALL_MM) * cfg.MM_TO_M).within(ov):
+            found = close if p.buffer(r * cfg.MM_TO_M).within(ov) else outside
+            found[tile] = found.get(tile, 0) + 1
+    for found, what in ((outside, "cut off by the edge of the layout, or outside it"), (close, f"less than {LAYOUT_WALL_MM:g} mm from the edge of the layout")):
+        if found:
+            n = sum(found.values())
+            warn(f"{n} mounting hole{'s' if n > 1 else ''} {what}: tile {', '.join(tile_label(job, i) for i in found)}. Use a smaller setback for the "
+                 f"layout border, or move {'them' if n > 1 else 'it'} inward")
+
+
+def _grid_part(cfg, job, path):
+    """What the grid covers of the outline in this file, as it is there."""
+    return gpd.read_file(path).to_crs(cfg.CRS).geometry.union_all().intersection(job.grid.geometry.union_all())
+
+
+def _make_layout(cfg, job):
+    """-> (status, tag, text, warnings, details), as for a tile."""
+    t0, warns, details = time.time(), [], []
+    if job.ocean_union is None:
+        _load_outline(cfg, job)
+        _load_holes(cfg, job)
+    with step(f"Loading layout border ({os.path.basename(cfg.OVERHANG_PATH)})"):
+        ov = load_outline(cfg, cfg.OVERHANG_PATH, grid_clip_box(cfg, job.grid.total_bounds))
+    report_min_bounding_rect(cfg, "layout border", _grid_part(cfg, job, cfg.OVERHANG_PATH))
+    pockets, keys = {}, []
+    with captured(warns, details):
+        if cfg.DOVETAIL_ENABLED and cfg.TEMPLATES_DOVETAILS:
+            pockets, n_used, unplaced, n_edges = place_dovetails(cfg, job.grid, job.ocean_union, ov, job.mount_points,
+                                                                 lambda rows: progress_iter(rows, "Template dovetails"))
+            detail(f"pockets: {sum(n_used.values())} on {n_edges} shared edges, {n_used['full']} full-size")
+            if unplaced:
+                warn("no template dovetail fits between " + ", ".join(f"{tile_label(job, a)}/{tile_label(job, b)}" for a, b in unplaced))
+            _warn_collisions(cfg, job, pockets, cfg.TEMPLATES_MOUNT_HOLE_DIAMETER_MM, "layout")
+            sizes, key_polys, _ = dovetail_sizes(cfg)                  # keys for the templates: one per pocket, as thick as the templates
+            keys = [(f"template_key_{name}", trimesh.creation.extrude_polygon(key_polys[name], height=cfg.TEMPLATES_HEIGHT_MM), n_used[name])
+                    for name, _, _ in sizes if n_used[name] > 0]
+        _warn_holes_at_edge(cfg, job, ov)
+        path = output_path(cfg, LAYOUT)
+        n = build_templates(cfg, job, ov, pockets, keys, path)
+    if not n:
+        return ("skip", LAYOUT, "the layout border is in no grid cell", warns, details)
+    return ("ok", LAYOUT, f"{n} plates, {os.path.getsize(path) / 1e6:.1f} MB, {_fmt_dur(time.time() - t0)}", warns, details)
+
+
+def build_layout(cfg, job, record, rebuild=False):
+    """Make the layout templates, unless they are up to date. Returns False if that failed."""
+    sig = layout_signature(cfg)
+    if cfg.RESUME and not rebuild and _tile_state(cfg, record, LAYOUT, sig, None)[0] in ("current", "empty"):
+        info("Layout: up to date")
+        tell(event="tile", tag=LAYOUT, state="ok", text="up to date", warnings=[])
+        return True
+    info("Building the layout")
+    tell(event="tile", tag=LAYOUT, state="running", text="being built")
+    record.starts([LAYOUT], sig, None)
+    try:
+        status, _, text, warns, details = _make_layout(cfg, job)
+    except Exception as e:
+        status, text, warns, details = "fail", f"{e!r}\n{traceback.format_exc()}", [], []
+    if status == "ok":
+        record.done(LAYOUT, sig, None)
+        info(f"  -> {os.path.basename(output_path(cfg, LAYOUT))}: {text}")
+    elif status == "skip":
+        record.empty(LAYOUT, sig, text)
+        info(f"  nothing to build: {text}")
+    else:
+        record.failed(LAYOUT)
+        warn(f"the layout FAILED: {text}", once=False)
+    tell(event="tile", tag=LAYOUT, state=status, text=text.split("\n")[0], warnings=warns)
+    for w_ in warns:
+        warn(f"layout: {w_}", once=False)
+    for d in details:
+        detail(f"      {d}")
+    return status != "fail"
+
+
+def build(cfg, rebuild=False, tiles=None):
+    """Build the tiles of the project described by cfg (tiler.core.config.Config).
+    tiles=None: all that aren't there yet. If settings or inputs changed since those in OUTPUT_FOLDER were built, it stops, unless rebuild is
+    True: then that folder is deleted first.
+    tiles=[names]: only these, unless they are up to date; rebuild: also then. The other tiles stay as they are, whatever they were built with.
+    The name "layout" stands for the layout templates, which are only built when asked for."""
+    global _VERBOSE
+    _VERBOSE = cfg.VERBOSE
+    _SEEN_WARN.clear()
+    if (cfg.SURFACE_ICE_PATH or cfg.SURFACE_WATER_PATH or cfg.ALL_VEG_PATH or cfg.FOREST_PATH or cfg.UNMAPPED_PATH) and cfg.OUTPUT_FORMAT != "3mf":
+        info("config: note - painting only exists in 3MF output; OUTPUT_FORMAT = 'stl' ignores every paint mask.")
+    t_run = time.time()
+    job = load_grid(cfg)
+    with_layout = tiles is not None and LAYOUT in tiles
+    if with_layout:
+        layout_files(cfg)                                                # said now, not after the tiles
+        check_replaceable(output_path(cfg, LAYOUT))
+        tiles = [t for t in tiles if t != LAYOUT]
+    wanted = list(job.grid.index) if tiles is None else pick_tiles(job, tiles)
+    info(f"{Path(__file__).name}: {cfg.CONFIG_PATH.name} -> {os.path.basename(cfg.OUTPUT_FOLDER)}"
+         + ("  (verbose)" if cfg.VERBOSE else ""))
+    _w_mm, _h_mm = (v * 1000.0 / cfg.SCALE for v in map_extent_m(cfg.OCEAN_PATH, cfg.CRS))
+    info(f"Map: {crs_label(cfg.CRS)}, scale 1 : {cfg.SCALE:,.0f}" + (f" (from PRINT_SIZE_MM, {cfg.PRINT_SIZE_AXIS})" if cfg.SCALE_FROM_SIZE else " (fixed SCALE)")
+         + f"; ocean border {_w_mm:,.0f} x {_h_mm:,.0f} mm")
+    if with_layout and not wanted:                                       # needs no more than the outlines, and no layer of the tiles
+        record = TileRecord(cfg)
+        _ready_folder(cfg, record)
+        build_layout(cfg, job, record, rebuild)
+        info(f"\nDone in {_fmt_dur(time.time() - t_run)}.")
+        return
+    with rasterio.open(cfg.DEM_PATH) as _src:
+        _dem_res = abs(_src.transform.a)
+        if _src.crs is not None and not cfg.CRS.equals(_src.crs.to_wkt(), ignore_axis_order=True):
+            warn(f"DEM_PATH is in {_src.crs.to_string()}, not the map CRS; run prep_inputs.py or reproject it")
+    _cell_m = _dem_res * cfg.STEP
+    info(f"Mesh cell: {_cell_m:g} m = {_cell_m * 1000.0 / cfg.SCALE:.3f} mm on the print "
+         f"(target {cfg.CELL_NOZZLE_RATIO:g} x {cfg.NOZZLE_MM:g} mm nozzle = {cfg.TARGET_CELL_M:g} m)")
+    if abs(_cell_m / cfg.TARGET_CELL_M - 1.0) > 0.1:
+        warn(f"the DEM cell ({_dem_res:g} m) x STEP ({cfg.STEP}) is {_cell_m:g} m, not the {cfg.TARGET_CELL_M:g} m the print size and nozzle "
+             f"call for; run prep_inputs.py (and set STEP = 1) or change STEP")
+    if cfg.IGNORED_KEYS:
+        info(f"config: {', '.join(cfg.IGNORED_KEYS)} no longer used (every tile 3MF is its own fitted plate; keys get their own plates); ignored.")
+    # ---------------------------------------------------------------- setup
+    sig, fit, record = tile_signature(cfg), plate_fit_signature(cfg), TileRecord(cfg)
+    if tiles is None:
+        old = record.there(job.tile_tags.values())
+        stale = [n for n in old if record.files.get(n, {}).get("sig") != sig]
+        if stale and cfg.RESUME and not rebuild:
+            raise SystemExit(f"Stopped: settings or input files changed since {len(stale)} of the {len(old)} tiles in {cfg.OUTPUT_FOLDER} were built.\n"
+                             f"  To keep those files: set another OUTPUT_FOLDER, or move them somewhere else.\n"
+                             f"  To build only some tiles again: run again with --tiles and their names.\n"
+                             f"  To delete that folder and build every tile again: run again with --rebuild.")
+        if (stale or not cfg.RESUME) and os.path.exists(cfg.OUTPUT_FOLDER):
+            info("Settings or input files changed since the last run: rebuilding every tile" if cfg.RESUME else "RESUME is off: rebuilding every tile")
+            shutil.rmtree(cfg.OUTPUT_FOLDER)
+            record.files = {}
+    _ready_folder(cfg, record)
+    clip_box = _load_outline(cfg, job)
 
     job.unmapped_by_tile = {}
     _unm = None
@@ -2613,27 +2774,11 @@ def build(cfg, rebuild=False, tiles=None):
     if cfg.FOREST_PATH and cfg.OUTPUT_FORMAT == "3mf":
         job.forest_by_tile = load_paint_mask(cfg.FOREST_PATH, "FOREST_PATH", "Forest", cfg.FOREST_FILAMENT, "over all vegetation, under water and ice")
     gc.collect()
-    # Tiles are bounded by the ocean border only: the whole grid counts as solid-to-bed (dovetails/marks can use all of it).
-    # overhang_border is used only by the mounting templates, which get their own pocket placement inside it.
-    tile_solid = clip_box
-    real_ov = None
-    if cfg.TEMPLATES_3MF:
-        with step(f"Loading overhang border ({os.path.basename(cfg.OVERHANG_PATH)})"):
-            real_ov = load_outline(cfg, cfg.OVERHANG_PATH, clip_box)
-    TEMPLATE_POCKETS = None       # pockets for the templates only; None = same as the tiles'
-    gc.collect()
-
-
     # ---- minimum bounding rectangles (as built: borders cut to the tile grid), for fitting a backer board ----
     with step("Measuring backer board"):
-        _grid_u = job.grid.geometry.union_all()
-        _ocean_raw = gpd.read_file(cfg.OCEAN_PATH).to_crs(cfg.CRS).geometry.union_all().intersection(_grid_u)
-        _ov_raw = (gpd.read_file(cfg.OVERHANG_PATH).to_crs(cfg.CRS).geometry.union_all().intersection(_grid_u)
-                   if cfg.TEMPLATES_3MF else None)
+        _ocean_raw = _grid_part(cfg, job, cfg.OCEAN_PATH)
     report_min_bounding_rect(cfg, "ocean_border", _ocean_raw)
-    if _ov_raw is not None:
-        report_min_bounding_rect(cfg, "overhang_border", _ov_raw)
-    del _grid_u, _ocean_raw, _ov_raw
+    del _ocean_raw
 
 
     if cfg.MARKS_ENABLED:
@@ -2642,16 +2787,7 @@ def build(cfg, rebuild=False, tiles=None):
         id_text_mm("0", 5.0)           # warm up matplotlib's font cache before the workers start
 
 
-    job.mount_points = []
-    if cfg.MOUNT_POINTS_PATH:
-        if not os.path.exists(cfg.MOUNT_POINTS_PATH):
-            raise SystemExit(f"MOUNT_POINTS_PATH not found: {cfg.MOUNT_POINTS_PATH} (delete the key in the config to build without mounting holes)")
-        job.mount_points = load_mount_points(cfg)
-        detail(f"Mounting holes: {len(job.mount_points)} points; tiles {cfg.MOUNT_HOLE_DIAMETER_MM:g} mm dia x {cfg.MOUNT_HOLE_DEPTH_MM:g} mm deep "
-              f"from the back, templates {cfg.TEMPLATES_MOUNT_HOLE_DIAMETER_MM:g} mm dia all the way through")
-        n_hit = sum(1 for p in job.mount_points if any(p.within(c) for c in job.grid.geometry if c is not None and not c.is_empty))
-        if n_hit < len(job.mount_points):
-            warn(f"{len(job.mount_points) - n_hit} mounting points lie outside every tile cell and are ignored")
+    _load_holes(cfg, job)
 
     job.dovetail_pockets = {}      # tile index -> list of pocket polygons (projected metres)
     if cfg.DOVETAIL_ENABLED:
@@ -2662,44 +2798,18 @@ def build(cfg, rebuild=False, tiles=None):
         for stale_name in os.listdir(cfg.OUTPUT_FOLDER):                # old per-size key STLs from earlier runs
             if stale_name.startswith("dovetail_connector") and stale_name.endswith(".stl"):
                 os.remove(os.path.join(cfg.OUTPUT_FOLDER, stale_name))
-        def plan(ov_geom, label):
-            pockets, n_used, unplaced, n_edges = place_dovetails(cfg, job.grid, job.ocean_union, ov_geom, job.mount_points, lambda rows: progress_iter(rows, label))
-            return pockets, n_used, [(tile_label(job, a), tile_label(job, b)) for a, b in unplaced], n_edges
-
-        job.dovetail_pockets, n_used, unplaced, n_edges = plan(tile_solid, "Placing dovetails")
-        if real_ov is not None and cfg.TEMPLATES_DOVETAILS:
-            TEMPLATE_POCKETS, t_used, t_unplaced, t_edges = plan(real_ov, "Template dovetails")
-            detail(f"Template pockets (overhang border): {sum(t_used.values())} of {t_edges} shared edges, "
-                  f"{t_used['full']} full-size, {sum(t_used.values()) - t_used['full']} smaller")
-            if t_unplaced:
-                warn("no template dovetail fits between " + ", ".join(f"{a}/{b}" for a, b in t_unplaced))
-        def _warn_collisions(pocket_map, diameter_mm, what):
-            """Warn for every mounting hole (of the given diameter) that overlaps a bow-tie pocket."""
-            r = diameter_mm / 2.0 * cfg.MM_TO_M
-            hits = []
-            for k, p in enumerate(job.mount_points):
-                c = p.buffer(r, quad_segs=32)
-                for idx, polys in pocket_map.items():
-                    if any(c.intersects(pk) for pk in polys):
-                        hits.append(f"point #{k + 1} ({p.x:.1f}, {p.y:.1f}) / {job.tile_tags[idx]}")
-            if hits:
-                warn(f"{len(hits)} mounting hole(s) collide with a bow-tie pocket in the {what}: " + "; ".join(hits))
+        # tiles are bounded by the ocean border only: the whole grid counts as solid-to-bed
+        job.dovetail_pockets, n_used, unplaced, n_edges = place_dovetails(cfg, job.grid, job.ocean_union, clip_box, job.mount_points,
+                                                                          lambda rows: progress_iter(rows, "Placing dovetails"))
+        unplaced = [(tile_label(job, a), tile_label(job, b)) for a, b in unplaced]
         if job.mount_points:
-            _warn_collisions(job.dovetail_pockets, cfg.MOUNT_HOLE_DIAMETER_MM, "tiles")
-            if cfg.TEMPLATES_3MF and cfg.TEMPLATES_DOVETAILS:
-                _warn_collisions(TEMPLATE_POCKETS if TEMPLATE_POCKETS is not None else job.dovetail_pockets,
-                                 cfg.TEMPLATES_MOUNT_HOLE_DIAMETER_MM, "templates")
+            _warn_collisions(cfg, job, job.dovetail_pockets, cfg.MOUNT_HOLE_DIAMETER_MM, "tiles")
         n_placed = sum(n_used.values())
         info(f"  {n_placed} of {n_edges} shared edges keyed ({n_used['full']} full-size keys)")
         detail(f"  keys: {cfg.DOVETAIL_WIDTH_MM:g} mm ends, {cfg.DOVETAIL_WAIST_MM:g} mm waist, {flank:.1f} deg flanks")
         key_groups = [(f"dovetail_key_{name}", trimesh.creation.extrude_polygon(
                            key_polys[name], height=cfg.DOVETAIL_HEIGHT_MM - cfg.DOVETAIL_HEIGHT_CLEARANCE_MM), n_used[name])
                       for name, _, _ in sizes if n_used[name] > 0]
-        if cfg.TEMPLATES_3MF and cfg.TEMPLATES_DOVETAILS:      # keys for the layout templates: as many as the template pockets, as thick as the template
-            tpl_counts = t_used if TEMPLATE_POCKETS is not None else n_used
-            template_key_groups = [(f"template_key_{name}", trimesh.creation.extrude_polygon(
-                                        key_polys[name], height=cfg.TEMPLATES_HEIGHT_MM), tpl_counts[name])
-                                   for name, _, _ in sizes if tpl_counts[name] > 0]
         keys_path = os.path.join(cfg.OUTPUT_FOLDER, cfg.DOVETAIL_KEYS_FILE)
         if key_groups:
             n_kp = write_keys_project(cfg, keys_path, key_groups)
@@ -2767,7 +2877,8 @@ def build(cfg, rebuild=False, tiles=None):
         info(f"  {rc['ok']} re-fitted" + (f", {rc['fail']} FAILED ({', '.join(refit_failed)})" if rc["fail"] else "")
              + f" in {_fmt_dur(time.time() - t_fit)}")
 
-    build_templates(cfg, job, real_ov, TEMPLATE_POCKETS if TEMPLATE_POCKETS is not None else job.dovetail_pockets, template_key_groups)
+    if with_layout:                                                      # after the tiles: it is turned on its plates as they are
+        build_layout(cfg, job, record, rebuild)
     info(f"\nDone in {_fmt_dur(time.time() - t_run)}."
          + (f" {counts['fail']} tile(s) failed: {', '.join(failed)}" if counts["fail"] else ""))
 
@@ -2778,7 +2889,8 @@ def main(argv=None):
     ap.add_argument("config", nargs="?", default=str(ROOT / "projects" / "alaska" / "project.toml"), help="project TOML file (default: projects/alaska/project.toml)")
     ap.add_argument("--rebuild", action="store_true", help="if settings or inputs changed: delete OUTPUT_FOLDER and build every tile again (normally it stops). "
                     "With --tiles: build those again even if they are up to date, and leave the others alone")
-    ap.add_argument("--tiles", nargs="+", metavar="TILE", help="build only these tiles (3 or tile_03), also if they are out of date; the others stay as they are")
+    ap.add_argument("--tiles", nargs="+", metavar="TILE", help="build only these tiles (3 or tile_03), also if they are out of date; the others stay as they are. "
+                    "layout = the layout templates")
     ap.add_argument("--status", action="store_true", help="only say which tiles are built and up to date; changes nothing")
     ap.add_argument("--events", action="store_true", help="also write the status and progress in a form the app can read")
     a = ap.parse_args(argv)

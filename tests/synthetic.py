@@ -36,7 +36,7 @@ VARIANTS = {
         "marks": {"MARKS_ENABLED": True, "ID_TEXT_HEIGHT_MM": 6.0, "ARROW_LENGTH_MM": 8.0, "ARROW_WIDTH_MM": 5.0},
         "top_edge": {"BULLNOSE_ENABLED": True},
         "surface_water": {"SURFACE_WATER_MIN_WIDTH_MM": 0.4},
-        "mounting_templates": {"TEMPLATES_3MF": "layout_templates.3mf", "TEMPLATES_BAMBU_TEMPLATE_3MF": "template.3mf"},
+        "mounting_templates": {"TEMPLATES_BAMBU_TEMPLATE_3MF": "template.3mf"},
         "logging": {"VERBOSE": True},
     },
     # vegetation, glaciers and water made by the prep stages instead of ready-made masks

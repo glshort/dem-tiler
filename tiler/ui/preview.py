@@ -57,6 +57,7 @@ LAYERS = (                         # from the bottom up
     Layer("water", "SURFACE_WATER_PATH", "Surface water", "#3f8fd0", opacity=0.85),
     Layer("dem", "DEM_PATH", "Terrain"),                            # light and shadow on the colours below, see TerrainItem
     Layer("tile_grid", "GRID_PATH", "Tile grid", "", "#4a4a4a", True),
+    Layer("layout_border", "OVERHANG_PATH", "Layout border", "", "#b3541e"),
     Layer("mount_points", "MOUNT_POINTS_PATH", "Mounting holes", "#c2188f", shown=True),
 )
 TILE_PENS = {None: ("#4a4a4a", 1.5), True: ("#1f8f43", 1.5), False: ("#d32020", 3.0)}    # fits the printer: not known, yes, no. The last is on top
