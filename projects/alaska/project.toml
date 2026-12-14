@@ -10,7 +10,7 @@
 # ---------------------------------------------------------------- paths
 [paths]
 DEM_PATH = "interim/dem.tif"           # built by prep_inputs.py (was the hand-made "Alaska_DEM_250m.tif")
-OCEAN_PATH = "ocean_border.gpkg"
+OCEAN_PATH = "interim/ocean_border.gpkg"
 SURFACE_ICE_PATH = "interim/ice_mask.gpkg"   # built by prep_inputs.py; glacier polygons painted white on the tiles (see [glacier]); omit = no glacier painting
 SURFACE_WATER_PATH = "interim/water_mask.gpkg"   # built by prep_inputs.py; lake/river polygons painted SURFACE_WATER_FILAMENT on the tiles (see [surface_water]); omit = no water painting
 LAND_MASK_PATH = "interim/land_mask.gpkg"   # built by prep_inputs.py; land polygons (the land/sea mask): outside = 0 m (sea), inside = at least MIN_LAND_ELEV_M (see [terrain]); omit = no land mask
@@ -30,7 +30,7 @@ OUTPUT_FOLDER = "6x3_alaska_tiles"
 CRS = 3338                         # projected CRS in metres everything is reprojected to: an EPSG number, "EPSG:32606",
                                    # a PROJ string ("+proj=laea +lat_0=63 +lon_0=-150 +units=m") or WKT. 3338 = Alaska Albers
 PRINT_SIZE_MM = 2000.0             # size of the whole map (the ocean border's bounding box) on the print, in mm ...
-PRINT_SIZE_AXIS = "long"           # ... along: "long" (its longer side), "width" (east-west) or "height" (north-south)
+PRINT_SIZE_AXIS = "width"           # ... along: "long" (its longer side), "width" (east-west) or "height" (north-south)
 NOZZLE_MM = 0.4                    # nozzle the detail is sized for
 CELL_NOZZLE_RATIO = 0.67           # mesh cell = this x NOZZLE_MM on the print (0.67 x 0.4 = 0.27 mm, the old STEP = 2 x 250 m at 1 : 1,861,616).
                                    # Smaller = more detail than the nozzle can show and bigger files; ~0.5-1 is sensible
@@ -203,7 +203,7 @@ BAMBU_TEMPLATE_3MF = "h2d_template.3mf"   # optional (omit = none); skipped if t
 # Pockets are only placed where the whole pocket sits inside the ocean border (tiles) or the overhang border (templates),
 # at least DOVETAIL_EDGE_MARGIN_MM away from its edge.
 [dovetail]
-DOVETAIL_ENABLED = false
+DOVETAIL_ENABLED = true
 DOVETAIL_WIDTH_MM = 20.0           # width at the wide ends of the key
 DOVETAIL_WAIST_MM = 15.0           # width at the seam (narrowest point)
 DOVETAIL_LENGTH_MM = 20.0          # total key length across the seam (half in each tile)
