@@ -195,7 +195,7 @@ PLATE_MARGIN_MM = 5.0              # keys and the prime tower stay this far from
 # Metadata/project_settings.config. To get one: in Studio pick the H2D, set up the filaments (slots as in [bambu]), save any project
 # as .3mf, and point this at it. Copied into every tile 3MF and the keys file: its project settings (only the prime tower position
 # is changed), its Studio version and its plate's filament-to-nozzle map. The template's models are ignored.
-BAMBU_TEMPLATE_3MF = "bambu_template.3mf"   # optional (omit = none); skipped if the file is not there
+BAMBU_TEMPLATE_3MF = "../../assets/bambu_template.3mf"   # optional (omit = none); skipped if the file is not there
 
 
 # ---------------------------------------------------------------- dovetail connectors (pockets open to the bed, one per shared tile edge)
@@ -269,7 +269,7 @@ CUT_TOP_MM = 60.0                  # cutters reach this height (above any terrai
 #TEMPLATES_3MF = "alaska_tiles_templates.3mf"   # omit = skip the templates
 TEMPLATES_HEIGHT_MM = 5.0
 TEMPLATES_DOVETAILS = true         # cut the same bow-tie pockets as the tile (DOVETAIL_*), all the way through. Needs DOVETAIL_ENABLED
-TEMPLATES_BAMBU_TEMPLATE_3MF = "bambu_layout_template.3mf"   # omit = none; skipped (with a warning) if the file is not there
+TEMPLATES_BAMBU_TEMPLATE_3MF = "../../assets/bambu_layout_template.3mf"   # omit = none; skipped (with a warning) if the file is not there
 
 
 # ---------------------------------------------------------------- performance

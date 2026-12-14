@@ -25,6 +25,8 @@ STAGE_RESULTS = {"ocean_border": ("OCEAN_PATH", "ocean_border.gpkg"), "tile_grid
 STAGE_ORDER = ("ocean_border", "land_mask", "unmapped", "dem", "all_veg", "forest", "ice", "water", "tile_grid")
 
 # what a new project starts with besides the defaults: the prep stages write these files, so their names are known
+STUDIO_TEMPLATES = {"BAMBU_TEMPLATE_3MF": ROOT / "assets" / "bambu_template.3mf",                        # shared by all projects
+                    "TEMPLATES_BAMBU_TEMPLATE_3MF": ROOT / "assets" / "bambu_layout_template.3mf"}
 NEW_PROJECT_VALUES = {"DEM_PATH": "interim/dem.tif", "LAND_MASK_PATH": "interim/land_mask.gpkg", "OUTPUT_FOLDER": "tiles"}
 MADE_UNLESS_GIVEN = ("ocean_border", "tile_grid")     # stages a project starts with as long as it has no file of its own
 
@@ -108,6 +110,8 @@ class Project:
         project = cls(folder)
         for key, value in NEW_PROJECT_VALUES.items():
             project.set(key, value)
+        for key, path in STUDIO_TEMPLATES.items():
+            project.set(key, project.to_setting(path))
         project.add_missing_stages()
         project.save()
         return project
@@ -269,8 +273,11 @@ class Project:
             self._text[which] = text
 
     def to_setting(self, path):
-        """A file as it is written in the settings: relative to the project folder if it is inside it, always with / ."""
+        """A file as it is written in the settings: relative to the project folder if it is inside it, or if both are in the
+        repository (then a copy of that works anywhere), always with / ."""
         path = Path(path).resolve()
+        if path.is_relative_to(ROOT) and self.folder.is_relative_to(ROOT):
+            return Path(os.path.relpath(path, self.folder)).as_posix()
         return (path.relative_to(self.folder) if path.is_relative_to(self.folder) else path).as_posix()
 
     def to_path(self, setting):
