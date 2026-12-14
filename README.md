@@ -54,8 +54,10 @@ Or use the app (in progress: it creates projects, edits their settings and runs 
 python -m tiler.ui
 ```
 
-If settings or inputs changed since the tiles in `OUTPUT_FOLDER` were built, `build_tiles` stops. Run it with `--rebuild` to delete that
-whole folder and build every tile again. (`RESUME = false` in `project.toml` does that on every run, without asking.)
+`build_tiles --status` says which tiles are built and up to date; `--tiles 3 7` builds only those and leaves the others as they are.
+
+If settings or inputs changed since the tiles in `OUTPUT_FOLDER` were built, `build_tiles` without `--tiles` stops. Run it with `--rebuild` to
+delete that whole folder and build every tile again. (`RESUME = false` in `project.toml` does that on every run, without asking.)
 
 A project folder can be copied to another place or computer. Finished tiles are still recognised; keep the files' modification times
 when copying, or the prep stages run again.

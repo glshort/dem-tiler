@@ -1,8 +1,10 @@
 """End-to-end runs on the synthetic map: prep stages, then the tiler."""
+import json
 import os
 import shutil
 import subprocess
 import sys
+import time
 import zipfile
 
 import geopandas as gpd
@@ -13,7 +15,7 @@ import rasterio.features
 from shapely.geometry import MultiPolygon, Point, box
 
 from synthetic import CENTRE, CRS, H_M, NODATA, ROOT, W_M, make_project
-from tiler.core import prep_inputs
+from tiler.core import build_tiles, prep_inputs
 from tiler.core.build_tiles import build
 from tiler.core.config import load_config
 from tiler.core.prep_inputs import load_config as load_prep_config
@@ -391,3 +393,117 @@ def test_result_open_in_another_program(tmp_path):
                            encoding="utf-8", errors="replace")
     assert r.returncode != 0 and "land_mask_debug.gpkg can't be replaced" in r.stderr and "Reading" not in r.stdout
     assert states(prep)["land_mask"] == ("current", False)
+
+
+# ---------------------------------------------------------------- some tiles, and what is up to date
+def tile_states(cfg):
+    tiles, problem = build_tiles.tile_status(load_config(cfg))
+    assert not problem
+    return [t.state for t in tiles]
+
+
+def test_only_some_tiles(tmp_path):
+    """Tiles built one by one are those of a whole run; after a change the others stay, and every tile knows whether it is up to date."""
+    cfg, _ = project(tmp_path / "a")
+    whole, _ = project(tmp_path / "b")
+    build(load_config(whole))
+    want = contents(tmp_path / "b" / "tiles")
+    tiles, text = tmp_path / "a" / "tiles", cfg.read_text(encoding="utf-8")
+    assert tile_states(cfg) == ["new"] * 4 and not tiles.exists() and not list((tmp_path / "a").glob("*.json"))
+    with pytest.raises(SystemExit, match="no tile '7'.*1, 2, 3, 4"):
+        build(load_config(cfg), tiles=["7"])
+    assert "Building 2 tiles" in run("tiler.core.build_tiles", cfg, "--tiles", 1, "tile_03")
+    assert tile_states(cfg) == ["current", "new", "current", "new"]
+
+    cfg.write_text(text.replace("VERT_EXAG = 2.0", "VERT_EXAG = 3.0"), encoding="utf-8")
+    assert tile_states(cfg) == ["outdated", "new", "outdated", "new"]
+    with pytest.raises(SystemExit, match="2 of the 2 tiles"):
+        build(load_config(cfg))
+    build(load_config(cfg), tiles=["1", "2"])
+    assert tile_states(cfg) == ["current", "current", "outdated", "new"]
+    now = contents(tiles)
+    assert now["tile_03.3mf"] == want["tile_03.3mf"] and now["tile_01.3mf"] != want["tile_01.3mf"]
+
+    cfg.write_text(text, encoding="utf-8")                            # back again: only what is out of date now
+    assert tile_states(cfg) == ["outdated", "outdated", "current", "new"]
+    stamp = (tiles / "tile_03.3mf").stat().st_mtime_ns
+    assert "Building 2 tiles (1 already built)" in run("tiler.core.build_tiles", cfg, "--tiles", 1, 2, 3)
+    assert (tiles / "tile_03.3mf").stat().st_mtime_ns == stamp
+    build(load_config(cfg))
+    assert contents(tiles) == want and tile_states(cfg) == ["current"] * 4
+    build(load_config(cfg), tiles=["3"], rebuild=True)                # up to date, but asked for
+    assert (tiles / "tile_03.3mf").stat().st_mtime_ns != stamp and contents(tiles) == want
+
+    cfg.write_text(text.replace("PLATE_MARGIN_MM = 5.0", "PLATE_MARGIN_MM = 6.0"), encoding="utf-8")
+    assert tile_states(cfg) == ["refit"] * 4                          # nothing is built again, only these are put on their plates
+    out = run("tiler.core.build_tiles", cfg, "--tiles", 4)
+    assert "Re-fitting 1 existing" in out and tile_states(cfg) == ["refit"] * 3 + ["current"]
+    (tmp_path / "a" / "forest.gpkg").unlink()
+    states, problem = build_tiles.tile_status(load_config(cfg))
+    assert "FOREST_PATH not found" in problem and {t.state for t in states} == {"unknown"}
+
+
+def test_build_stopped_at_a_bad_moment(tmp_path):
+    """Between putting a tile in place and writing that down: the file counts as what it is."""
+    cfg = load_config(make_project(tmp_path)[0])
+    (tmp_path / "tiles").mkdir()
+    for tag in ("tile_01", "tile_02"):
+        (tmp_path / "tiles" / f"{tag}.3mf").write_bytes(b"old")
+    record = build_tiles.TileRecord(cfg)
+    assert record.there(["tile_01"]) == ["tile_01.3mf"]
+    record.done("tile_01", "a", "a")
+    record.done("tile_02", "a", "a")
+    record.starts(["tile_01", "tile_02", "tile_03"], "b", "b")
+    (tmp_path / "tiles" / "tile_01.3mf").write_bytes(b"new one")
+    again = build_tiles.TileRecord(cfg)
+    assert [again.of(f"tile_0{i}").get("sig") for i in (1, 2, 3)] == ["b", "a", None]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows keeps open files from being replaced")
+def test_tile_open_in_another_program(tmp_path):
+    cfg, _ = project(tmp_path)
+    build(load_config(cfg), tiles=["1"])
+    with open(tmp_path / "tiles" / "tile_01.3mf", "rb"), pytest.raises(SystemExit, match="tile_01.3mf can't be replaced"):
+        build(load_config(cfg), tiles=["1"], rebuild=True)
+    assert tile_states(cfg)[0] == "current"
+
+
+def alive(pid):
+    if sys.platform != "win32":
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+    import ctypes
+    handle = ctypes.windll.kernel32.OpenProcess(0x100000, False, pid)          # may wait for it
+    running = bool(handle) and ctypes.windll.kernel32.WaitForSingleObject(handle, 0) == 0x102
+    if handle:
+        ctypes.windll.kernel32.CloseHandle(handle)
+    return running
+
+
+def test_workers_end_with_the_main_process(tmp_path):
+    """Stopped in any way, even killed: the workers don't go on by themselves."""
+    cfg, _ = project(tmp_path, n_workers=2, variant="full")             # its tile 2 takes minutes
+    p = subprocess.Popen([sys.executable, "-m", "tiler.core.build_tiles", str(cfg), "--tiles", "2", "4", "--events"], cwd=ROOT, stdout=subprocess.PIPE,
+                         text=True, encoding="utf-8")
+    pids, at_work = [], set()
+    for line in p.stdout:
+        if line.startswith("\x1e"):
+            event = json.loads(line[1:])
+            if event["event"] == "worker":
+                pids.append(event["pid"])
+            elif event["event"] == "tile":
+                at_work.add(event["tag"])
+            if len(pids) == 2 and len(at_work) == 2:
+                break
+    assert len(pids) == 2 and all(map(alive, pids))
+    p.kill()
+    p.wait()
+    p.stdout.close()
+    end = time.time() + 60
+    while any(map(alive, pids)):
+        assert time.time() < end
+        time.sleep(0.2)
+    assert not list((tmp_path / "tiles").glob("tile_02.3mf"))

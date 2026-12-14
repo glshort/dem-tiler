@@ -1,6 +1,7 @@
 """Shared by build_tiles.py and prep_inputs.py: projection and print-scale rules, so both scripts always agree;
 also text output and file fingerprints that work the same on every system."""
 import hashlib
+import re
 import sys
 
 from pyproj import CRS as _ProjCRS
@@ -79,6 +80,24 @@ def tile_label(value, idx):
     if isinstance(value, float) and value.is_integer():      # numpy's float64 is a float too
         value = int(value)
     return str(value)
+
+
+def _safe_name(label):
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", label).strip("._") or "x"
+
+
+def tile_tags(labels):
+    """({row: file stem}, [(name, how often)] of the names used more than once) from {row: tile label}: numbers get a zero in front up to 2 digits,
+    repeated names their row number behind."""
+    tags, seen = {}, {}
+    for i, lab in labels.items():
+        tags[i] = "tile_" + (f"{int(lab):02d}" if lab.isdigit() else _safe_name(lab))
+        seen.setdefault(tags[i], []).append(i)
+    repeated = {base: ids for base, ids in seen.items() if len(ids) > 1}
+    for base, ids in repeated.items():
+        for i in ids:
+            tags[i] = f"{base}_r{i + 1}"
+    return tags, [(base[5:], len(ids)) for base, ids in repeated.items()]
 
 
 def map_extent_m(ocean_path, crs):

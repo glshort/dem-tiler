@@ -1,13 +1,24 @@
+"""Builds the print tiles of one project: one 3MF (or STL) per tile of the grid.
+
+    python -m tiler.core.build_tiles projects/alaska/project.toml              # every tile that isn't there yet
+    python -m tiler.core.build_tiles projects/alaska/project.toml --tiles 3 7  # only these, also if they are there but out of date
+    python -m tiler.core.build_tiles projects/alaska/project.toml --status     # only say what there is; changes nothing
+
+What each finished tile was built with is recorded next to the tiles' folder, in OUTPUT_FOLDER.built.json."""
 import argparse
 import gc
+import hashlib
+import json
 import re
 import contextlib
 import os
 import sys
 import time
 import shutil
+import threading
 import traceback
 import multiprocessing
+import multiprocessing.connection
 from concurrent.futures import ProcessPoolExecutor, as_completed
 
 import numpy as np
@@ -29,6 +40,7 @@ except Exception:
     m3d = None
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[2]   # repository folder
 from tiler.core import common
@@ -49,6 +61,21 @@ _BAR = None                                      # the progress bar currently on
 _STEP = None                                     # [text, interrupted] of a step() line still waiting for its "done"
 _SEEN_WARN = set()
 _CAPTURE = None                                  # list collecting ("warn"|"detail", msg) inside captured(); None = print as usual
+
+
+_TELL = None                                     # where tell() sends what it is told: None = nowhere, the app didn't ask (--events)
+
+
+def tell(**what):
+    """Something for the app to know. What a worker has to say goes through the main process, which writes it for the app (_tell_app)."""
+    if _TELL is not None:
+        _TELL(what)
+
+
+def _tell_app(what):
+    """One line for the app: \\x1e (the 'record separator' of JSON text sequences), then JSON; like event() in prep_inputs.py."""
+    sys.stdout.write("\x1e" + json.dumps(what) + "\n")
+    sys.stdout.flush()
 
 
 def _can_print(s):
@@ -129,6 +156,8 @@ class step:
     def __enter__(self):
         global _STEP
         self.t0 = time.time()
+        if _IS_MAIN:
+            tell(event="step", text=self.text)
         if _IS_MAIN and _TTY:
             print(f"{self.text} ...", end="", flush=True)
         _STEP = [self.text, False]
@@ -185,6 +214,8 @@ class Progress:
         if current is not None:
             self.cur = current
         self._draw(force=self.n >= self.total)
+        if _IS_MAIN and _BAR is self:
+            tell(event="progress", label=self.label, done=self.n, total=self.total)
 
     def _line(self):
         el = time.time() - self.t0
@@ -610,24 +641,20 @@ def tile_label(job, idx):
     return common.tile_label(None if job.id_field is None else job.grid.at[idx, job.id_field], idx)
 
 
-def _safe_name(label):
-    return re.sub(r"[^A-Za-z0-9_.-]+", "_", label).strip("._") or "x"
-
-
 def _tile_tags(job):
     """File stem per tile from its ID (numeric IDs zero-padded to 2 digits); duplicates get the row number appended."""
-    tags, seen = {}, {}
-    for i in job.grid.index:
-        lab = tile_label(job, i)
-        base = "tile_" + (f"{int(lab):02d}" if lab.isdigit() else _safe_name(lab))
-        tags[i] = base
-        seen.setdefault(base, []).append(i)
-    for base, ids in seen.items():
-        if len(ids) > 1:
-            warn(f"tile ID {base[5:]!r} is used by {len(ids)} tiles; appending the row number to their file names")
-            for i in ids:
-                tags[i] = f"{base}_r{i + 1}"
+    tags, repeated = common.tile_tags({i: tile_label(job, i) for i in job.grid.index})
+    for name, n in repeated:
+        warn(f"tile ID {name!r} is used by {n} tiles; appending the row number to their file names")
     return tags
+
+
+def load_grid(cfg):
+    """A Job with just the tile grid and the tiles' names."""
+    job = Job(grid=gpd.read_file(cfg.GRID_PATH).to_crs(cfg.CRS))
+    job.id_field = pick_id_field(cfg, job)
+    job.tile_tags = _tile_tags(job)
+    return job
 
 
 _MARK_FONT = FontProperties(family="DejaVu Sans", weight="bold")
@@ -1472,8 +1499,87 @@ def export_tile(cfg, mesh, out_base, inlay=None, paint=None):
         os.replace(tmp, out_base + ".3mf")
 
 
-def output_exists(cfg, out_base):
-    return os.path.exists(out_base + (".3mf" if cfg.OUTPUT_FORMAT == "3mf" else ".stl"))
+def output_path(cfg, tag):
+    return os.path.join(cfg.OUTPUT_FOLDER, tag + (".3mf" if cfg.OUTPUT_FORMAT == "3mf" else ".stl"))
+
+
+def output_exists(cfg, tag):
+    return os.path.exists(output_path(cfg, tag))
+
+
+def check_replaceable(path):
+    """Windows doesn't let go of a file another program has open: better said now than after an hour's work."""
+    try:
+        if os.path.exists(path):
+            os.replace(path, path)
+    except OSError as e:
+        raise SystemExit(f"{path} can't be replaced: {e.strerror}. Close the program that has it open and run again.")
+
+
+class TileRecord:
+    """What every tile in OUTPUT_FOLDER was built with (OUTPUT_FOLDER.built.json), so some can be built anew while the others stay as they are.
+
+    {file name: {"sig", "fit": fingerprints of what it was built with and how it was put on its plate; "empty": why there is no file;
+    "coming": [sig, fit, stamp of the file then]: is being replaced}}. The last is written before a tile is built: a run can be stopped between
+    putting a file in place and writing that down, and then the file's stamp tells which one it is."""
+
+    def __init__(self, cfg):
+        self.cfg, self.path, self.files = cfg, cfg.OUTPUT_FOLDER + ".built.json", {}
+        try:
+            with open(self.path, encoding="utf-8") as fh:
+                self.files = json.load(fh)
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError) as e:
+            warn(f"{self.path} can't be read ({e}): the tiles that are there count as out of date")
+        for name, rec in self.files.items():
+            sig, fit, before = rec.pop("coming", (None, None, None))
+            now = self._stamp(name)
+            if sig and now and now != before:
+                self.files[name] = {"sig": sig, "fit": fit}
+
+    def _stamp(self, name):
+        try:
+            s = os.stat(os.path.join(self.cfg.OUTPUT_FOLDER, name))
+            return [s.st_size, s.st_mtime_ns]
+        except OSError:
+            return None
+
+    def name(self, tag):
+        return os.path.basename(output_path(self.cfg, tag))
+
+    def of(self, tag):
+        return self.files.get(self.name(tag), {})
+
+    def there(self, tags):
+        """Files of tiles in the folder: of these tiles, and those of other grids built before."""
+        return sorted(n for n in {*self.files, *map(self.name, tags)} if self._stamp(n))
+
+    def starts(self, tags, sig, fit):
+        for name in map(self.name, tags):
+            self.files.setdefault(name, {})["coming"] = [sig, fit, self._stamp(name)]
+        self.save()
+
+    def done(self, tag, sig, fit):
+        self.files[self.name(tag)] = {"sig": sig, "fit": fit}
+        self.save()
+
+    def empty(self, tag, sig, why):
+        """Nothing to build here. A file from before is of no use any more."""
+        if output_exists(self.cfg, tag):
+            os.remove(output_path(self.cfg, tag))
+        self.files[self.name(tag)] = {"sig": sig, "empty": why}
+        self.save()
+
+    def failed(self, tag):
+        self.files[self.name(tag)].pop("coming", None)
+        self.save()
+
+    def save(self):
+        tmp = self.path + ".part"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(self.files, fh, indent=1, sort_keys=True)
+        os.replace(tmp, self.path)
 
 
 def paint_eligible(cfg, mesh):
@@ -1964,9 +2070,10 @@ def _process_tile(cfg, job, idx):
     t_start = time.time()
     tag = job.tile_tags[idx]
     out_base = os.path.join(cfg.OUTPUT_FOLDER, tag)
-    if cfg.RESUME and output_exists(cfg, out_base):
-        return ("exists", tag, "already built", [], [])
 
+    def at(text):
+        tell(event="tile", tag=tag, state="running", text=text)
+    at("reading the terrain")
     row = job.grid.loc[idx]
     if row.geometry is None or row.geometry.is_empty:
         return ("skip", tag, "empty grid cell", [], [])
@@ -2005,6 +2112,7 @@ def _process_tile(cfg, job, idx):
         z_mm = np.where(_known, z_mm, np.float32(cfg.SEA_Z)).astype(np.float32)
         del _known
 
+    at("making the surface")
     verts, faces = build_adaptive_block(cfg, col_coords, row_coords, z_mm)
     del z_mm
     gc.collect()
@@ -2054,6 +2162,7 @@ def _process_tile(cfg, job, idx):
         if not sea_band.is_empty:
             coast_cut = extrude_any_poly(cfg, sea_band, minx, miny, height=cfg.CUT_TOP_MM - cfg.SEA_Z, z_offset=cfg.SEA_Z)
 
+    at("cutting it out")
     clean_tile, note = boolean_chain(verts, faces, prism, cutters, [c for c in (coast_cut,) if c is not None])
     if note:
         warns.append(_bare(note))
@@ -2089,9 +2198,11 @@ def _process_tile(cfg, job, idx):
         av_fin, fo_fin = _fin(job.allveg_by_tile, cfg.ALL_VEG_PATH), _fin(job.forest_by_tile, cfg.FOREST_PATH)
         w_fin, g_fin = _fin(job.water_by_tile, cfg.SURFACE_WATER_PATH), _fin(job.glacier_by_tile, cfg.SURFACE_ICE_PATH)
         u_fin = _fin(job.unmapped_by_tile, cfg.UNMAPPED_PATH)
+        at("painting")
         clean_tile, paint, paint_note = paint_tile(cfg, clean_tile, av_fin, fo_fin, w_fin, g_fin, u_fin)
         details.append(_bare(paint_note))
     watertight = bool(clean_tile.is_watertight)
+    at("writing the file")
     with captured(warns, details):                   # plate fitting messages (turns, tower moves, template problems)
         export_tile(cfg, clean_tile, out_base, mark_inlay, paint)
     n_faces = len(clean_tile.faces)
@@ -2110,7 +2221,7 @@ def _bare(note):
 
 
 def process_tile(cfg, job, idx):
-    """-> (status, tag, text, warnings, details); status is ok / exists / skip / fail."""
+    """-> (status, tag, text, warnings, details); status is ok / skip / fail."""
     try:
         return _process_tile(cfg, job, idx)
     except Exception as e:
@@ -2123,6 +2234,7 @@ def _refit_tile(cfg, job, idx):
     t0 = time.time()
     tag = job.tile_tags[idx]
     path = os.path.join(cfg.OUTPUT_FOLDER, tag + ".3mf")
+    tell(event="tile", tag=tag, state="running", text="fitting it to its plate")
     if not os.path.exists(path):
         return ("skip", tag, "no tile file", [], [])
     V, F, flag, paint = read_tile_3mf(path)
@@ -2149,17 +2261,68 @@ def plate_fit_signature(cfg):
                  cfg.TILE_SHIFT_FOR_TOWER, cfg.TILE_SHIFT_STEP_MM, cfg.ROTATE_FOR_BALANCE, cfg.ROTATE_MIN_GAIN_MM, cfg.PLATE_MARGIN_MM))
 
 
-def input_ids(cfg):
-    """{setting: fingerprint of the file it points to}. Contents only, no paths or file times, so a project can be copied or moved."""
+def input_files(cfg):
+    """{setting: the file it points to, or None}; stops if one isn't there."""
     vectors = ["GRID_PATH", "OCEAN_PATH", "MOUNT_POINTS_PATH", "SURFACE_ICE_PATH", "SURFACE_WATER_PATH", "LAND_MASK_PATH", "UNMAPPED_PATH",
                "ALL_VEG_PATH", "FOREST_PATH"] + (["OVERHANG_PATH"] if cfg.TEMPLATES_3MF else [])
-    ids = {}
-    for key in ["DEM_PATH"] + vectors:
-        path = getattr(cfg, key)
+    files = {key: getattr(cfg, key) for key in ["DEM_PATH"] + vectors}
+    for key, path in files.items():
         if path and not os.path.exists(path):
             raise SystemExit(f"{key} not found: {path}")
-        ids[key] = (file_bytes_id if key == "DEM_PATH" else vector_id)(path) if path else None
-    return ids
+    return files
+
+
+def input_ids(cfg):
+    """{setting: fingerprint of the file it points to}. Contents only, no paths or file times, so a project can be copied or moved."""
+    return {key: (file_bytes_id if key == "DEM_PATH" else vector_id)(path) if path else None for key, path in input_files(cfg).items()}
+
+
+def tile_signature(cfg):
+    """Fingerprint of everything the shape and the colours of the tiles depend on; a tile built with another one is out of date."""
+    parts = (cfg.BELOW_SEA_LAYER_PROFILE, cfg.LAYER_HEIGHT_ABOVE_SEA_MM, "bullnose-outward-v2", cfg.BULLNOSE_ENABLED, cfg.MARK_FILAMENT, cfg.PAINT_SPLIT_MIN_EDGE_MM, "no-paint-rules-v1", cfg.LAND_MODIFIER_ENABLED, cfg.LAND_TOP_PATTERN, cfg.LAND_BASE_FILAMENT, "land-base-v1", "stone-paint-v1", cfg.LAND_WALL_SEQUENCE, cfg.MODIFIER_ABOVE_SEA_MM, cfg.MODIFIER_PAD_MM, cfg.SEA_THRESHOLD_M, cfg.OUTPUT_FORMAT, cfg.SEA_COLOR, cfg.MARKS_ENABLED, cfg.TILE_ID_FIELD, cfg.MARK_DEPTH_MM, cfg.MOUNT_HOLE_DIAMETER_MM, cfg.MOUNT_HOLE_DEPTH_MM, cfg.TEMPLATES_MOUNT_HOLE_DIAMETER_MM, "mount-holes-v1", cfg.GLACIER_FILAMENT, "glacier-paint-v2", cfg.SURFACE_WATER_FILAMENT, "surface-water-v2", cfg.PAINT_LEAF_MM, cfg.PAINT_MAX_DEPTH, cfg.SURFACE_WATER_MIN_WIDTH_MM, "paint-tree-v1", cfg.MIN_LAND_ELEV_M, "land-mask-v1", cfg.UNMAPPED_FILAMENT, "unmapped-paint-v1", cfg.WALL_COLOR_DEPTH_MM, "wall-colour-v2", "coast-wall-v1", "land-fill-v1", LAND_FILL_RINGS, cfg.SURFACE_ICE_FILAMENT, cfg.ALL_VEG_FILAMENT, cfg.FOREST_FILAMENT, "veg-paint-v1", "tile-settings-v1", "paint-cut-v2", cfg.ID_TEXT_HEIGHT_MM, cfg.ARROW_LENGTH_MM,
+                cfg.ARROW_WIDTH_MM, cfg.MARK_EDGE_MARGIN_MM, cfg.MARK_GAP_MM, cfg.MARK_SCALES,
+                cfg.DOVETAIL_ENABLED, cfg.DOVETAIL_FALLBACK_SCALES, cfg.DOVETAIL_WIDTH_MM, cfg.DOVETAIL_WAIST_MM, cfg.DOVETAIL_LENGTH_MM,
+                cfg.DOVETAIL_HEIGHT_MM, cfg.DOVETAIL_CLEARANCE_MM, cfg.DOVETAIL_EDGE_MARGIN_MM, cfg.DOVETAIL_TWO_KEY_RATIO, cfg.DOVETAIL_TWO_KEY_INSET, BULLNOSE_ANGLE_DEG, cfg.STEP, cfg.SCALE, cfg.CRS.to_wkt(), cfg.BASE_MM, cfg.VERT_EXAG, cfg.COAST_STEP_MM,
+                cfg.BULLNOSE_ROWS, cfg.FILLET_PAD_MM, cfg.SIMPLIFY_MM, cfg.FLAT_TOL_MM,
+                cfg.MAX_MERGE_CELLS, cfg.BAMBU_SEA_FILAMENT, cfg.VARIABLE_LAYER_HEIGHT, input_ids(cfg))
+    return hashlib.sha256(repr(parts).encode("utf-8", "replace")).hexdigest()
+
+
+class TileStatus(NamedTuple):
+    tag: str                       # name of its file, without the ending
+    label: str                     # its name in the grid
+    state: str                     # new, current, empty (nothing to build), outdated, refit (only has to be put on its plate again) or unknown
+    text: str
+
+
+def tile_status(cfg):
+    """([TileStatus], what keeps the tiles from being built or ""). Changes nothing."""
+    job, record, problem, sig, fit = load_grid(cfg), TileRecord(cfg), "", None, None
+    try:
+        input_files(cfg)
+        if any(record.of(tag) or output_exists(cfg, tag) for tag in job.tile_tags.values()):       # else it makes no difference, and it takes a few seconds
+            sig, fit = tile_signature(cfg), plate_fit_signature(cfg)
+    except SystemExit as e:
+        problem = str(e)
+    return [TileStatus(tag, tile_label(job, i), *_tile_state(cfg, record, tag, sig, fit)) for i, tag in job.tile_tags.items()], problem
+
+
+def _tile_state(cfg, record, tag, sig, fit):
+    rec, there = record.of(tag), output_exists(cfg, tag)
+    if sig is None:
+        return ("unknown", "built before") if there else ("new", "not built yet")
+    if not there:
+        return ("empty", f"nothing to build: {rec['empty']}") if "empty" in rec and rec["sig"] == sig else ("new", "not built yet")
+    if rec.get("sig") != sig:
+        return "outdated", "out of date: settings or input files changed"
+    if cfg.OUTPUT_FORMAT == "3mf" and rec["fit"] != fit:
+        return "refit", "up to date, but has to be put on its plate again"
+    return "current", "up to date"
+
+
+def _pass_on(queue):
+    while (what := queue.get()) is not None:
+        tell(**what)
 
 
 def run_jobs(cfg, job, fn, indices, label, verb, report):
@@ -2168,13 +2331,20 @@ def run_jobs(cfg, job, fn, indices, label, verb, report):
         for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
             os.environ.setdefault(_v, "2")             # children inherit this; stops each worker from grabbing every core
         ctx = multiprocessing.get_context("spawn")     # the same on every system; each gets cfg and job once, via _init_worker
+        queue = ctx.SimpleQueue() if _TELL else None       # what the workers tell the app
+        listener = threading.Thread(target=_pass_on, args=(queue,), daemon=True)
+        if queue:
+            listener.start()
         try:
             with Progress(len(indices), label) as bar, ProcessPoolExecutor(
-                    max_workers=cfg.N_WORKERS, mp_context=ctx, initializer=_init_worker, initargs=(cfg, job)) as ex:
+                    max_workers=cfg.N_WORKERS, mp_context=ctx, initializer=_init_worker, initargs=(cfg, job, queue)) as ex:
                 bar.set(f"starting {min(cfg.N_WORKERS, len(indices))} workers")
                 futures = [ex.submit(_in_worker, fn, i) for i in indices]
                 for fut in as_completed(futures):
                     bar.update(1, f"last: {report(fut.result())}")
+            if queue:
+                queue.put(None)
+                listener.join()
         except Exception as e:
             warn(f"a worker stopped ({e!r}), most likely out of memory. Lower N_WORKERS and re-run; "
                  f"finished tiles are skipped because RESUME is on.")
@@ -2192,9 +2362,20 @@ def run_jobs(cfg, job, fn, indices, label, verb, report):
 _WORKER = None                                   # (cfg, job) of a worker process, so they are not sent again with every tile
 
 
-def _init_worker(cfg, job):
-    global _WORKER
+def _end_with_parent():
+    """A worker doesn't notice by itself that the main process was stopped: it would finish its tile, which can take an hour."""
+    multiprocessing.connection.wait([multiprocessing.parent_process().sentinel])
+    os._exit(1)
+
+
+def _init_worker(cfg, job, queue=None):
+    """queue: takes what tell() is told to the main process, if the app wants to know."""
+    global _WORKER, _TELL
     _WORKER = (cfg, job)
+    threading.Thread(target=_end_with_parent, daemon=True).start()
+    if queue is not None:
+        _TELL = queue.put
+        tell(event="worker", pid=os.getpid())
 
 
 def _in_worker(fn, idx):
@@ -2220,16 +2401,30 @@ def report_min_bounding_rect(cfg, label, geom):
            f"footprint fills {geom.area / rect.area * 100:.1f}% of the rectangle")
 
 
-def build(cfg, rebuild=False):
-    """Build every tile of the project described by cfg (tiler.core.config.Config). If settings or inputs changed since the tiles in
-    OUTPUT_FOLDER were built, it stops, unless rebuild is True: then that folder is deleted first."""
+def pick_tiles(job, wanted):
+    """Rows of the grid for these tiles, each given by its name in the grid or the name of its file."""
+    out = []
+    for name in wanted:
+        rows = [i for i, tag in job.tile_tags.items() if name in (tag, tile_label(job, i))]
+        if not rows:
+            raise SystemExit(f"There is no tile {name!r} in the grid. It has: {', '.join(tile_label(job, i) for i in job.tile_tags)}")
+        out += rows
+    return [i for i in job.grid.index if i in set(out)]
+
+
+def build(cfg, rebuild=False, tiles=None):
+    """Build the tiles of the project described by cfg (tiler.core.config.Config).
+    tiles=None: all that aren't there yet. If settings or inputs changed since those in OUTPUT_FOLDER were built, it stops, unless rebuild is
+    True: then that folder is deleted first.
+    tiles=[names]: only these, unless they are up to date; rebuild: also then. The other tiles stay as they are, whatever they were built with."""
     global _VERBOSE
     _VERBOSE = cfg.VERBOSE
     _SEEN_WARN.clear()
-    job = Job()
     if (cfg.SURFACE_ICE_PATH or cfg.SURFACE_WATER_PATH or cfg.ALL_VEG_PATH or cfg.FOREST_PATH or cfg.UNMAPPED_PATH) and cfg.OUTPUT_FORMAT != "3mf":
         info("config: note - painting only exists in 3MF output; OUTPUT_FORMAT = 'stl' ignores every paint mask.")
     t_run = time.time()
+    job = load_grid(cfg)
+    wanted = list(job.grid.index) if tiles is None else pick_tiles(job, tiles)
     info(f"{Path(__file__).name}: {cfg.CONFIG_PATH.name} -> {os.path.basename(cfg.OUTPUT_FOLDER)}"
          + ("  (verbose)" if cfg.VERBOSE else ""))
     _w_mm, _h_mm = (v * 1000.0 / cfg.SCALE for v in map_extent_m(cfg.OCEAN_PATH, cfg.CRS))
@@ -2249,34 +2444,26 @@ def build(cfg, rebuild=False):
         info(f"config: {', '.join(cfg.IGNORED_KEYS)} no longer used (every tile 3MF is its own fitted plate; keys get their own plates); ignored.")
     template_key_groups = []   # bow-tie keys for the layout templates (same count/sizes as the template pockets, TEMPLATES_HEIGHT_MM thick)
     # ---------------------------------------------------------------- setup
-    sig = repr((cfg.BELOW_SEA_LAYER_PROFILE, cfg.LAYER_HEIGHT_ABOVE_SEA_MM, "bullnose-outward-v2", cfg.BULLNOSE_ENABLED, cfg.MARK_FILAMENT, cfg.PAINT_SPLIT_MIN_EDGE_MM, "no-paint-rules-v1", cfg.LAND_MODIFIER_ENABLED, cfg.LAND_TOP_PATTERN, cfg.LAND_BASE_FILAMENT, "land-base-v1", "stone-paint-v1", cfg.LAND_WALL_SEQUENCE, cfg.MODIFIER_ABOVE_SEA_MM, cfg.MODIFIER_PAD_MM, cfg.SEA_THRESHOLD_M, cfg.OUTPUT_FORMAT, cfg.SEA_COLOR, cfg.MARKS_ENABLED, cfg.TILE_ID_FIELD, cfg.MARK_DEPTH_MM, cfg.MOUNT_HOLE_DIAMETER_MM, cfg.MOUNT_HOLE_DEPTH_MM, cfg.TEMPLATES_MOUNT_HOLE_DIAMETER_MM, "mount-holes-v1", cfg.GLACIER_FILAMENT, "glacier-paint-v2", cfg.SURFACE_WATER_FILAMENT, "surface-water-v2", cfg.PAINT_LEAF_MM, cfg.PAINT_MAX_DEPTH, cfg.SURFACE_WATER_MIN_WIDTH_MM, "paint-tree-v1", cfg.MIN_LAND_ELEV_M, "land-mask-v1", cfg.UNMAPPED_FILAMENT, "unmapped-paint-v1", cfg.WALL_COLOR_DEPTH_MM, "wall-colour-v2", "coast-wall-v1", "land-fill-v1", LAND_FILL_RINGS, cfg.SURFACE_ICE_FILAMENT, cfg.ALL_VEG_FILAMENT, cfg.FOREST_FILAMENT, "veg-paint-v1", "tile-settings-v1", "paint-cut-v2", cfg.ID_TEXT_HEIGHT_MM, cfg.ARROW_LENGTH_MM,
-                cfg.ARROW_WIDTH_MM, cfg.MARK_EDGE_MARGIN_MM, cfg.MARK_GAP_MM, cfg.MARK_SCALES,
-                cfg.DOVETAIL_ENABLED, cfg.DOVETAIL_FALLBACK_SCALES, cfg.DOVETAIL_WIDTH_MM, cfg.DOVETAIL_WAIST_MM, cfg.DOVETAIL_LENGTH_MM,
-                cfg.DOVETAIL_HEIGHT_MM, cfg.DOVETAIL_CLEARANCE_MM, cfg.DOVETAIL_EDGE_MARGIN_MM, cfg.DOVETAIL_TWO_KEY_RATIO, cfg.DOVETAIL_TWO_KEY_INSET, BULLNOSE_ANGLE_DEG, cfg.STEP, cfg.SCALE, cfg.CRS.to_wkt(), cfg.BASE_MM, cfg.VERT_EXAG, cfg.COAST_STEP_MM,
-                cfg.BULLNOSE_ROWS, cfg.FILLET_PAD_MM, cfg.SIMPLIFY_MM, cfg.FLAT_TOL_MM,
-                cfg.MAX_MERGE_CELLS, input_ids(cfg)))
-    SIG_PATH = cfg.OUTPUT_FOLDER + ".sig"
-    stale = True
-    if cfg.RESUME and os.path.exists(SIG_PATH) and os.path.exists(cfg.OUTPUT_FOLDER):
-        with open(SIG_PATH, encoding="utf-8", errors="replace") as fh:
-            stale = fh.read() != sig
-    if stale and os.path.exists(cfg.OUTPUT_FOLDER):
-        n_old = sum(f.endswith((".3mf", ".stl")) for f in os.listdir(cfg.OUTPUT_FOLDER))
-        if n_old and cfg.RESUME and not rebuild:
-            raise SystemExit(f"Stopped: settings or input files changed since the tiles in {cfg.OUTPUT_FOLDER} were built.\n"
-                             f"  To keep those {n_old} files: set another OUTPUT_FOLDER, or move them somewhere else.\n"
+    sig, fit, record = tile_signature(cfg), plate_fit_signature(cfg), TileRecord(cfg)
+    if tiles is None:
+        old = record.there(job.tile_tags.values())
+        stale = [n for n in old if record.files.get(n, {}).get("sig") != sig]
+        if stale and cfg.RESUME and not rebuild:
+            raise SystemExit(f"Stopped: settings or input files changed since {len(stale)} of the {len(old)} tiles in {cfg.OUTPUT_FOLDER} were built.\n"
+                             f"  To keep those files: set another OUTPUT_FOLDER, or move them somewhere else.\n"
+                             f"  To build only some tiles again: run again with --tiles and their names.\n"
                              f"  To delete that folder and build every tile again: run again with --rebuild.")
-        info("Settings or input files changed since the last run: rebuilding every tile" if cfg.RESUME else "RESUME is off: rebuilding every tile")
-        shutil.rmtree(cfg.OUTPUT_FOLDER)
+        if (stale or not cfg.RESUME) and os.path.exists(cfg.OUTPUT_FOLDER):
+            info("Settings or input files changed since the last run: rebuilding every tile" if cfg.RESUME else "RESUME is off: rebuilding every tile")
+            shutil.rmtree(cfg.OUTPUT_FOLDER)
+            record.files = {}
     os.makedirs(cfg.OUTPUT_FOLDER, exist_ok=True)
-    with open(SIG_PATH, "w", encoding="utf-8") as fh:
-        fh.write(sig)
+    record.save()
     for leftover in os.listdir(cfg.OUTPUT_FOLDER):
         if leftover.endswith(".part"):
             os.remove(os.path.join(cfg.OUTPUT_FOLDER, leftover))
 
-    with step(f"Loading tile grid and ocean border ({os.path.basename(cfg.OCEAN_PATH)})"):
-        job.grid = gpd.read_file(cfg.GRID_PATH).to_crs(cfg.CRS)
+    with step(f"Loading ocean border ({os.path.basename(cfg.OCEAN_PATH)})"):
         clip_box = grid_clip_box(cfg, job.grid.total_bounds)
         job.ocean_union = load_outline(cfg, cfg.OCEAN_PATH, clip_box)
         # Tile outline: the ocean border, grown outward by the bullnose depth d_c when the bullnose is on (its top edge then lies on the border).
@@ -2435,8 +2622,6 @@ def build(cfg, rebuild=False):
     del _grid_u, _ocean_raw, _ov_raw
 
 
-    job.id_field = pick_id_field(cfg, job)
-    job.tile_tags = _tile_tags(job)
     if cfg.MARKS_ENABLED:
         detail(f"Tile ID field: {job.id_field!r}" if job.id_field else
                "Tile ID field: none found in the grid gpkg (set TILE_ID_FIELD); using row number")
@@ -2515,14 +2700,21 @@ def build(cfg, rebuild=False):
 
 
     # ---------------------------------------------------------------- run
-    indices = [i for i in job.grid.index if not (cfg.RESUME and output_exists(cfg, os.path.join(cfg.OUTPUT_FOLDER, job.tile_tags[i])))]
-    counts = {"ok": 0, "exists": len(job.grid.index) - len(indices), "skip": 0, "fail": 0}
+    keep = cfg.RESUME and not (rebuild and tiles is not None)            # tiles that are up to date
+    pre_existing = [i for i in wanted if keep and _tile_state(cfg, record, job.tile_tags[i], sig, fit)[0] in ("current", "refit")]
+    indices = [i for i in wanted if i not in set(pre_existing)]
+    counts = {"ok": 0, "exists": len(pre_existing), "skip": 0, "fail": 0}
     failed = []
 
-    def make_report(counts, failed):
+    def make_report(counts, failed, refit=False):
         def report(res):
             status, tag, text, warns, details = res
             counts[status] += 1
+            if status == "ok":
+                record.done(tag, sig, fit)
+            elif not refit:
+                record.empty(tag, sig, text) if status == "skip" else record.failed(tag)
+            tell(event="tile", tag=tag, state=status, text=text.split("\n")[0], warnings=warns)
             if status == "ok":
                 info(f"  {tag}  {text}")
             elif status == "fail":
@@ -2538,34 +2730,28 @@ def build(cfg, rebuild=False):
         return report
 
     # plate fitting: tiles already on disk from an earlier run are re-fitted (not rebuilt) when the fitting or the template changed
-    FIT_SIG_PATH = cfg.OUTPUT_FOLDER + ".fit.sig"
-    fit_sig = plate_fit_signature(cfg)
-    fit_stale = True
-    if os.path.exists(FIT_SIG_PATH):
-        with open(FIT_SIG_PATH, encoding="utf-8", errors="replace") as fh:
-            fit_stale = fh.read() != fit_sig
-    pre_existing = [i for i in job.grid.index if i not in set(indices)]
+    to_fit = [i for i in pre_existing if _tile_state(cfg, record, job.tile_tags[i], sig, fit)[0] == "refit"]
 
     info(f"Building {len(indices)} tiles" + (f" ({counts['exists']} already built)" if counts["exists"] else "")
          + (f" on {cfg.N_WORKERS} workers" if cfg.N_WORKERS > 1 and indices else ""))
     t_tiles = time.time()
     if indices:
+        for i in indices:
+            check_replaceable(output_path(cfg, job.tile_tags[i]))
+        record.starts([job.tile_tags[i] for i in indices], sig, fit)
         run_jobs(cfg, job, process_tile, indices, "Tiles", "building", make_report(counts, failed))
         info(f"  {counts['ok']} built" + (f", {counts['skip']} skipped (nothing to build)" if counts["skip"] else "")
              + (f", {counts['fail']} FAILED ({', '.join(failed)})" if counts["fail"] else "")
              + f" in {_fmt_dur(time.time() - t_tiles)}")
 
     refit_failed = []
-    if cfg.OUTPUT_FORMAT == "3mf" and fit_stale and pre_existing:
-        info(f"Re-fitting {len(pre_existing)} existing tiles to their plates (template or plate settings changed)")
+    if to_fit:
+        info(f"Re-fitting {len(to_fit)} existing tiles to their plates (template or plate settings changed)")
         rc = {"ok": 0, "exists": 0, "skip": 0, "fail": 0}
         t_fit = time.time()
-        run_jobs(cfg, job, refit_tile, pre_existing, "Re-fitting", "re-fitting", make_report(rc, refit_failed))
+        run_jobs(cfg, job, refit_tile, to_fit, "Re-fitting", "re-fitting", make_report(rc, refit_failed, refit=True))
         info(f"  {rc['ok']} re-fitted" + (f", {rc['fail']} FAILED ({', '.join(refit_failed)})" if rc["fail"] else "")
              + f" in {_fmt_dur(time.time() - t_fit)}")
-    if not refit_failed:
-        with open(FIT_SIG_PATH, "w", encoding="utf-8") as fh:
-            fh.write(fit_sig)
 
     build_templates(cfg, job, real_ov, TEMPLATE_POCKETS if TEMPLATE_POCKETS is not None else job.dovetail_pockets, template_key_groups)
     info(f"\nDone in {_fmt_dur(time.time() - t_run)}."
@@ -2573,12 +2759,27 @@ def build(cfg, rebuild=False):
 
 
 def main(argv=None):
+    global _TELL
     ap = argparse.ArgumentParser(description="Build the print tiles of one project.")
     ap.add_argument("config", nargs="?", default=str(ROOT / "projects" / "alaska" / "project.toml"), help="project TOML file (default: projects/alaska/project.toml)")
-    ap.add_argument("--rebuild", action="store_true", help="if settings or inputs changed: delete OUTPUT_FOLDER and build every tile again (normally it stops)")
+    ap.add_argument("--rebuild", action="store_true", help="if settings or inputs changed: delete OUTPUT_FOLDER and build every tile again (normally it stops). "
+                    "With --tiles: build those again even if they are up to date, and leave the others alone")
+    ap.add_argument("--tiles", nargs="+", metavar="TILE", help="build only these tiles (3 or tile_03), also if they are out of date; the others stay as they are")
+    ap.add_argument("--status", action="store_true", help="only say which tiles are built and up to date; changes nothing")
+    ap.add_argument("--events", action="store_true", help="also write the status and progress in a form the app can read")
     a = ap.parse_args(argv)
     utf8_output()
-    build(load_config(Path(a.config).resolve()), rebuild=a.rebuild)
+    _TELL = _tell_app if a.events else None
+    cfg = load_config(Path(a.config).resolve())
+    if a.status:
+        tiles, problem = tile_status(cfg)
+        tell(event="status", tiles=[t._asdict() for t in tiles], problem=problem)
+        for t in tiles:
+            info(f"{t.tag}: {t.text}")
+        if problem:
+            raise SystemExit(problem)
+    else:
+        build(cfg, rebuild=a.rebuild, tiles=a.tiles)
 
 
 if __name__ == "__main__":
