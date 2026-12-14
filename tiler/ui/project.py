@@ -27,7 +27,7 @@ STAGE_ORDER = ("ocean_border", "land_mask", "unmapped", "dem", "all_veg", "fores
 # what a new project starts with besides the defaults: the prep stages write these files, so their names are known
 STUDIO_TEMPLATES = {"BAMBU_TEMPLATE_3MF": ROOT / "assets" / "bambu_template.3mf",                        # shared by all projects
                     "TEMPLATES_BAMBU_TEMPLATE_3MF": ROOT / "assets" / "bambu_layout_template.3mf"}
-NEW_PROJECT_VALUES = {"DEM_PATH": "interim/dem.tif", "LAND_MASK_PATH": "interim/land_mask.gpkg", "OUTPUT_FOLDER": "tiles"}
+NEW_PROJECT_VALUES = {"DEM_PATH": "interim/dem.tif", "LAND_MASK_PATH": "interim/land_mask.gpkg"}
 MADE_UNLESS_GIVEN = ("ocean_border", "tile_grid")     # stages a project starts with as long as it has no file of its own
 
 _RESERVED = {"con", "prn", "aux", "nul", *(f"{p}{i}" for p in ("com", "lpt") for i in range(1, 10))}
@@ -110,6 +110,7 @@ class Project:
         project = cls(folder)
         for key, value in NEW_PROJECT_VALUES.items():
             project.set(key, value)
+        project.set("OUTPUT_FOLDER", project.default_output)
         for key, path in STUDIO_TEMPLATES.items():
             project.set(key, project.to_setting(path))
         project.add_missing_stages()
@@ -119,6 +120,11 @@ class Project:
     @property
     def name(self):
         return self.folder.name
+
+    @property
+    def default_output(self):
+        """Folder for the tiles, unless the user names another."""
+        return f"{self.name}_tiles"
 
     def has(self, which):
         return which in self._doc

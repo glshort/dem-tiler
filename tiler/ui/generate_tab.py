@@ -238,7 +238,8 @@ class GenerateTab(QWidget):
             form.addRow("Slicer template", field)
             field = self.fields["OUTPUT_FOLDER"] = QLineEdit(str(p.get("OUTPUT_FOLDER") or ""))
             field.setToolTip("Where the tiles go, in the project's folder. With another name, the tiles you have stay as they are.")
-            field.textChanged.connect(lambda text: self._set("OUTPUT_FOLDER", text.strip(), "paths"))
+            field.setPlaceholderText(p.default_output)
+            field.textChanged.connect(lambda text: self._set("OUTPUT_FOLDER", text.strip() or p.default_output, "paths"))
             form.addRow("Output folder", field)
             self._shown_template = p.get("BAMBU_TEMPLATE_3MF")
             workers = p.get("N_WORKERS")
@@ -445,6 +446,8 @@ class GenerateTab(QWidget):
         if self.running or self._asked is not None or not self.window_.may_build():
             return
         tags = self.ticked
+        if not self.project.get("OUTPUT_FOLDER"):
+            self._set("OUTPUT_FOLDER", self.project.default_output, "paths")
         if self.project.modified and not self.window_.save():
             return
         if self._stale or self._check:

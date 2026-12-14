@@ -97,7 +97,7 @@ def test_paths_are_written_the_same_on_every_system(tmp_path):
     outside = p.to_setting(tmp_path / "x.gpkg")
     assert "\\" not in outside and p.to_path(outside) == tmp_path / "x.gpkg"
     shared = ROOT / "assets" / "bambu_template.3mf"
-    assert shared.is_file() and p.to_path(p.get("BAMBU_TEMPLATE_3MF")) == shared          # a new project starts with it
+    assert p.get("OUTPUT_FOLDER") == "a_tiles" and shared.is_file() and p.to_path(p.get("BAMBU_TEMPLATE_3MF")) == shared          # a new project starts with it
     assert Project(ROOT / "projects" / "alaska").to_setting(shared) == "../../assets/bambu_template.3mf"
 
 
@@ -931,6 +931,8 @@ def test_settings_of_the_tiler(window, generate):
     assert project.get("LAND_BASE_FILAMENT") == 5 and tab.fields["UNMAPPED_FILAMENT"].currentData() == 5 and project.get("UNMAPPED_FILAMENT") is None
     tab.fields["MARKS_ENABLED"].setChecked(True)
     assert tab.fields["MARK_FILAMENT"].isEnabled()
+    tab.fields["OUTPUT_FOLDER"].setText("")
+    assert project.get("OUTPUT_FOLDER") == "isle_tiles" == tab.fields["OUTPUT_FOLDER"].placeholderText()
     tab.at_once.setValue(3)
     assert project.get("N_WORKERS") == 3 and window.save()
     read_toml(project.folder / "project.toml")
