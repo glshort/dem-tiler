@@ -131,9 +131,11 @@ ICE_EDITS = "ice_edits.gpkg"       # your own changes, like LAND_EDITS. Nothing 
 
 
 # ---------------------------------------------------------------- stage 7: surface water (lakes and rivers)
-# 1. Source polygons picked by WATER_WHERE and WATER_MIN_SOURCE_KM2 -> dissolved, clipped to the land mask.
-# 2. Closed up (buffered out and back in by WATER_CLOSE_GAPS_M), which joins braided rivers into one ribbon.
-# 3. Pieces smaller than WATER_MIN_AREA_KM2 dropped, islands smaller than WATER_FILL_HOLES_KM2 filled, the rest widened by WATER_GROW_M.
+# 1. Source polygons picked by WATER_WHERE and WATER_MIN_SOURCE_MM2 -> dissolved, clipped to the land mask.
+# 2. Closed up (buffered out and back in by WATER_CLOSE_GAPS_MM), which joins braided rivers into one ribbon.
+# 3. Pieces smaller than WATER_MIN_AREA_MM2 dropped, islands smaller than WATER_FILL_HOLES_MM2 filled, the rest widened by WATER_GROW_MM.
+# 4. Rivers, and the land between them, that are still too narrow to print: widened to WATER_MIN_WIDTH_MM, filled below WATER_MIN_LAND_MM.
+# Sizes are on the print; "" = worked out from NOZZLE_MM in project.toml (the values in brackets).
 # The result may run a little past the coast: the tiler never paints the sea, and this keeps river mouths blue up to the shore.
 # Leave out this section if the map has no lakes or rivers to paint.
 # Output: interim/water_mask.gpkg, interim/water_mask_debug.gpkg (source water on land, dropped pieces, filled islands).
@@ -141,11 +143,13 @@ ICE_EDITS = "ice_edits.gpkg"       # your own changes, like LAND_EDITS. Nothing 
 WATER_SOURCE = "sources/3dhp_all_Alaska_20260112_GPKG/3dhp_all_Alaska_20260112_GPKG.gpkg"   # USGS 3DHP, Alaska, 2026-01-12
 WATER_SOURCE_LAYER = "hydro_3dhp_all_waterbody"   # layer name inside a multi-layer gpkg; omit = first layer
 WATER_WHERE = "featuretypelabel IN ('Lake', 'River')"   # SQL filter; omit = every feature
-WATER_MIN_SOURCE_KM2 = 16.0        # only source polygons at least this big (km2); 0 = all
-WATER_CLOSE_GAPS_M = 300.0         # close gaps up to twice this wide (m); 0 = none
-WATER_MIN_AREA_KM2 = 1.5           # then drop pieces smaller than this (km2); 0 = keep all
-WATER_FILL_HOLES_KM2 = 2.0         # fill islands smaller than this (km2); 0 = none
-WATER_GROW_M = 200.0               # widen everything by this much on each side (m), so rivers show on the print
+WATER_MIN_SOURCE_MM2 = ""          # only source polygons at least this big (mm2; 4.4); 0 = all
+WATER_CLOSE_GAPS_MM = ""           # close gaps up to twice this wide (mm; 0.16); 0 = none
+WATER_MIN_AREA_MM2 = ""            # then drop pieces smaller than this (mm2; 0.44); 0 = keep all
+WATER_FILL_HOLES_MM2 = ""          # fill islands smaller than this (mm2; 0.58); 0 = none
+WATER_GROW_MM = ""                 # widen everything by this much on each side (mm; 0.105); 0 = none
+WATER_MIN_WIDTH_MM = ""            # then widen rivers narrower than this to it (mm; 0.25 = the thinnest line); 0 = off
+WATER_MIN_LAND_MM = ""             # and fill land between water narrower than this (mm; 0.25 = the thinnest line); 0 = off
 WATER_EDITS = "water_edits.gpkg"   # your own changes, like LAND_EDITS
 
 
