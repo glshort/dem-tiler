@@ -218,6 +218,9 @@ class MapView(QGraphicsView):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setBackgroundBrush(QColor("#ffffff"))
+        palette = self.viewport().palette()                         # Qt first fills with this one, and the background above can end a pixel short of it:
+        palette.setColor(self.viewport().backgroundRole(), QColor("#ffffff"))                    # in the window's dark grey that left lines
+        self.viewport().setPalette(palette)
         self.setMinimumHeight(140)
         self.extent, self.fitted, self._grip = QRectF(), True, QPointF()
         self.exposed = []                                           # what is being painted, for the layers

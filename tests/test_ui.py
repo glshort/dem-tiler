@@ -536,6 +536,8 @@ def test_preview_is_dragged_by_whole_pixels(app, monkeypatch):
     view.extent = QRectF(0, 0, 1_000, 1_000)
     view.fit()
     view.scale(3, 3)
+    back = view.viewport()                                           # else a dark window leaves lines while dragging, on scaled screens
+    assert back.palette().color(back.backgroundRole()) == view.backgroundBrush().color()
     bar = view.horizontalScrollBar()
 
     def drag(ratio):
