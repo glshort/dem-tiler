@@ -84,13 +84,13 @@ FOREST_EDITS = "forest_edits.gpkg" # your own changes, like LAND_EDITS. Nothing 
 
 
 # ---------------------------------------------------------------- stage 6: glaciers
-# Source polygons -> reprojected, repaired, dissolved, joined up across narrow gaps, small ones dropped, clipped to the land mask.
+# Source polygons -> reprojected, repaired, dissolved, joined up across narrow gaps if asked, small ones dropped, clipped to the land mask.
 # Leave out this section if the map has no glaciers.
 # Output: interim/ice_mask.gpkg, interim/ice_mask_debug.gpkg (ice outside the land mask, dropped small glaciers).
 [ice]
 ICE_SOURCE = ""                    # glacier polygons
 # ICE_SOURCE_LAYER = ""            # layer name inside a multi-layer gpkg; omit = first layer
-ICE_CLOSE_GAPS_MM = ""             # join glaciers across gaps up to twice this wide (mm; 0.125); 0 = none, the outlines stay exact
+ICE_CLOSE_GAPS_MM = ""             # join glaciers across gaps up to twice this wide (mm; 0); 0 = none, so thin ridges of bare rock stay
 ICE_MIN_AREA_MM2 = ""              # drop glaciers smaller than this (mm2; 0.125), joined ones counted as one; 0 = keep all
 ICE_EDITS = "ice_edits.gpkg"       # your own changes, like LAND_EDITS. Nothing is ever added outside the land mask
 
