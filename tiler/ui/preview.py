@@ -62,7 +62,6 @@ TILE_PENS = {None: ("#4a4a4a", 1.5), True: ("#1f8f43", 1.5), False: ("#d32020", 
 # in the Generate tab: what a tile looks like by its state, and the outline of the ticked ones
 TILE_FILLS = {"current": "#2e9e4f", "empty": "#8a8a8a", "refit": "#2e9e4f", "outdated": "#e0a100", "failed": "#d32020", "running": "#2f7fd6"}
 TICKED = ("#1245a8", 3.5)
-CROSS = 5                          # half the size of a connector's mark on screen
 
 
 # ---------------------------------------------------------------- reading (in the thread)
@@ -142,7 +141,7 @@ class Tile(NamedTuple):
 
 class Grid(NamedTuple):
     tiles: list
-    connectors: list               # where the bow-tie connectors go
+    connectors: list               # painter path of each bow-tie connector, as big as it will be
     connected: bool                # they are switched on
     unconnected: list              # (label, label) of neighbours without one
     unchecked: str                 # why it isn't known what fits
@@ -165,7 +164,7 @@ def read_grid(path, crs, id_field=None, settings=None, ocean=None):
     for i, g in good.geometry.items():
         at = g.centroid if g.contains(g.centroid) else g.representative_point()
         tiles.append(Tile(_path(_polygons([g])), (at.x, -at.y), labels[i], check and check.fits[i], check.why.get(i, "") if check else "", tags[i]))
-    return Grid(tiles, [(x, -y) for x, y in check.connectors] if check else [], on,
+    return Grid(tiles, [_path([p]) for p in check.connectors] if check else [], on,
                 [(labels[a], labels[b]) for a, b in check.unconnected] if check else [], unchecked)
 
 
@@ -277,7 +276,7 @@ class ShapeItem(QGraphicsItem):
 
 
 class GridItem(ShapeItem):
-    """The tiles, each outlined by whether it fits the printer, with their names and a cross where each connector goes."""
+    """The tiles, each outlined by whether it fits the printer, with their names and the connectors between them."""
 
     def __init__(self, grid):
         tiles = sorted(grid.tiles, key=lambda t: list(TILE_PENS).index(t.fits))            # a shared edge is red if one of the two doesn't fit
@@ -299,18 +298,14 @@ class GridItem(ShapeItem):
             label.setTransform(QTransform.fromTranslate(-size.width() / 2, -size.height() / 2))
             label.setPos(*t.at)
             label.setToolTip(t.why_not)
-        cross = QPainterPath()
-        for way in (1, -1):
-            cross.moveTo(-CROSS, -CROSS * way)
-            cross.lineTo(CROSS, CROSS * way)
-        self.crosses = []
-        for x, y in grid.connectors:
-            mark = QGraphicsPathItem(cross, self)
-            mark.setFlag(fixed)
-            mark.setPen(QPen(QColor("#202020" if grid.connected else "#8a8a8a"), 2))
-            mark.setPos(x, y)
+        self.bowties = []
+        pen = QPen(QColor("#000000" if grid.connected else "#8a8a8a"), 1)
+        pen.setCosmetic(True)
+        for path in grid.connectors:
+            mark = QGraphicsPathItem(path, self)
+            mark.setPen(pen)
             mark.setToolTip("Bow-tie connector" if grid.connected else "A bow-tie connector would go here, but they are switched off")
-            self.crosses.append(mark)
+            self.bowties.append(mark)
         self.marks = None
 
     def mark(self, marks):
@@ -555,7 +550,7 @@ class Preview(QWidget):
         else:
             text = "\n".join(f"{la.label} can't be shown: {self.errors[la.name]}" for la in LAYERS if la.name in self.errors and self.boxes[la.name].isChecked())
             if self.grid and self.grid.connectors and not self.grid.connected and self.boxes["tile_grid"].isChecked():
-                text = "\n".join(t for t in (text, "Grey crosses: where bow-tie connectors would go. They are switched off (DOVETAIL_ENABLED in project.toml).") if t)
+                text = "\n".join(t for t in (text, "Grey bow-ties: where connectors would go. They are switched off in the Generate tab.") if t)
             if not text and not self.items and self.project:
                 text = "Nothing to show yet: run the stages, or pick your own ocean border and tile grid."
         self.note.setText(text)

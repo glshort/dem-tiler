@@ -392,7 +392,7 @@ def place_dovetails(cfg, grid, ocean_union, ov_geom, mount_points=(), each=iter)
 class GridCheck(NamedTuple):
     fits: dict                     # {row of the grid: True, False, or None for a cell the tiler leaves out, outside the ocean border}
     why: dict                      # {row: what is wrong} of those that don't fit
-    connectors: list               # centres of the bow-tie connectors, on the map; also worked out if they are switched off (DOVETAIL_ENABLED)
+    connectors: list               # outlines of the bow-tie connectors, on the map; also worked out if they are switched off (DOVETAIL_ENABLED)
     unconnected: list              # pairs of rows that share an edge where no connector fits
 
 
@@ -415,8 +415,8 @@ def check_grid(cfg, grid, ocean_path):
             why[i] = why_not
     points = load_mount_points(cfg) if cfg.MOUNT_POINTS_PATH and os.path.exists(cfg.MOUNT_POINTS_PATH) else []
     pockets, _, unconnected, _ = place_dovetails(cfg, grid, ocean, grid_clip_box(cfg, grid.total_bounds), points)
-    centres = {(p.centroid.x, p.centroid.y) for found in pockets.values() for p in found}           # each one is in both its tiles
-    return GridCheck(fits, why, sorted(centres), unconnected)
+    bowties = {p.wkb: p for found in pockets.values() for p in found}           # each one is in both its tiles
+    return GridCheck(fits, why, list(bowties.values()), unconnected)
 
 
 def tile_problem(cfg, hull_mm, bed_w, bed_d, tower):

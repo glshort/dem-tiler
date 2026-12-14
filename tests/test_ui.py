@@ -608,7 +608,7 @@ def test_preview(window, prep_tab):
     assert view.items["ocean_border"].boundingRect().width() == pytest.approx(40_000, rel=0.01)
     tab.run()
     tab.wait(lambda: tab.idle() and not view.busy)
-    assert set(view.items) == {"ocean_border", "tile_grid", "land_mask"} and view.note.text().startswith("Grey crosses")
+    assert set(view.items) == {"ocean_border", "tile_grid", "land_mask"} and view.note.text().startswith("Grey bow-ties")
     land = view.items["land_mask"]
     assert land.boundingRect().center().y() == pytest.approx(-CENTRE[1], abs=200)         # north is up
     for name in ("dem", "water", "forest"):
@@ -635,12 +635,12 @@ def test_preview(window, prep_tab):
 
 
 def test_grid_is_checked_for_the_printer(window, prep_tab):
-    """Tiles that don't fit are red, with a warning in the list, and crosses show where the connectors go; saved settings count."""
+    """Tiles that don't fit are red, with a warning in the list, and bow-ties show where the connectors go; saved settings count."""
     tab, view, project = prep_tab, prep_tab.preview, window.project
     item = tab.items["tile_grid"]
     tab.wait(lambda: not view.busy)
     assert item.text(1) == "your own file" and "switched off" in view.note.text() and not view.grid.connected
-    far = len(view.items["tile_grid"].crosses)
+    far = len(view.items["tile_grid"].bowties)
 
     project.set("DUAL_W_MM", 30.0)                                   # each tile is about 40 x 30 mm
     project.set("DUAL_D_MM", 35.0)
@@ -652,7 +652,9 @@ def test_grid_is_checked_for_the_printer(window, prep_tab):
     assert [t.fits for t in view.grid.tiles] == [False] * 4
     assert item.text(1) == "your own file, 4 tiles do not fit the printer" and not item.icon(1).isNull()
     assert "Tile 3: " in item.toolTip(1) and "30 x 35 mm" in item.toolTip(1)
-    assert len(view.items["tile_grid"].crosses) >= 4 >= far and view.note.isHidden()
+    bowties = view.items["tile_grid"].bowties
+    assert len(bowties) >= 4 >= far and view.note.isHidden()
+    assert {round(max(b.path().boundingRect().width(), b.path().boundingRect().height())) for b in bowties} == {4_000}      # 8 mm at 1 : 500,000
 
     view.boxes["tile_grid"].setChecked(False)                        # out of sight: still checked
     project.set("DUAL_W_MM", 300.0)
