@@ -8,12 +8,13 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDoubleSpinBox, QFi
                                QLineEdit, QListWidget, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter, QStackedWidget, QStyle,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
+from tiler.core.print_sizes import SIZES, default_mm, on_ground
 from tiler.ui.open_file import KEY as QGIS_KEY, open_file, qgis_program
 from tiler.ui.prep_process import PrepProcess
 from tiler.ui.preview import Preview
 from tiler.ui.project import FILES, STAGE_RESULTS, ProjectError
 from tiler.ui.project_tab import VECTOR_FILTER, PathField
-from tiler.ui.stages import BEFORE, BY_NAME, CHOICES, STAGES, can_run
+from tiler.ui.stages import BEFORE, BY_NAME, CHOICES, STAGES, can_run, shown
 
 RASTER_FILTER = "Rasters (*.tif *.tiff *.img *.vrt);;All files (*)"
 COLOURS = {"current": "#2e9e4f", "outdated": "#e0a100", "new": "#e0a100", "waiting": "#e0a100", "problem": "#d03a3a", "running": "#2f7fd6"}
@@ -46,11 +47,17 @@ def add_text(log, text):
 
 
 # ---------------------------------------------------------------- fields
+UNSET = -0.0001                                                     # below 0, the lowest a field with a value of its own can go
+
+
 class NumberField(QDoubleSpinBox):
-    def __init__(self, setting, value):
+    def __init__(self, setting, value, unset=""):
+        """unset: what to show when the setting is not set (value UNSET); without it, the field has no such state."""
         super().__init__(decimals=0 if setting.kind == "whole" else 4, maximum=setting.maximum)
         self.setLocale(QLocale.c())                                 # decimal point on every system, like the TOML files
-        self.setSpecialValueText(setting.zero)
+        if unset:
+            self.setMinimum(UNSET)
+        self.setSpecialValueText(unset or setting.zero)
         if setting.unit:
             self.setSuffix(f" {setting.unit}")
         self.setStepType(QDoubleSpinBox.StepType.AdaptiveDecimalStepType if setting.kind == "number" else QDoubleSpinBox.StepType.DefaultStepType)
@@ -151,10 +158,23 @@ class FileListField(QWidget):
         self.changed.emit(self.values())
 
 
+def size_unset(key, project):
+    """What a size on the print is when it is not set, in words; "" for any other setting."""
+    for stage, sizes in SIZES.items():
+        for size in sizes:
+            if size.print == key:
+                mm = default_mm(size, float(project.get("NOZZLE_MM") or 0.4), on_ground(stage, lambda k: project.get(k, which="prep")))
+                return f"from the nozzle: {mm:.2g} mm{'²' if size.power == 2 else ''}" if mm else "off"
+    return ""
+
+
 def make_field(setting, project, change):
     """The field for one setting, filled in; `change` is called with every new value."""
     value = project.get(setting.key, which="prep")
-    if setting.kind in ("number", "whole"):
+    if unset := size_unset(setting.key, project):
+        field = NumberField(setting, value if isinstance(value, (int, float)) else UNSET, unset)
+        field.valueChanged.connect(lambda v: change("" if v < 0 else v))
+    elif setting.kind in ("number", "whole"):
         number = value if isinstance(value, (int, float)) and not isinstance(value, bool) else setting.default
         field = NumberField(setting, number)
         whole = setting.kind == "whole"
@@ -337,6 +357,8 @@ class PrepTab(QWidget):
                 actions.append(("edits", "Open hand edits", self.open_edits))
             if stage.optional:
                 actions.append(("remove", "Remove stage", self.remove_stage) if used else ("add", "Add this stage", self.add_stage))
+            if used and stage.name in SIZES and on_ground(stage.name, lambda k: self.project.get(k, which="prep")):
+                actions.append(("print_sizes", "Use print sizes", self.use_print_sizes))
             for name, text, action in actions:
                 button = self.buttons[name] = QPushButton(text)
                 button.clicked.connect(lambda _=False, action=action: action())
@@ -346,7 +368,7 @@ class PrepTab(QWidget):
             if used:
                 form = QFormLayout()
                 form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
-                for s in stage.settings:
+                for s in shown(stage, self.project):
                     field = self.fields[s.key] = make_field(s, self.project, lambda value, key=s.key: self._set(key, value))
                     label = QLabel(s.label)
                     for w in (label, field):
@@ -372,6 +394,15 @@ class PrepTab(QWidget):
     def _set(self, key, value):
         self.project.set(key, value, "prep", self.stage.name)
         self.changed.emit()
+
+    def use_print_sizes(self):
+        """Forget the sizes on the ground of the stage on screen: they follow the print size and the nozzle from now on."""
+        if self.window_.ask(f"Let the sizes of {self.stage.label} follow the print?",
+                            "Its sizes in m and km² are cleared, and sizes in mm on the print take their place, worked out from the nozzle. The stage "
+                            "has to run again, and the tiles are out of date after that.", "Use print sizes"):
+            for size in SIZES[self.stage.name]:
+                self._set(size.ground, "")
+            self._show_stage()
 
     def _set_own(self, key, value):
         self.project.set(key, value, section="paths")
@@ -505,7 +536,7 @@ class PrepTab(QWidget):
         if not ready:
             return
         edits = self._edits_path()
-        there = {"run": self.stage.name not in self._queue, "add": not busy, "remove": not busy, "result": self._interim(self.stage.result).is_file(),
+        there = {"run": self.stage.name not in self._queue, "add": not busy, "remove": not busy, "print_sizes": not busy, "result": self._interim(self.stage.result).is_file(),
                  "changes": self._interim(self.stage.changes).is_file(), "edits": bool(edits and edits.is_file())}
         for name, button in self.buttons.items():
             button.setEnabled(there[name])

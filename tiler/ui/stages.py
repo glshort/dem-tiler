@@ -3,6 +3,8 @@
 Only names and texts: what the settings do is in tiler/core/prep_inputs.py, starting values are in configs/prep_*.toml."""
 from typing import NamedTuple
 
+from tiler.core.print_sizes import SIZES, on_ground
+
 
 class Setting(NamedTuple):
     key: str
@@ -45,16 +47,37 @@ def _edits(prefix, more=""):
                    "Your own changes, applied on every run: polygons in the add and remove layers of this file. " + more)
 
 
+_SIZE = {s.ground: s for sizes in SIZES.values() for s in sizes}
+
+
+def _size(ground, label, help_, zero="none", default=0.0):
+    """The two settings of a size, on the ground and on the print (see tiler/core/print_sizes.py); `shown` picks one."""
+    area = ground.endswith("_KM2")
+    more = "" if ground.endswith("_RES_M") else f" 0 = {zero}."
+    return (Setting(ground, label, "number", help_, "km²" if area else "m", zero, default),
+            Setting(_SIZE[ground].print, label, "number", f"{help_}. On the print.{more}", "mm²" if area else "mm", maximum=1e4))
+
+
+def shown(stage, project):
+    """The settings to show for a project: sizes on the print, unless its prep.toml has them on the ground."""
+    if stage.name not in SIZES:
+        return stage.settings
+    ground = on_ground(stage.name, lambda k: project.get(k, which="prep"))
+    hide = {s.print if project.get(s.ground, which="prep") not in (None, "") or ground and not s.extra else s.ground for s in SIZES[stage.name]}
+    return tuple(s for s in stage.settings if s.key not in hide)
+
+
 def _cover(prefix):
     return (Setting(f"{prefix}_SOURCE", "Land cover", "raster", "Raster with a class number in every cell"),
             Setting(f"{prefix}_CLASSES", "Classes", "classes", "Numbers of the classes that count, separated by commas"),
-            Setting(f"{prefix}_RES_M", "Cell size", "number", "The land cover is averaged to cells of this size", "m", default=250),
+            *_size(f"{prefix}_RES_M", "Cell size", "The land cover is averaged to cells of this size", "", 250),
             Setting(f"{prefix}_MIN_COVER", "Share of a cell", "number", "A cell counts when at least this share of it is covered (0.5 = half)",
                     default=0.5, maximum=1),
-            Setting(f"{prefix}_MIN_PATCH_KM2", "Smallest patch", "number", "Smaller patches, and smaller gaps in them, are dropped", "km²", "keep all"),
-            Setting(f"{prefix}_CLOSE_GAPS_M", "Close gaps", "number", "Gaps up to twice this wide are closed", "m", "none"),
-            Setting(f"{prefix}_GROW_M", "Grow", "number", "Then the outlines are grown by this much", "m", "none"),
-            Setting(f"{prefix}_FILL_HOLES_KM2", "Fill holes below", "number", "Smaller holes are filled", "km²", "none"),
+            *_size(f"{prefix}_MIN_PATCH_KM2", "Smallest patch", "Smaller patches, and smaller gaps in them, are dropped", "keep all"),
+            *_size(f"{prefix}_CLOSE_GAPS_M", "Close gaps", "Gaps up to twice this wide are closed"),
+            *_size(f"{prefix}_GROW_M", "Grow", "Then the outlines are grown by this much"),
+            *_size(f"{prefix}_FILL_HOLES_KM2", "Fill holes below", "Smaller holes are filled"),
+            *_size(f"{prefix}_MIN_PIECE_KM2", "Smallest piece", "At the end, smaller pieces are dropped: too small to print", "keep all"),
             Setting(f"{prefix}_SMOOTH_PASSES", "Smoothing passes", "whole", "Each pass rounds the corners and doubles the points", "", "none", maximum=5),
             _edits(prefix, "Nothing is added outside the land mask."))
 
@@ -103,21 +126,24 @@ STAGES = (
           "all_veg_mask.gpkg", "all_veg_mask_debug.gpkg", _cover("ALL_VEG")),
     Stage("forest", "Forest", "Forest as smooth patches from a land cover raster, painted over the other vegetation.",
           "forest_mask.gpkg", "forest_mask_debug.gpkg", _cover("FOREST")),
-    Stage("ice", "Glaciers", "Glacier outlines, kept as they are and clipped to the land mask.",
+    Stage("ice", "Glaciers", "Glacier outlines, clipped to the land mask.",
           "ice_mask.gpkg", "ice_mask_debug.gpkg",
           (Setting("ICE_SOURCE", "Glacier polygons", "vector"),
            _layer("ICE"),
-           Setting("ICE_MIN_AREA_KM2", "Smallest glacier", "number", "Smaller ones are dropped; touching ones count as one", "km²", "keep all"),
+           *_size("ICE_CLOSE_GAPS_M", "Close gaps", "Glaciers are joined across gaps up to twice this wide", "none, the outlines stay exact"),
+           *_size("ICE_MIN_AREA_KM2", "Smallest glacier", "Smaller ones are dropped; touching ones count as one", "keep all"),
            _edits("ICE", "Nothing is added outside the land mask."))),
     Stage("water", "Surface water", "Lakes and rivers big enough to print, joined up and widened.",
           "water_mask.gpkg", "water_mask_debug.gpkg",
           (Setting("WATER_SOURCE", "Water polygons", "vector", "Lakes and rivers"),
            _layer("WATER"), _where("WATER"),
-           Setting("WATER_MIN_SOURCE_KM2", "Smallest in the source", "number", "Smaller source polygons are left out", "km²", "keep all"),
-           Setting("WATER_CLOSE_GAPS_M", "Close gaps", "number", "Gaps up to twice this wide are closed", "m", "none"),
-           Setting("WATER_MIN_AREA_KM2", "Smallest piece", "number", "Then smaller pieces are dropped", "km²", "keep all"),
-           Setting("WATER_FILL_HOLES_KM2", "Fill islands below", "number", "Smaller islands are filled", "km²", "none"),
-           Setting("WATER_GROW_M", "Widen", "number", "On each side, so rivers show on the print", "m", "none"),
+           *_size("WATER_MIN_SOURCE_KM2", "Smallest in the source", "Smaller source polygons are left out", "keep all"),
+           *_size("WATER_CLOSE_GAPS_M", "Close gaps", "Gaps up to twice this wide are closed"),
+           *_size("WATER_MIN_AREA_KM2", "Smallest piece", "Then smaller pieces are dropped", "keep all"),
+           *_size("WATER_FILL_HOLES_KM2", "Fill islands below", "Smaller islands are filled"),
+           *_size("WATER_GROW_M", "Widen", "On each side, so rivers show on the print"),
+           *_size("WATER_MIN_WIDTH_M", "Narrowest river", "Narrower stretches are widened to this", "off"),
+           *_size("WATER_MIN_LAND_M", "Narrowest land between water", "Narrower strips of land are filled", "off"),
            _edits("WATER"))),
     Stage("tile_grid", "Tile grid", "A first grid: even rows and columns over the ocean border, as few tiles as fit on the target printer. Move its lines "
           "in QGIS as you like: your version is kept.",

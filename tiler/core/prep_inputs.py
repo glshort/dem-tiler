@@ -54,6 +54,7 @@ from tiler.core.tile_grid import largest_tile_mm, make_grid
 from tiler.core.config import load_config as load_tiler_config
 from tiler.core.layout import EDGE_TOL_MM, grid_clip_box, load_outline, place_dovetails
 from tiler.core.mount_holes import place_holes
+from tiler.core import print_sizes
 from tiler.core.common import parse_crs, crs_label, check_print_settings, print_scale, cell_size_m, map_extent_m, file_bytes_id, tile_id_column, tile_label, utf8_output
 
 _REQUIRED = {
@@ -62,21 +63,21 @@ _REQUIRED = {
     "dem": ("DEM_SOURCES", "DEM_RESAMPLING", "DEM_FILL_MAX_DIST_KM", "DEM_FILL_SMOOTHING"),
 }
 _COVER_KEYS = ("SOURCE", "CLASSES", "RES_M", "MIN_COVER", "MIN_PATCH_KM2", "CLOSE_GAPS_M", "GROW_M", "FILL_HOLES_KM2", "SMOOTH_PASSES")
+_COVER_NEEDED = ("SOURCE", "CLASSES", "MIN_COVER", "SMOOTH_PASSES")    # the others are sizes: see print_sizes.py
 _OPTIONAL_STAGES = {"ocean_border": ("OCEAN_MARGIN_MM", "OCEAN_CLOSE_GAPS_MM", "OCEAN_SMOOTH_MM", "OCEAN_SMOOTH_PASSES", "OCEAN_STRAIGHT_MIN_MM",
                                      "OCEAN_MIN_PART_PERCENT"),
                     "tile_grid": ("GRID_TILE_MARGIN_MM", "GRID_JOIN_BELOW_PERCENT"),
                     "mount_points": ("MOUNT_EDGE_MM", "MOUNT_OVERHANG_MM"),
                     "layout_border": ("LAYOUT_SETBACK_MM",),
                     "unmapped": ("UNMAPPED_SOURCE", "UNMAPPED_MIN_ISLAND_KM2"),      # required only if the section is there
-                    "all_veg": tuple(f"ALL_VEG_{k}" for k in _COVER_KEYS),
-                    "forest": tuple(f"FOREST_{k}" for k in _COVER_KEYS),
-                    "ice": ("ICE_SOURCE", "ICE_MIN_AREA_KM2"),
-                    "water": ("WATER_SOURCE", "WATER_MIN_SOURCE_KM2", "WATER_CLOSE_GAPS_M", "WATER_MIN_AREA_KM2", "WATER_FILL_HOLES_KM2",
-                              "WATER_GROW_M")}
+                    "all_veg": tuple(f"ALL_VEG_{k}" for k in _COVER_NEEDED),
+                    "forest": tuple(f"FOREST_{k}" for k in _COVER_NEEDED),
+                    "ice": ("ICE_SOURCE",),
+                    "water": ("WATER_SOURCE",)}
 _OPTIONAL = ("VERBOSE", "OCEAN_EDITS", "LAND_SOURCE_LAYER", "LAND_EDITS", "UNMAPPED_SOURCE_LAYER", "UNMAPPED_WHERE", "UNMAPPED_EASE_RATIO", "UNMAPPED_EASE_MAX_M",
              "UNMAPPED_EDITS", "DEM_RES_M",
              "ALL_VEG_EDITS", "FOREST_EDITS", "ICE_SOURCE_LAYER", "ICE_EDITS",
-             "WATER_SOURCE_LAYER", "WATER_WHERE", "WATER_EDITS")
+             "WATER_SOURCE_LAYER", "WATER_WHERE", "WATER_EDITS", *print_sizes.KEYS)
 _PATH_KEYS = ("BUILD_CONFIG", "INTERIM_FOLDER", "OCEAN_EDITS", "LAND_SOURCE", "LAND_EDITS", "UNMAPPED_SOURCE", "UNMAPPED_EDITS",
               "ALL_VEG_SOURCE", "ALL_VEG_EDITS", "FOREST_SOURCE", "FOREST_EDITS", "ICE_SOURCE", "ICE_EDITS",
               "WATER_SOURCE", "WATER_EDITS")
@@ -137,6 +138,9 @@ def load_config(path):
     for pre in ("ALL_VEG", "FOREST"):
         if C[f"{pre}_SOURCE"] is not None:
             _check_cover_settings(C, pre)
+    C["SIZES_SET"] = {k: C[k] for k in print_sizes.KEYS}      # as in the file; set_scale fills in what the stages use
+    for stage in print_sizes.SIZES:
+        print_sizes.check(stage, C["SIZES_SET"].get)
     # shared values from the tiler's config, so they are set in one place only
     bc = Path(C["BUILD_CONFIG"])
     try:
@@ -173,6 +177,7 @@ def set_scale(C):
     _OCEAN.clear()
     if not os.path.isfile(C["OCEAN_PATH"]):
         C["SCALE"] = C["SCALE_FROM"] = C["DEM_RES_M"] = C["RES_FROM"] = None
+        _set_sizes(C)
         return
     if C["FIXED_SCALE"]:
         C["SCALE"], C["SCALE_FROM"] = C["FIXED_SCALE"], "fixed SCALE"
@@ -186,6 +191,28 @@ def set_scale(C):
     else:
         C["DEM_RES_M"] = target
         C["RES_FROM"] = f"{C['CELL_NOZZLE_RATIO']:g} x {C['NOZZLE_MM']:g} mm nozzle"
+    _set_sizes(C)
+
+
+def _set_sizes(C):
+    """Fill in the sizes of the painted layers in m and km2 from those on the print, or from the nozzle."""
+    for stage in print_sizes.SIZES:
+        C.update(print_sizes.resolve(stage, C["SIZES_SET"].get, C["NOZZLE_MM"], C["SCALE"]))
+
+
+def _extra_sizes(C, stage):
+    """The sizes that came later, for the signature: only those in use, so results made before them stay up to date."""
+    return {s.ground: C[s.ground] for s in print_sizes.SIZES[stage] if s.extra and C[s.ground]}
+
+
+def size_note(C, *keys):
+    """What these sizes are on the print, for the log."""
+    out = []
+    for k in keys:
+        power = 2 if k.endswith("_KM2") else 1
+        mm = C[k] * (1e6 if power == 2 else 1.0) / (C["SCALE"] / 1000.0) ** power
+        out.append(f"{k} {C[k]:g} = {mm:.2g} mm{'2' if power == 2 else ''}")
+    return "  on the print: " + ", ".join(out)
 
 
 def _check_cover_settings(C, pre):
@@ -196,13 +223,8 @@ def _check_cover_settings(C, pre):
     cls = C[f"{pre}_CLASSES"]
     if not isinstance(cls, list) or not cls or not all(type(c) is int for c in cls):
         raise SystemExit(f"config: {pre}_CLASSES must be a list of class numbers, e.g. [41, 42, 43]")
-    if not number("RES_M") or C[f"{pre}_RES_M"] <= 0:
-        raise SystemExit(f"config: {pre}_RES_M must be a number above 0")
     if not number("MIN_COVER") or not 0 < C[f"{pre}_MIN_COVER"] <= 1:
         raise SystemExit(f"config: {pre}_MIN_COVER must be above 0 and at most 1 (0.5 = half the cell)")
-    for k in ("MIN_PATCH_KM2", "CLOSE_GAPS_M", "GROW_M", "FILL_HOLES_KM2"):
-        if not number(k) or C[f"{pre}_{k}"] < 0:
-            raise SystemExit(f"config: {pre}_{k} must be a number, 0 or more")
     n = C[f"{pre}_SMOOTH_PASSES"]
     if type(n) is not int or not 0 <= n <= 5:
         raise SystemExit(f"config: {pre}_SMOOTH_PASSES must be a whole number from 0 to 5 (each pass doubles the points)")
@@ -1080,6 +1102,40 @@ def shrink_parts(parts, dist, quad_segs=4):
     return out
 
 
+def close_parts(parts, dist, quad_segs=5):
+    """Grown by `dist` and shrunk again: whatever lies between them and is narrower than twice that is filled."""
+    return _pieces(shapely.union_all(shrink_parts(buffer_parts(parts, dist, quad_segs), dist, quad_segs))) if dist and len(parts) else list(parts)
+
+
+def subtract_parts(parts, others):
+    """What is left of `parts` outside `others`, in pieces and in threads."""
+    if not len(parts) or not len(others):
+        return list(parts)
+    a, b = (np.asarray(cut_up(v), dtype=object) for v in (parts, others))
+    i, j = shapely.STRtree(b).query(a, predicate="intersects")
+    order = np.argsort(i, kind="stable")
+    hits = np.split(j[order], np.searchsorted(i[order], np.arange(1, len(a))))
+    left = in_threads(lambda k: shapely.difference(a[k], shapely.union_all(b[hits[k]])) if len(hits[k]) else a[k], range(len(a)))
+    left = [q for g in left for q in _pieces(g)]
+    return _pieces(union_in_blocks(np.asarray(left, dtype=object))) if left else []
+
+
+def widen_narrow(parts, width, known=0.0, steps=4):
+    """Make everything narrower than `width` about that wide (up to 1 / steps wider); the rest keeps its outline. known: nothing is narrower than
+    this. Goes up in steps, so a stretch that is nearly wide enough is widened only a little."""
+    out = list(parts)
+    for n in range(1, steps + 1):
+        to = width * n / steps
+        if to <= known * 1.001 or not parts:
+            continue
+        at_least = max(known, width * (n - 1) / steps)                    # the steps before have taken care of what is narrower
+        wide = buffer_parts(shrink_parts(parts, to / 2, 5), to / 2, 5)
+        # the tips of corners are narrow too: too small to matter
+        narrow = [p for p in subtract_parts(parts, wide) if p.area > 0.1 * width * width]
+        out += buffer_parts(narrow, (width - at_least) / 2, 5)
+    return _pieces(shapely.union_all(out)) if len(out) > len(parts) else out
+
+
 def join_touching(polygons):
     """union_all for valid polygons that rarely touch: only those that do are worked on."""
     v = np.asarray(polygons, dtype=object)
@@ -1163,7 +1219,7 @@ def cover_raster(C, pre, path, force):
 
 
 def _cover_params(C, pre):
-    return {k: C[f"{pre}_{k}"] for k in _COVER_KEYS[1:]}
+    return {k: C[f"{pre}_{k}"] for k in _COVER_KEYS[1:]} | {k[len(pre) + 1:]: v for k, v in _extra_sizes(C, pre.lower()).items()}
 
 
 def _plan_cover(C, create, name, pre, label):
@@ -1191,6 +1247,7 @@ def _stage_cover(C, force, name, pre, label):
     land_path = out.with_name("land_mask.gpkg")
     res, close, grow = float(params["RES_M"]), params["CLOSE_GAPS_M"], params["GROW_M"]
     info(f"{label} from {os.path.basename(C[f'{pre}_SOURCE'])}: classes {', '.join(map(str, params['CLASSES']))}, {res:g} m cells")
+    info(size_note(C, *(f"{pre}_{k}" for k in ("RES_M", "MIN_PATCH_KM2", "CLOSE_GAPS_M", "GROW_M", "FILL_HOLES_KM2", "MIN_PIECE_KM2"))))
     cover, transform = cover_raster(C, pre, cover_path, force)
 
     with step("Outlining the patches"):
@@ -1220,7 +1277,10 @@ def _stage_cover(C, force, name, pre, label):
         veg = join_touching(valid) if valid else Polygon()
     with step("Clipping to the land mask"):
         land = polys_only(gpd.read_file(land_path).to_crs(crs).geometry.union_all())
-        veg = polys_only(veg.intersection(land))
+        veg, dropped, min_piece = polys_only(veg.intersection(land)), [], params.get("MIN_PIECE_KM2", 0) * 1e6
+        if min_piece:                                     # too small to print, also after everything that could be joined up is
+            parts = _pieces(veg)
+            dropped, veg = [p for p in parts if p.area < min_piece], MultiPolygon([p for p in parts if p.area >= min_piece])
         edited, added, removed = apply_edits(C, f"{pre}_EDITS", veg)
         if not (added.is_empty and removed.is_empty):     # the land mask still wins over anything drawn
             edited = polys_only(edited.intersection(land))
@@ -1228,11 +1288,12 @@ def _stage_cover(C, force, name, pre, label):
     final = [p for p in shapely.get_parts(veg) if not p.is_empty]
     with step(f"Writing {out.name}"):
         write_result(C, name, plan, final)
-        write_layers(dbg, {"patches": parts_gdf(patches, crs), "filled_holes": parts_gdf(filled, crs),
+        write_layers(dbg, {"patches": parts_gdf(patches, crs), "filled_holes": parts_gdf(filled, crs), "dropped_small": parts_gdf(dropped, crs),
                            "edits_added": parts_gdf(shapely.get_parts(added), crs),
                            "edits_removed": parts_gdf(shapely.get_parts(removed), crs)}, crs)
     info(f"  {sum(p.area for p in patches) / 1e6:,.0f} km2 of patches -> {len(final):,} polygons, {veg.area / 1e6:,.0f} km2"
-         + (f"; filled {len(filled):,} holes < {params['FILL_HOLES_KM2']:g} km2" if filled else "") + edits_note(added, removed))
+         + (f"; filled {len(filled):,} holes < {params['FILL_HOLES_KM2']:g} km2" if filled else "")
+         + (f"; dropped {len(dropped):,} pieces < {params['MIN_PIECE_KM2']:g} km2" if dropped else "") + edits_note(added, removed))
     stage_done(C, name, plan)
 
 
@@ -1264,13 +1325,13 @@ def plan_ice(C, create=False):
     need_result(land_path, "Glaciers", "land_mask")
     own, made = ocean_input(C)
     params = {k: C[k] for k in ("ICE_SOURCE_LAYER", "ICE_MIN_AREA_KM2", "CRS_WKT")}
-    params["edits"] = edits_id(C, "ICE_EDITS", create)
+    params.update(_extra_sizes(C, "ice"), edits=edits_id(C, "ICE_EDITS", create))
     return Plan(stage_signature("ice", ICE_VERSION, params, [C["ICE_SOURCE"], *own], [land_path, *made]),
                 folder / "ice_mask.gpkg", [folder / "ice_mask_debug.gpkg"])
 
 
 def stage_ice(C, force):
-    """Glacier polygons -> dissolved, small ones dropped, clipped to the land mask. The outlines are kept as they are."""
+    """Glacier polygons -> dissolved, joined up across narrow gaps (off = the outlines stay as they are), small ones dropped, clipped to the land mask."""
     if C["ICE_SOURCE"] is None:
         info("Glaciers: none (no [ice] section)")
         return
@@ -1280,11 +1341,15 @@ def stage_ice(C, force):
     out, (dbg,), crs = plan.out, plan.others, C["CRS"]
     land_path = out.with_name("land_mask.gpkg")
     info(f"Glaciers from {os.path.basename(C['ICE_SOURCE'])}")
+    info(size_note(C, "ICE_CLOSE_GAPS_M", "ICE_MIN_AREA_KM2"))
     with step("Reading and dissolving the glaciers"):
         ice, n_src = read_union(C["ICE_SOURCE"], crs, C["ICE_SOURCE_LAYER"], touching=ocean_border(C), in_blocks=True)
     parts = [p for p in shapely.get_parts(ice) if not p.is_empty]
     if not parts:
         warn("no glaciers on this map: check ICE_SOURCE")
+    if C["ICE_CLOSE_GAPS_M"] and parts:
+        with step("Closing gaps"):
+            parts = close_parts(parts, C["ICE_CLOSE_GAPS_M"])
     min_area = C["ICE_MIN_AREA_KM2"] * 1e6                # judged before clipping: a glacier cut by the coast is still a big glacier
     kept, dropped = [p for p in parts if p.area >= min_area], [p for p in parts if p.area < min_area]
     with step("Clipping to the land mask"):
@@ -1319,10 +1384,9 @@ def plan_water(C, create=False):
     need_ocean(C, "Surface water")
     need_result(land_path, "Surface water", "land_mask")
     own, made = ocean_input(C)
-    numbers = _OPTIONAL_STAGES["water"][1:]
-    need_numbers(C, numbers)
+    numbers = [s.ground for s in print_sizes.SIZES["water"] if not s.extra]
     params = {k: C[k] for k in (*numbers, "WATER_SOURCE_LAYER", "WATER_WHERE", "CRS_WKT")}
-    params["edits"] = edits_id(C, "WATER_EDITS", create)
+    params.update(_extra_sizes(C, "water"), edits=edits_id(C, "WATER_EDITS", create))
     return Plan(stage_signature("water", WATER_VERSION, params, [C["WATER_SOURCE"], *own], [land_path, *made]),
                 folder / "water_mask.gpkg", [folder / "water_mask_debug.gpkg"])
 
@@ -1338,6 +1402,7 @@ def stage_water(C, force):
     out, (dbg,), crs = plan.out, plan.others, C["CRS"]
     land_path = out.with_name("land_mask.gpkg")
     info(f"Surface water from {os.path.basename(C['WATER_SOURCE'])}")
+    info(size_note(C, *(s.ground for s in print_sizes.SIZES["water"])))
     with step("Reading and dissolving the lakes and rivers"):
         water, n_src = read_union(C["WATER_SOURCE"], crs, C["WATER_SOURCE_LAYER"], C["WATER_WHERE"], touching=ocean_border(C),
                                   min_km2=C["WATER_MIN_SOURCE_KM2"], in_blocks=True)
@@ -1348,8 +1413,7 @@ def stage_water(C, force):
         land = polys_only(gpd.read_file(land_path).to_crs(crs).geometry.union_all())
         source = [p for p in shapely.get_parts(polys_only(water.intersection(land))) if not p.is_empty]
     with step("Closing gaps"):
-        close = C["WATER_CLOSE_GAPS_M"]
-        parts = _pieces(shapely.union_all(shrink_parts(buffer_parts(source, close, 5), close, 5))) if close and source else source
+        parts = close_parts(source, C["WATER_CLOSE_GAPS_M"])
     with step("Dropping small pieces, filling islands and widening"):
         min_area, min_hole, filled, kept = C["WATER_MIN_AREA_KM2"] * 1e6, C["WATER_FILL_HOLES_KM2"] * 1e6, [], []
         dropped = [p for p in parts if p.area < min_area]
@@ -1360,7 +1424,15 @@ def stage_water(C, force):
                 kept.append(Polygon(p.exterior, [h.exterior for h in holes if h.area >= min_hole]))
         # not clipped to the land again: the tiler never paints the sea, and a river that stops exactly on the coastline would leave
         # specks of land colour along its mouth
-        water = polys_only(shapely.union_all(buffer_parts(kept, C["WATER_GROW_M"], 5)))
+        parts = buffer_parts(kept, C["WATER_GROW_M"], 5)
+    if C["WATER_MIN_WIDTH_M"] and parts:
+        with step("Widening what is too narrow to print"):
+            parts = widen_narrow(parts, C["WATER_MIN_WIDTH_M"], known=2 * C["WATER_GROW_M"])
+    if C["WATER_MIN_LAND_M"] and parts:
+        with step("Filling land too narrow to print"):        # last: widening makes the land between two channels narrower
+            parts = close_parts(parts, C["WATER_MIN_LAND_M"] / 2)
+    with step("Applying hand edits"):
+        water = polys_only(shapely.union_all(parts))
         water, added, removed = apply_edits(C, "WATER_EDITS", water)
     final = [p for p in shapely.get_parts(water) if not p.is_empty]
     with step(f"Writing {out.name}"):

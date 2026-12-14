@@ -498,6 +498,27 @@ def test_stop(window, prep_tab, tmp_path):
     assert {tab.items[s.name].text(1) for s in STAGES} == {"up to date", "not used", "your own file"}
 
 
+def test_sizes_on_the_print(window, prep_tab):
+    """Sizes on the ground are shown while the file has them; the button swaps them for sizes on the print, from the nozzle until set."""
+    tab, project = prep_tab, window.project
+    select(tab, "water")
+    if "print_sizes" not in tab.buttons:                             # a project that has print sizes already
+        project.set("WATER_GROW_M", 50.0, "prep", "water")
+        tab._show_stage()
+    assert "WATER_GROW_M" in tab.fields and "WATER_GROW_MM" not in tab.fields and tab.fields["WATER_MIN_WIDTH_MM"].text() == "off"
+    window.ask = lambda *a: True
+    tab.buttons["print_sizes"].click()
+    assert "WATER_GROW_M" not in tab.fields and "print_sizes" not in tab.buttons and project.get("WATER_GROW_M", which="prep") in (None, "")
+    field = tab.fields["WATER_MIN_WIDTH_MM"]
+    assert field.text() == "from the nozzle: 0.42 mm"
+    field.setValue(0.5)
+    assert project.get("WATER_MIN_WIDTH_MM", which="prep") == 0.5
+    field.setValue(0)
+    assert field.text() == "0 mm" and project.get("WATER_MIN_WIDTH_MM", which="prep") == 0
+    field.setValue(field.minimum())
+    assert project.get("WATER_MIN_WIDTH_MM", which="prep") == ""
+
+
 def test_settings_of_the_stages(window, prep_tab):
     tab, project = prep_tab, window.project
     for s in STAGES:                                                 # looking at a stage changes nothing
