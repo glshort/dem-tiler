@@ -251,6 +251,7 @@ class GenerateTab(QWidget):
     def _switched(self, key, on, section):
         self._set(key, on, section)
         self._enable_colours()
+        self.preview.refresh()                                      # shows the connectors or not
 
     def _slot_picked(self, colour, slot):
         self._set(colour.key, slot, colour.section)

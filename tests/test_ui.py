@@ -608,7 +608,7 @@ def test_preview(window, prep_tab):
     assert view.items["ocean_border"].boundingRect().width() == pytest.approx(40_000, rel=0.01)
     tab.run()
     tab.wait(lambda: tab.idle() and not view.busy)
-    assert set(view.items) == {"ocean_border", "tile_grid", "land_mask"} and view.note.text().startswith("Grey bow-ties")
+    assert set(view.items) == {"ocean_border", "tile_grid", "land_mask"} and view.note.isHidden()
     land = view.items["land_mask"]
     assert land.boundingRect().center().y() == pytest.approx(-CENTRE[1], abs=200)         # north is up
     for name in ("dem", "water", "forest"):
@@ -639,7 +639,8 @@ def test_grid_is_checked_for_the_printer(window, prep_tab):
     tab, view, project = prep_tab, prep_tab.preview, window.project
     item = tab.items["tile_grid"]
     tab.wait(lambda: not view.busy)
-    assert item.text(1) == "your own file" and "switched off" in view.note.text() and not view.grid.connected
+    assert item.text(1) == "your own file" and not view.grid.connected
+    assert not any(b.isVisible() for b in view.items["tile_grid"].bowties)
     far = len(view.items["tile_grid"].bowties)
 
     project.set("DUAL_W_MM", 30.0)                                   # each tile is about 40 x 30 mm
@@ -653,7 +654,7 @@ def test_grid_is_checked_for_the_printer(window, prep_tab):
     assert item.text(1) == "your own file, 4 tiles do not fit the printer" and not item.icon(1).isNull()
     assert "Tile 3: " in item.toolTip(1) and "30 x 35 mm" in item.toolTip(1)
     bowties = view.items["tile_grid"].bowties
-    assert len(bowties) >= 4 >= far and view.note.isHidden()
+    assert len(bowties) >= 4 >= far and all(b.isVisible() for b in bowties)
     assert {round(max(b.path().boundingRect().width(), b.path().boundingRect().height())) for b in bowties} == {4_000}      # 8 mm at 1 : 500,000
 
     view.boxes["tile_grid"].setChecked(False)                        # out of sight: still checked
@@ -931,6 +932,11 @@ def test_settings_of_the_tiler(window, generate):
     assert project.get("LAND_BASE_FILAMENT") == 5 and tab.fields["UNMAPPED_FILAMENT"].currentData() == 5 and project.get("UNMAPPED_FILAMENT") is None
     tab.fields["MARKS_ENABLED"].setChecked(True)
     assert tab.fields["MARK_FILAMENT"].isEnabled()
+    tab.wait(lambda: not tab.preview.busy and tab.preview.grid)
+    bowties = tab.preview.items["tile_grid"].bowties
+    for on in (True, False):                                         # on the map at once
+        tab.fields["DOVETAIL_ENABLED"].setChecked(on)
+        assert bowties and all(b.isVisible() == on for b in bowties)
     tab.fields["OUTPUT_FOLDER"].setText("")
     assert project.get("OUTPUT_FOLDER") == "isle_tiles" == tab.fields["OUTPUT_FOLDER"].placeholderText()
     tab.at_once.setValue(3)

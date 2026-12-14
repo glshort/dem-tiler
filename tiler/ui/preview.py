@@ -315,14 +315,18 @@ class GridItem(ShapeItem):
             label.setPos(*t.at)
             label.setToolTip(t.why_not)
         self.bowties = []
-        pen = QPen(QColor("#000000" if grid.connected else "#8a8a8a"), 1)
+        pen = QPen(QColor("#000000"), 1)
         pen.setCosmetic(True)
         for path in grid.connectors:
             mark = QGraphicsPathItem(path, self)
             mark.setPen(pen)
-            mark.setToolTip("Bow-tie connector" if grid.connected else "A bow-tie connector would go here, but they are switched off")
+            mark.setToolTip("Bow-tie connector")
             self.bowties.append(mark)
         self.marks = None
+
+    def show_bowties(self, on):
+        for mark in self.bowties:
+            mark.setVisible(on)
 
     def mark(self, marks):
         """marks: {tag: (state, ticked)} to show the tiles as the Generate tab needs them; None: whether they fit the printer."""
@@ -509,7 +513,13 @@ class Preview(QWidget):
                     self._pool.submit(self._read, job)
             if layer.name in self.items:
                 self.items[layer.name].setVisible(box.isChecked() and not state)
+        self._show_connectors()
         self._show_note()
+
+    def _show_connectors(self):
+        """Only if they are switched on, also when that isn't saved yet."""
+        if "tile_grid" in self.items:
+            self.items["tile_grid"].show_bowties(bool(self.project.get("DOVETAIL_ENABLED")))
 
     def _file(self, layer):
         return self.project.to_path(self.project.get(layer.key)) if self.project else None
@@ -565,8 +575,6 @@ class Preview(QWidget):
             text = f"Reading {', '.join(waiting)}..."
         else:
             text = "\n".join(f"{la.label} can't be shown: {self.errors[la.name]}" for la in LAYERS if la.name in self.errors and self.boxes[la.name].isChecked())
-            if self.grid and self.grid.connectors and not self.grid.connected and self.boxes["tile_grid"].isChecked():
-                text = "\n".join(t for t in (text, "Grey bow-ties: where connectors would go. They are switched off in the Generate tab.") if t)
             if not text and not self.items and self.project:
                 text = "Nothing to show yet: run the stages, or pick your own ocean border and tile grid."
         self.note.setText(text)
@@ -679,6 +687,7 @@ class Preview(QWidget):
             self.view.scene().addItem(item)
             self.items[layer.name] = item
             self._set_extent()
+            self._show_connectors()
         if layer.name == "tile_grid":
             self.grid_checked.emit()
         self._show_note()
