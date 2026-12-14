@@ -3,7 +3,7 @@
 # SURFACE_WATER_PATH, MOUNT_POINTS_PATH,
 # OVERHANG_PATH).
 # Sizes ending in _MM and _MM2 are on the print, so they suit any map. In the water, vegetation and ice sections "" = worked out from NOZZLE_MM in
-# project.toml (the values in brackets are for a 0.4 mm nozzle, which prints lines 0.42 mm wide); set them yourself for a layer that is printed with
+# project.toml (the values in brackets are for a 0.4 mm nozzle, which prints lines 0.42 mm wide, and down to 0.25 mm with Arachne walls); set them yourself for a layer that is printed with
 # another nozzle. The same sizes can be given on the ground instead, with _M or _KM2 at the end (WATER_GROW_M = 200.0): those win.
 
 
@@ -60,7 +60,7 @@ ALL_VEG_MIN_PATCH_MM2 = ""         # drop patches and gaps smaller than this (mm
 ALL_VEG_CLOSE_GAPS_MM = ""         # close gaps up to twice this wide (mm; 0.55); 0 = none
 ALL_VEG_GROW_MM = ""               # then grow the outlines by this much (mm; 0)
 ALL_VEG_FILL_HOLES_MM2 = ""        # fill holes smaller than this (mm2; 1.4); 0 = none
-ALL_VEG_MIN_PIECE_MM2 = ""         # at the end, drop pieces smaller than this (mm2; 0.35): too small to print; 0 = keep all
+ALL_VEG_MIN_PIECE_MM2 = ""         # at the end, drop pieces smaller than this (mm2; 0.125): too small to print; 0 = keep all
 ALL_VEG_SMOOTH_PASSES = 2          # corner rounding passes (Chaikin); each one doubles the number of points; 0 = none
 ALL_VEG_EDITS = "all_veg_edits.gpkg"   # your own changes, like LAND_EDITS. Nothing is ever added outside the land mask
 
@@ -78,7 +78,7 @@ FOREST_MIN_PATCH_MM2 = ""          # drop patches and gaps smaller than this (mm
 FOREST_CLOSE_GAPS_MM = ""          # close gaps up to twice this wide (mm; 0.27); 0 = none
 FOREST_GROW_MM = ""                # then grow the outlines by this much (mm; 0.055)
 FOREST_FILL_HOLES_MM2 = ""         # fill holes smaller than this (mm2; 2.8); 0 = none
-FOREST_MIN_PIECE_MM2 = ""          # at the end, drop pieces smaller than this (mm2; 0.35): too small to print; 0 = keep all
+FOREST_MIN_PIECE_MM2 = ""          # at the end, drop pieces smaller than this (mm2; 0.125): too small to print; 0 = keep all
 FOREST_SMOOTH_PASSES = 3           # corner rounding passes (Chaikin); each one doubles the number of points; 0 = none
 FOREST_EDITS = "forest_edits.gpkg" # your own changes, like LAND_EDITS. Nothing is ever added outside the land mask
 
@@ -90,8 +90,8 @@ FOREST_EDITS = "forest_edits.gpkg" # your own changes, like LAND_EDITS. Nothing 
 [ice]
 ICE_SOURCE = ""                    # glacier polygons
 # ICE_SOURCE_LAYER = ""            # layer name inside a multi-layer gpkg; omit = first layer
-ICE_CLOSE_GAPS_MM = ""             # join glaciers across gaps up to twice this wide (mm; 0.21); 0 = none, the outlines stay exact
-ICE_MIN_AREA_MM2 = ""              # drop glaciers smaller than this (mm2; 0.35), joined ones counted as one; 0 = keep all
+ICE_CLOSE_GAPS_MM = ""             # join glaciers across gaps up to twice this wide (mm; 0.125); 0 = none, the outlines stay exact
+ICE_MIN_AREA_MM2 = ""              # drop glaciers smaller than this (mm2; 0.125), joined ones counted as one; 0 = keep all
 ICE_EDITS = "ice_edits.gpkg"       # your own changes, like LAND_EDITS. Nothing is ever added outside the land mask
 
 
@@ -112,8 +112,8 @@ WATER_CLOSE_GAPS_MM = ""           # close gaps up to twice this wide (mm; 0.16)
 WATER_MIN_AREA_MM2 = ""            # then drop pieces smaller than this (mm2; 0.44); 0 = keep all
 WATER_FILL_HOLES_MM2 = ""          # fill islands smaller than this (mm2; 0.58); 0 = none
 WATER_GROW_MM = ""                 # widen everything by this much on each side (mm; 0.105); 0 = none
-WATER_MIN_WIDTH_MM = ""            # then widen rivers narrower than this to it (mm; 0.42 = one printed line); 0 = off
-WATER_MIN_LAND_MM = ""             # and fill land between water narrower than this (mm; 0.42 = one printed line); 0 = off
+WATER_MIN_WIDTH_MM = ""            # then widen rivers narrower than this to it (mm; 0.25 = the thinnest line); 0 = off
+WATER_MIN_LAND_MM = ""             # and fill land between water narrower than this (mm; 0.25 = the thinnest line); 0 = off
 WATER_EDITS = "water_edits.gpkg"   # your own changes, like LAND_EDITS
 
 

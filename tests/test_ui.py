@@ -510,7 +510,7 @@ def test_sizes_on_the_print(window, prep_tab):
     tab.buttons["print_sizes"].click()
     assert "WATER_GROW_M" not in tab.fields and "print_sizes" not in tab.buttons and project.get("WATER_GROW_M", which="prep") in (None, "")
     field = tab.fields["WATER_MIN_WIDTH_MM"]
-    assert field.text() == "from the nozzle: 0.42 mm"
+    assert field.text() == "from the nozzle: 0.25 mm"
     field.setValue(0.5)
     assert project.get("WATER_MIN_WIDTH_MM", which="prep") == 0.5
     field.setValue(0)

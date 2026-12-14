@@ -2,11 +2,13 @@
 
 Every size has two settings in prep.toml: one on the print (..._MM, ..._MM2) and one on the ground (..._M, ..._KM2). The one on the ground wins
 if it is set. With neither, the size comes from the nozzle: so many times the width of a printed line. These numbers are the ones that worked
-for Alaska (1 : 1,860,000, 0.4 mm nozzle)."""
+for Alaska (1 : 1,860,000, 0.4 mm nozzle). What is too small to print is measured by the thinnest line instead, which takes Arachne walls
+(wall_generator in the Bambu Studio template); with classic walls, set those sizes by hand."""
 import math
 from typing import NamedTuple
 
 LINE_PER_NOZZLE = 1.05                 # a printed line is a little wider than the nozzle (0.42 mm for 0.4 mm, as in Bambu Studio)
+THIN_PER_NOZZLE = 0.625                # the thinnest line that prints reliably with Arachne walls (0.25 mm for 0.4 mm)
 
 
 class Size(NamedTuple):
@@ -14,6 +16,7 @@ class Size(NamedTuple):
     print: str                         # setting in mm or mm2
     lines: float                       # without either: times the line width (or the line width squared, for areas)
     extra: bool = False                # came later: off in a section that has sizes on the ground, so its result stays the same
+    thin: bool = False                 # `lines` counts thinnest lines, not usual ones
 
     @property
     def power(self):
@@ -24,17 +27,17 @@ def _cover(pre, res, patch, close, grow, holes):
     return (Size(f"{pre}_RES_M", f"{pre}_RES_MM", res), Size(f"{pre}_MIN_PATCH_KM2", f"{pre}_MIN_PATCH_MM2", patch),
             Size(f"{pre}_CLOSE_GAPS_M", f"{pre}_CLOSE_GAPS_MM", close), Size(f"{pre}_GROW_M", f"{pre}_GROW_MM", grow),
             Size(f"{pre}_FILL_HOLES_KM2", f"{pre}_FILL_HOLES_MM2", holes),
-            Size(f"{pre}_MIN_PIECE_KM2", f"{pre}_MIN_PIECE_MM2", 2.0, True))
+            Size(f"{pre}_MIN_PIECE_KM2", f"{pre}_MIN_PIECE_MM2", 2.0, True, True))
 
 
 SIZES = {
     "all_veg": _cover("ALL_VEG", 0.32, 1.0, 1.3, 0.0, 8.0),
     "forest": _cover("FOREST", 0.19, 0.37, 0.65, 0.13, 16.0),
-    "ice": (Size("ICE_MIN_AREA_KM2", "ICE_MIN_AREA_MM2", 2.0), Size("ICE_CLOSE_GAPS_M", "ICE_CLOSE_GAPS_MM", 0.5, True)),
+    "ice": (Size("ICE_MIN_AREA_KM2", "ICE_MIN_AREA_MM2", 2.0, False, True), Size("ICE_CLOSE_GAPS_M", "ICE_CLOSE_GAPS_MM", 0.5, True, True)),
     "water": (Size("WATER_MIN_SOURCE_KM2", "WATER_MIN_SOURCE_MM2", 25.0), Size("WATER_CLOSE_GAPS_M", "WATER_CLOSE_GAPS_MM", 0.38),
               Size("WATER_MIN_AREA_KM2", "WATER_MIN_AREA_MM2", 2.5), Size("WATER_FILL_HOLES_KM2", "WATER_FILL_HOLES_MM2", 3.3),
-              Size("WATER_GROW_M", "WATER_GROW_MM", 0.25), Size("WATER_MIN_WIDTH_M", "WATER_MIN_WIDTH_MM", 1.0, True),
-              Size("WATER_MIN_LAND_M", "WATER_MIN_LAND_MM", 1.0, True)),
+              Size("WATER_GROW_M", "WATER_GROW_MM", 0.25), Size("WATER_MIN_WIDTH_M", "WATER_MIN_WIDTH_MM", 1.0, True, True),
+              Size("WATER_MIN_LAND_M", "WATER_MIN_LAND_MM", 1.0, True, True)),
 }
 KEYS = tuple(k for sizes in SIZES.values() for s in sizes for k in (s.ground, s.print))
 
@@ -50,7 +53,7 @@ def on_ground(stage, get):
 
 def default_mm(size, nozzle_mm, ground):
     """The size on the print (mm or mm2) when neither of its settings is there. ground: see on_ground."""
-    return 0.0 if size.extra and ground else size.lines * (LINE_PER_NOZZLE * nozzle_mm) ** size.power
+    return 0.0 if size.extra and ground else size.lines * ((THIN_PER_NOZZLE if size.thin else LINE_PER_NOZZLE) * nozzle_mm) ** size.power
 
 
 def check(stage, get):

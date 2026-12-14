@@ -23,7 +23,7 @@ def test_where_a_size_comes_from():
     """On the ground, else on the print, else from the nozzle; the later sizes are off next to sizes on the ground."""
     def water(scale=1_000_000, nozzle=0.4, **values):
         return print_sizes.resolve("water", values.get, nozzle, scale)
-    assert water()["WATER_MIN_WIDTH_M"] == 420 and water(scale=500_000)["WATER_MIN_WIDTH_M"] == 210 and water(nozzle=0.2)["WATER_MIN_WIDTH_M"] == 210
+    assert water()["WATER_MIN_WIDTH_M"] == 250 and water(scale=500_000)["WATER_MIN_WIDTH_M"] == 125 and water(nozzle=0.2)["WATER_MIN_WIDTH_M"] == 125
     assert water()["WATER_MIN_SOURCE_KM2"] == pytest.approx(4.41) and water(scale=500_000)["WATER_MIN_SOURCE_KM2"] == pytest.approx(4.41 / 4, rel=1e-3)
     assert water(WATER_GROW_MM=0.3)["WATER_GROW_M"] == 300 and water(WATER_GROW_MM="")["WATER_GROW_M"] == 105
     ground = water(WATER_GROW_M=200.0, WATER_GROW_MM=0.3)
@@ -56,14 +56,14 @@ def test_close_parts():
 
 
 def test_layers_with_print_sizes(tmp_path):
-    """1 : 400,000 to 500,000, 0.4 mm nozzle: thin channels get a line's width, the thin land between them goes, specks are dropped."""
+    """1 : 400,000 to 500,000, 0.4 mm nozzle: thin channels get the thinnest line's width, the thin land between them goes, specks are dropped."""
     _, prep = make_project(tmp_path, variant="veg")
     cx, cy = CENTRE
-    lines = [box(cx - 8_000, cy + y, cx - 1_000, cy + y + 40) for y in (0, 330, 3_000)]        # two channels 290 m apart, one far off
+    lines = [box(cx - 8_000, cy + y, cx - 1_000, cy + y + 40) for y in (0, 225, 3_000)]        # two channels 185 m apart (too far for WATER_CLOSE_GAPS_MM), one far off
     gpd.GeoDataFrame({"kind": ["River"] * 3}, geometry=lines, crs=gpd.read_file(tmp_path / "lakes.gpkg").crs).to_file(tmp_path / "lakes.gpkg")
     sizes_on_the_print(prep, WATER_MIN_SOURCE_MM2=0, WATER_MIN_AREA_MM2=0, WATER_GROW_MM=0.0)
     C = load_config(prep)
-    line = 0.42 * C["SCALE"] / 1000
+    line = 0.25 * C["SCALE"] / 1000
     assert C["WATER_MIN_WIDTH_M"] == pytest.approx(line, rel=1e-3)
     out = run("tiler.core.prep_inputs", prep)
     assert "on the print: WATER_MIN_SOURCE_KM2" in out
@@ -71,7 +71,7 @@ def test_layers_with_print_sizes(tmp_path):
     strip = water.union_all().intersection(box(cx - 4_000, cy - 2_000, cx - 3_999, cy + 5_000))
     parts = sorted(shapely.get_parts(strip), key=lambda p: p.bounds[1])
     assert len(parts) == 2 and 0.99 * line <= parts[1].area <= 1.3 * line                     # the two close ones are one now
-    assert parts[0].area > 330 + line
-    min_piece = 2 * 0.42 ** 2 * (C["SCALE"] / 1000) ** 2
+    assert parts[0].area > 225 + 40 + 0.5 * line
+    min_piece = 2 * 0.25 ** 2 * (C["SCALE"] / 1000) ** 2
     assert len(forest) and forest.area.min() >= min_piece and len(ice) and ice.area.min() >= 0.99 * min_piece
     assert "Surface water: up to date" in run("tiler.core.prep_inputs", prep, "--only", "water")
