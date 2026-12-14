@@ -26,10 +26,11 @@ def grid_clip_box(cfg, bounds):
     return box(x0 - clip_m, y0 - clip_m, x1 + clip_m, y1 + clip_m)
 
 
-def load_outline(cfg, path, clip_box):
-    """Read, reproject, clip to the grid extent once, then simplify."""
+def load_outline(cfg, path, clip_box=None):
+    """Read, reproject, clip to the grid extent once (if given), then simplify."""
     g = gpd.read_file(path).to_crs(cfg.CRS).geometry.union_all()
-    g = g.intersection(clip_box)
+    if clip_box is not None:
+        g = g.intersection(clip_box)
     if cfg.SIMPLIFY_MM > 0:
         g = g.simplify(cfg.SIMPLIFY_MM * cfg.MM_TO_M, preserve_topology=True)
     return g
@@ -388,6 +389,105 @@ def place_dovetails(cfg, grid, ocean_union, ov_geom, mount_points=(), each=iter)
     return pockets, n_used, unplaced, n_edges
 
 
+# ---------------------------------------------------------------- the rounded edge where the cells end too soon
+EDGE_TOL_MM = 0.05             # cells drawn along the ocean border may miss it by this much
+EDGE_EXTRA_MM = 1.0            # an area reaches this far past the rounded edge, so only the tile outline itself cuts there
+
+
+def _polys(g):
+    """Only the polygons of an overlay's result: lines and points left where shapes touch upset the next one."""
+    return shapely.union_all([p for part in shapely.get_parts(g) for p in shapely.get_parts(part) if p.geom_type == "Polygon" and p.area > 0])
+
+
+def _thick(g, width):
+    """The parts of g that are wider than this somewhere."""
+    return shapely.union_all([p for p in shapely.get_parts(_polys(g)) if not p.buffer(-width / 2).is_empty])
+
+
+def _beside(seam_end, back, cell):
+    """The side of the line from back through seam_end, going on past it, where the cell is: a large rectangle."""
+    e, t = np.array(seam_end), np.array(seam_end) - np.array(back)
+    size = np.hypot(*t)
+    n = np.array([-t[1], t[0]])
+    c = shapely.Point(seam_end).buffer(size).intersection(cell).centroid
+    if not c.is_empty and np.dot([c.x - e[0], c.y - e[1]], n) < 0:
+        n = -n
+    return Polygon([e - 50 * t, e + 50 * t, e + 50 * t + 50 * n, e - 50 * t + 50 * n])
+
+
+def _share(cfg, overlap, a, b):
+    """The part of the overlap that goes to cell a: the edge between a and b simply goes on, straight. All of it if they share no edge."""
+    mm = cfg.MM_TO_M
+    tol = 0.02 * mm
+    near = a.boundary.intersection(b.buffer(tol))
+    lines = _line_parts(near)
+    lines = [l for l in (_line_parts(linemerge(lines)) if len(lines) > 1 else lines) if l.length > 4 * tol]
+    mine = []
+    for part in shapely.get_parts(overlap):
+        ends = []
+        for line in lines:
+            back = min(1.0 * mm, line.length / 2)
+            for l in (line, shapely.reverse(line)):
+                # a little before the end: there the line already follows the corner
+                ends.append((shapely.Point(l.coords[0]).distance(part), l.interpolate(1.5 * tol).coords[0], l.interpolate(1.5 * tol + back).coords[0]))
+        gap, end, back = min(ends, default=(np.inf, None, None))
+        mine.append(_polys(part.intersection(_beside(end, back, a))) if gap < 2 * EDGE_EXTRA_MM * mm else part)
+    return shapely.union_all(mine)
+
+
+def tile_areas(cfg, grid, ocean):
+    """{row of the grid: the area its tile may fill}: the cell itself and, where it ends too close to the ocean border for the rounded edge
+    (bullnose), the room for that edge. Edges shared with another tile stay where they are. Cells that reach far enough are returned as they are."""
+    areas = dict(grid.geometry.items())
+    if not cfg.BULLNOSE_ENABLED:
+        return areas
+    mm = cfg.MM_TO_M
+    reach, tol = bullnose_levels(cfg)[1] * mm, EDGE_TOL_MM * mm
+    sea = {i: c.intersection(ocean) for i, c in areas.items() if c is not None and not c.is_empty}
+    sea = {i: g for i, g in sea.items() if g.area > 0}                  # the others have no tile
+    if not sea:
+        return areas
+    cells = shapely.union_all([areas[i] for i in sea])
+    unprinted = ocean.difference(cells).buffer(-tol, join_style=2).buffer(tol, join_style=2)      # the map goes on there, so a tile ends straight at its cell
+    inside = shapely.union_all([ocean.buffer(-tol), cells])
+    lost = _thick(ocean.buffer(reach, join_style=1).difference(inside).difference(unprinted.buffer(reach + tol)), 2 * tol)
+    if lost.is_empty:
+        return areas
+    far = reach + EDGE_EXTRA_MM * mm
+    room = ocean.buffer(far, join_style=1).difference(inside).difference(unprinted)
+    beside = unprinted.buffer(far + tol, join_style=1)
+    more = {}
+    for i, g in sea.items():
+        near = g.buffer(far, join_style=1)
+        if near.intersects(lost) and not _thick(g.buffer(reach, join_style=1).intersection(lost), 2 * tol).is_empty:
+            more[i] = _polys(room.intersection(near))
+            overlap = _polys(more[i].intersection(beside))
+            if not overlap.is_empty:
+                more[i] = _polys(more[i].difference(_polys(overlap.difference(_share(cfg, overlap, areas[i], unprinted)))))
+    rows = list(more)
+    for n, i in enumerate(rows):
+        for j in rows[n + 1:]:
+            overlap = _thick(more[i].intersection(more[j]), 1e-3 * mm)
+            if not overlap.is_empty:
+                to_i = _share(cfg, overlap, areas[i], areas[j])
+                more[i] = _polys(more[i].difference(_polys(overlap.difference(to_i))))
+                more[j] = _polys(more[j].difference(to_i))
+    for i, g in more.items():
+        cell = areas[i]
+        parts = [p for p in shapely.get_parts(g) if p.distance(cell) < tol]
+        # rounded to 0.0001 mm: no hair-thin leftovers where the pieces meet
+        areas[i] = shapely.set_precision(shapely.union_all([shapely.make_valid(cell), *parts]), 1e-4 * mm)
+    return areas
+
+
+def unprinted_parts_mm2(cfg, grid, ocean):
+    """Size of each part of the ocean border that lies in no cell, the largest first."""
+    tol = EDGE_TOL_MM * cfg.MM_TO_M
+    cells = shapely.union_all([c for c in grid.geometry if c is not None and not c.is_empty])
+    parts = [p for p in shapely.get_parts(ocean.difference(cells)) if not p.buffer(-tol).is_empty]
+    return sorted((p.area / cfg.MM_TO_M ** 2 for p in parts), reverse=True)
+
+
 # ---------------------------------------------------------------- the whole grid, before building
 class GridCheck(NamedTuple):
     fits: dict                     # {row of the grid: True, False, or None for a cell the tiler leaves out, outside the ocean border}
@@ -404,8 +504,9 @@ def check_grid(cfg, grid, ocean_path):
     bed_w, bed_d = template_bed_size(tpl, cfg.BED_W_MM, cfg.BED_D_MM)
     tower = tower_box(cfg, tpl)
     fits, why = {}, {}
-    for i, cell in grid.geometry.items():
-        tile = None if cell is None or cell.is_empty else shapely.convex_hull(outline.intersection(cell))
+    for i, area in tile_areas(cfg, grid, ocean).items():
+        empty = area is None or area.is_empty or ocean.intersection(area).is_empty
+        tile = None if empty else shapely.convex_hull(outline.intersection(area))
         if tile is None or tile.geom_type != "Polygon":
             fits[i] = None
             continue

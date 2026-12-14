@@ -47,7 +47,8 @@ from tiler.core import common
 from tiler.core.common import crs_label, file_bytes_id, map_extent_m, utf8_output, vector_id
 from tiler.core.config import load_config
 from tiler.core.layout import (BULLNOSE_ANGLE_DEG, _rot_bounds, _rot_cs, _tpl_values, best_plate_angle, bullnose_levels, dovetail_sizes, dual_zone_x,
-                               grid_clip_box, load_mount_points, load_outline, mount_circles, place_dovetails, template_bed_size, tower_box)
+                               grid_clip_box, load_mount_points, load_outline, mount_circles, place_dovetails, template_bed_size, tile_areas, tower_box,
+                                unprinted_parts_mm2)
 from tiler.core import layout
 
 # ---------------------------------------------------------------- console output
@@ -308,6 +309,7 @@ class Job:
     grid: object = None                                    # tile grid (GeoDataFrame in cfg.CRS)
     ocean_union: object = None                             # ocean border polygon (projected metres, like everything below)
     outline_union: object = None                           # tile outline: the ocean border, grown by the bullnose if it is on
+    areas: dict = None                                     # {row: what its tile may fill}: the grid cell, and room for the bullnose where that ends too soon
     id_field: object = None                                # grid column holding the tile ID, or None
     tile_tags: dict = field(default_factory=dict)          # tile index -> file stem
     landmask_by_tile: dict = field(default_factory=dict)   # tile index -> land-mask polygons near that tile cell; a tile missing from it has no land
@@ -1429,7 +1431,7 @@ def build_templates(cfg, job, ov, pockets, key_groups):
                 skipped.append(job.tile_tags[idx])
                 continue
             n_holes += len(holes)
-        tile_poly = cell.intersection(job.outline_union)               # the tile's own footprint (bullnose skirt included) decides its orientation
+        tile_poly = job.areas[idx].intersection(job.outline_union)               # the tile's own footprint (bullnose skirt included) decides its orientation
         minx, miny, _, _ = (tile_poly if not tile_poly.is_empty else area).bounds
         foot_mm = to_local_mm(cfg, polys_only(tile_poly if not tile_poly.is_empty else area), minx, miny)
         rot, _ = min_mbr_frame(foot_mm)                            # same turn as the matching tile, so they line up
@@ -2077,10 +2079,11 @@ def _process_tile(cfg, job, idx):
     row = job.grid.loc[idx]
     if row.geometry is None or row.geometry.is_empty:
         return ("skip", tag, "empty grid cell", [], [])
-    ocean_poly = row.geometry.intersection(job.ocean_union)   # inside the ocean border: terrain, flat back, marks
+    area = job.areas[idx]
+    ocean_poly = area.intersection(job.ocean_union)   # inside the ocean border: terrain, flat back, marks
     if ocean_poly.is_empty:
         return ("skip", tag, "no ocean in tile", [], [])
-    tile_poly = row.geometry.intersection(job.outline_union)  # whole tile: ocean border + the bullnose skirt grown out from it
+    tile_poly = area.intersection(job.outline_union)  # whole tile: ocean border + the bullnose skirt grown out from it
 
     minx, miny, maxx, maxy = tile_poly.bounds
     with rasterio.open(cfg.DEM_PATH) as src:
@@ -2127,7 +2130,7 @@ def _process_tile(cfg, job, idx):
     label = tile_label(job, idx)
 
     cutters = []
-    tile_area = row.geometry.buffer(1.0 * cfg.MM_TO_M, join_style=2)   # grown 1 mm: cuts never sit coplanar with a tile wall
+    tile_area = area.buffer(1.0 * cfg.MM_TO_M, join_style=2)   # grown 1 mm: cuts never sit coplanar with a tile wall
 
     # full bullnose grown out from the ocean border (top edge on the border); off -> the clip prism leaves a plain vertical wall on the ocean border
     if cfg.BULLNOSE_ENABLED:
@@ -2277,6 +2280,14 @@ def input_ids(cfg):
     return {key: (file_bytes_id if key == "DEM_PATH" else vector_id)(path) if path else None for key, path in input_files(cfg).items()}
 
 
+def _edge_grows_past_cells(cfg):
+    if not cfg.BULLNOSE_ENABLED:
+        return False
+    grid = gpd.read_file(cfg.GRID_PATH).to_crs(cfg.CRS)
+    areas = tile_areas(cfg, grid, load_outline(cfg, cfg.OCEAN_PATH, grid_clip_box(cfg, grid.total_bounds)))
+    return any(areas[i] is not cell for i, cell in grid.geometry.items())
+
+
 def tile_signature(cfg):
     """Fingerprint of everything the shape and the colours of the tiles depend on; a tile built with another one is out of date."""
     parts = (cfg.BELOW_SEA_LAYER_PROFILE, cfg.LAYER_HEIGHT_ABOVE_SEA_MM, "bullnose-outward-v2", cfg.BULLNOSE_ENABLED, cfg.MARK_FILAMENT, cfg.PAINT_SPLIT_MIN_EDGE_MM, "no-paint-rules-v1", cfg.LAND_MODIFIER_ENABLED, cfg.LAND_TOP_PATTERN, cfg.LAND_BASE_FILAMENT, "land-base-v1", "stone-paint-v1", cfg.LAND_WALL_SEQUENCE, cfg.MODIFIER_ABOVE_SEA_MM, cfg.MODIFIER_PAD_MM, cfg.SEA_THRESHOLD_M, cfg.OUTPUT_FORMAT, cfg.SEA_COLOR, cfg.MARKS_ENABLED, cfg.TILE_ID_FIELD, cfg.MARK_DEPTH_MM, cfg.MOUNT_HOLE_DIAMETER_MM, cfg.MOUNT_HOLE_DEPTH_MM, cfg.TEMPLATES_MOUNT_HOLE_DIAMETER_MM, "mount-holes-v1", cfg.GLACIER_FILAMENT, "glacier-paint-v2", cfg.SURFACE_WATER_FILAMENT, "surface-water-v2", cfg.PAINT_LEAF_MM, cfg.PAINT_MAX_DEPTH, cfg.SURFACE_WATER_MIN_WIDTH_MM, "paint-tree-v1", cfg.MIN_LAND_ELEV_M, "land-mask-v1", cfg.UNMAPPED_FILAMENT, "unmapped-paint-v1", cfg.WALL_COLOR_DEPTH_MM, "wall-colour-v2", "coast-wall-v1", "land-fill-v1", LAND_FILL_RINGS, cfg.SURFACE_ICE_FILAMENT, cfg.ALL_VEG_FILAMENT, cfg.FOREST_FILAMENT, "veg-paint-v1", "tile-settings-v1", "paint-cut-v2", cfg.ID_TEXT_HEIGHT_MM, cfg.ARROW_LENGTH_MM,
@@ -2285,6 +2296,8 @@ def tile_signature(cfg):
                 cfg.DOVETAIL_HEIGHT_MM, cfg.DOVETAIL_CLEARANCE_MM, cfg.DOVETAIL_EDGE_MARGIN_MM, cfg.DOVETAIL_TWO_KEY_RATIO, cfg.DOVETAIL_TWO_KEY_INSET, BULLNOSE_ANGLE_DEG, cfg.STEP, cfg.SCALE, cfg.CRS.to_wkt(), cfg.BASE_MM, cfg.VERT_EXAG, cfg.COAST_STEP_MM,
                 cfg.BULLNOSE_ROWS, cfg.FILLET_PAD_MM, cfg.SIMPLIFY_MM, cfg.FLAT_TOL_MM,
                 cfg.MAX_MERGE_CELLS, cfg.BAMBU_SEA_FILAMENT, cfg.VARIABLE_LAYER_HEIGHT, input_ids(cfg))
+    if _edge_grows_past_cells(cfg):                        # only then do the tiles differ from those of earlier versions
+        parts += ("bullnose-past-cells-v1",)
     return hashlib.sha256(repr(parts).encode("utf-8", "replace")).hexdigest()
 
 
@@ -2470,14 +2483,15 @@ def build(cfg, rebuild=False, tiles=None):
         if cfg.BULLNOSE_ENABLED:
             _skirt_mm = bullnose_levels(cfg)[1]
             job.outline_union = job.ocean_union.buffer(_skirt_mm * cfg.MM_TO_M, join_style=1)
-            _uncovered = job.outline_union.difference(job.ocean_union).difference(job.grid.geometry.union_all())
-            _unc_mm2 = _uncovered.area / cfg.MM_TO_M ** 2
             detail(f"Bullnose: grows {_skirt_mm:.2f} mm out from the ocean border (its top edge sits on the border)")
-            if _unc_mm2 > 0.01:
-                warn(f"{_unc_mm2:,.1f} mm2 of the bullnose skirt lies outside every grid cell and is lost there; "
-                     f"extend the grid cells at least {_skirt_mm:.2f} mm past the ocean border")
         else:
             job.outline_union = job.ocean_union
+        job.areas = tile_areas(cfg, job.grid, job.ocean_union)
+        _left = unprinted_parts_mm2(cfg, job.grid, load_outline(cfg, cfg.OCEAN_PATH))
+        if _left:
+            _sizes = ", ".join(f"{a:,.0f}" for a in _left[:5]) + (", ..." if len(_left) > 5 else "")
+            warn(f"{len(_left)} part{'s' if len(_left) > 1 else ''} of the ocean border ({_sizes} mm2) in no grid cell: not printed. "
+                 f"Add cells there to print {'them' if len(_left) > 1 else 'it'}")
 
     job.unmapped_by_tile = {}
     _unm = None

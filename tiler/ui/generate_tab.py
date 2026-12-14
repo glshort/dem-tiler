@@ -43,7 +43,7 @@ PAINTS = (
 SWITCHES = (                       # (setting, section, text, help)
     ("DOVETAIL_ENABLED", "dovetail", "Bow-tie connectors", "Pockets in the back along shared edges, and a file with the keys to print"),
     ("MARKS_ENABLED", "marks", "Number and north arrow on the back", "Set into the flat back, in a colour of their own"),
-    ("BULLNOSE_ENABLED", "top_edge", "Rounded outer edge", "Grows a little out from the ocean border; the tile grid has to reach that far"),
+    ("BULLNOSE_ENABLED", "top_edge", "Rounded outer edge", "Grows a little out from the ocean border, also past the edge of the tile grid"),
 )
 
 

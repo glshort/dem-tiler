@@ -258,7 +258,7 @@ MARK_SEARCH_STEP_MM = 1.0          # position search resolution
 # offset ring of the border, cut with a sloped cutter, so the model itself is smooth-faceted with no stairs.
 # The bullnose is ADDED outside the ocean border: the tiles grow outward by the bullnose depth (BASE_MM = 10 -> ~2.07 mm) and the arc's
 # top edge lies exactly on the ocean border. The added skirt is flat at sea level, so land that runs off the map edge stops in a vertical
-# cliff on the border. Grid cells must reach at least that far past the border (the script warns if they don't).
+# cliff on the border. It also grows past grid cells that end on the border or just outside it.
 [top_edge]
 BULLNOSE_ENABLED = false            # false = no bullnose: plain vertical outer wall exactly on the ocean border (the settings below are then ignored); omit = true
 BULLNOSE_ROWS = 10                 # facets across the whole bullnose, half above and half below mid-height (odd numbers round up to even); 2..40

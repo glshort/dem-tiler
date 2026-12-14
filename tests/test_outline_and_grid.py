@@ -1,14 +1,18 @@
 """The ocean border and the tile grid: their geometry on simple shapes, and a map made without any of its own."""
+from types import SimpleNamespace
+
 import geopandas as gpd
 import numpy as np
 import pytest
 import shapely
+import trimesh
 from shapely.geometry import LineString, Point, Polygon, box
 
 from synthetic import CENTRE, CRS, make_project
 from test_pipeline import run
 from tiler.core.build_tiles import build
 from tiler.core.config import load_config
+from tiler.core.layout import bullnose_levels, check_grid, tile_areas, unprinted_parts_mm2
 from tiler.core.outline import map_outline
 from tiler.core.tile_grid import largest_tile_mm, make_grid
 
@@ -167,3 +171,64 @@ def test_growing_in_pieces_gives_the_same_shape(monkeypatch, tmp_path):
         monkeypatch.setattr(prep, "READ_FEATURES", n)
         read.append(prep.read_union(path, CRS, where="kind = 'b'", min_km2=0.5))
     assert read[0][1] == 4 and all(n == 4 and g.equals_exact(read[0][0]) for g, n in read)
+
+
+# ---------------------------------------------------------------- the rounded edge and the cells
+MM = 500.0                         # metres per mm of print
+SEA = box(0, 0, 40_000, 30_000)
+
+
+def quarters(past):
+    """Four cells of SEA that reach this many metres past it."""
+    xs, ys = (-past, 20_000, 40_000 + past), (-past, 15_000, 30_000 + past)
+    return [box(xs[i], ys[j], xs[i + 1], ys[j + 1]) for j in (0, 1) for i in (0, 1)]
+
+
+def tiles_of(cells, ocean=SEA, on=True):
+    cfg = SimpleNamespace(BULLNOSE_ENABLED=on, BASE_MM=10.0, BULLNOSE_ROWS=10, MM_TO_M=MM)
+    grid = gpd.GeoDataFrame(geometry=cells, crs=CRS)
+    outline = ocean.buffer(bullnose_levels(cfg)[1] * MM, join_style=1) if on else ocean
+    areas = tile_areas(cfg, grid, ocean)
+    return [areas[i].intersection(outline) for i in grid.index], [areas[i] is c for i, c in grid.geometry.items()], unprinted_parts_mm2(cfg, grid, ocean)
+
+
+def test_rounded_edge_grows_past_the_cells():
+    """The tiles are the same wherever the cells end, on the border or far past it; the edges between them just go on."""
+    far, untouched, _ = tiles_of(quarters(2_500))
+    assert all(untouched)
+    for past in (0, 250, -10):                                       # on the border, half a mm past it, drawn a hair too small
+        tiles, _, left = tiles_of(quarters(past))
+        assert not left
+        for a, b in zip(tiles, far):
+            assert a.is_valid and a.geom_type == "Polygon" and a.symmetric_difference(b).area < 1e-3 * MM ** 2
+    assert all(tiles_of(quarters(0), on=False)[1])                   # no rounded edge: the cells as they are
+
+
+def test_rounded_edge_where_the_map_goes_on():
+    """Straight cuts where the next part of the map has no cell, and that part is reported, like an island without one."""
+    tiles, _, left = tiles_of(quarters(0)[::2])
+    whole = [t.intersection(box(-9e3, -9e3, 20_000, 9e4)) for t in tiles_of(quarters(2_500))[0][::2]]
+    for a, b in zip(tiles, whole):
+        assert a.symmetric_difference(b).area < 0.05 * MM ** 2
+    assert left == pytest.approx([2_400])
+    island = box(45_000, 0, 50_000, 5_000)
+    tiles, _, left = tiles_of(quarters(0), SEA.union(island))
+    assert left == pytest.approx([100]) and not any(t.intersects(island) for t in tiles)
+
+
+def test_tiles_with_cells_on_the_border(tmp_path, capsys):
+    """Built and checked for the plate as if the cells reached past the border."""
+    made = {}
+    for name, past in (("far", 2_500), ("on", 0)):
+        path, _ = make_project(tmp_path / name, variant="stl", overrides={"top_edge": {"BULLNOSE_ENABLED": True}, "marks": {"MARKS_ENABLED": False}})
+        run("tiler.core.prep_inputs", tmp_path / name / "prep.toml")
+        gpd.GeoDataFrame({"tile_id": [1, 2, 3, 4]}, geometry=quarters(past), crs=CRS).to_file(tmp_path / name / "tiles.gpkg", driver="GPKG")
+        cfg = load_config(path)
+        build(cfg)
+        out = capsys.readouterr().out
+        assert "4 built" in out and "WARNING" not in out and "WATERTIGHT" not in out, out
+        made[name] = [trimesh.load(f) for f in sorted((tmp_path / name / "tiles").glob("tile_*.stl"))]
+        assert all(check_grid(cfg, gpd.read_file(cfg.GRID_PATH), cfg.OCEAN_PATH).fits.values())
+    assert len(made["on"]) == 4
+    for a, b in zip(made["on"], made["far"]):
+        assert np.allclose(a.extents, b.extents, atol=2e-3) and a.volume == pytest.approx(b.volume, rel=1e-4)
