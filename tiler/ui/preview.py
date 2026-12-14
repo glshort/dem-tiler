@@ -6,6 +6,7 @@ import shutil
 import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from fractions import Fraction
 from pathlib import Path
 from typing import NamedTuple
 
@@ -14,8 +15,8 @@ import numpy as np
 import rasterio
 import shapely
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QTransform
-from PySide6.QtWidgets import (QCheckBox, QGraphicsPathItem, QGraphicsPixmapItem, QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView,
+from PySide6.QtGui import QBrush, QColor, QImage, QMouseEvent, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QTransform
+from PySide6.QtWidgets import (QCheckBox, QGraphicsItem, QGraphicsPixmapItem, QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView,
                                QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget)
 from rasterio.enums import Resampling
 from rasterio.vrt import WarpedVRT
@@ -26,6 +27,10 @@ from tiler.core.common import parse_crs, tile_id_column, tile_label
 # finest of these steps (parts of the layer's longer side) that leaves few enough points to draw quickly
 EXACT_POINTS, MAX_POINTS, DETAIL = 150_000, 400_000, (200_000, 50_000, 5_000)
 RASTER_PIXELS = 1600
+# Filled layers are drawn in blocks: the time Qt takes grows much faster than the number of points in a shape, and blocks out of sight are skipped.
+# A block is halved until it has this few points or is this small; blocks overlap a little, or hairlines would show between them (parts of the
+# layer's longer side)
+BLOCK_POINTS, BLOCK_MIN, BLOCK_OVERLAP = 4_000, 1 / 40, 1 / 500
 
 
 class Layer(NamedTuple):
@@ -62,38 +67,60 @@ def _path(polygons):
     return out
 
 
+def _polygons(shapes):
+    p = shapely.get_parts(shapely.get_parts(shapes))                 # twice: a collection can hold multipolygons
+    return p[(shapely.get_type_id(p) == 3) & ~shapely.is_empty(p)]
+
+
+def _blocks(polygons, x, y, side, least, overlap):
+    """The polygons cut into the blocks of the square at x, y: one array of polygons for each block that has any."""
+    if not len(polygons):
+        return
+    if side / 2 < least or shapely.get_num_coordinates(polygons).sum() <= BLOCK_POINTS:
+        yield polygons
+        return
+    half, b = side / 2, shapely.bounds(polygons)
+    for x0, y0 in ((x, y), (x + half, y), (x, y + half), (x + half, y + half)):
+        r = x0 - overlap, y0 - overlap, x0 + half + overlap, y0 + half + overlap
+        near = (b[:, 0] < r[2]) & (b[:, 2] > r[0]) & (b[:, 1] < r[3]) & (b[:, 3] > r[1])
+        yield from _blocks(_polygons(shapely.clip_by_rect(polygons[near], *r)), x0, y0, half, least, overlap)
+
+
 def _simplified(shapes, size):
-    def parts(g):
-        p = shapely.get_parts(g)
-        return p[(shapely.get_type_id(p) == 3) & ~shapely.is_empty(p)]
     points = shapely.get_num_coordinates(shapes).sum()
     if points <= EXACT_POINTS:
-        return parts(shapes)
+        return _polygons(shapes)
     for steps in DETAIL[int(points > 5 * MAX_POINTS):]:                  # a big layer never gets away with the finest one, and trying takes seconds
-        out = parts(shapely.simplify(shapes, size / steps, preserve_topology=False))
+        out = _polygons(shapely.simplify(shapes, size / steps, preserve_topology=False))
         if shapely.get_num_coordinates(out).sum() <= MAX_POINTS:
             break
     return out
 
 
-def read_vector(path, crs, id_field=None, labels=False):
-    """(painter path, [(x, y, text)]) of a polygon file."""
+def read_vector(path, crs, id_field=None, labels=False, whole=False):
+    """([painter path of each block], [(x, y, text)]) of a polygon file. whole: one block, for layers with an outline, which would show the cuts."""
     gdf = gpd.read_file(path)
     if gdf.crs is None:
         raise ValueError("the file has no projection")
     gdf = gdf.to_crs(crs)
     good = gdf[gdf.geometry.notna() & ~gdf.geometry.is_empty]
     if good.empty:
-        return QPainterPath(), []
+        return [], []
     x0, y0, x1, y1 = good.total_bounds
-    parts = _simplified(np.asarray(good.geometry.values), max(x1 - x0, y1 - y0))
+    size = max(x1 - x0, y1 - y0)
+    parts = _simplified(np.asarray(good.geometry.values), size)
+    if whole:
+        blocks = [parts]
+    else:
+        bad = ~shapely.is_valid(parts)                               # after simplifying; cutting needs valid ones
+        blocks = _blocks(_polygons(np.where(bad, shapely.make_valid(parts), parts)), x0, y0, size, size * BLOCK_MIN, size * BLOCK_OVERLAP)
     texts = []
     if labels:
         column = tile_id_column([c for c in gdf.columns if c != gdf.geometry.name], id_field)
         for i, g in good.geometry.items():
             at = g.representative_point() if not g.contains(g.centroid) else g.centroid
             texts.append((at.x, -at.y, tile_label(None if column is None else gdf.at[i, column], i)))
-    return _path(shapely.normalize(parts)), texts                   # outer and inner rings the opposite way round, so holes stay open
+    return [_path(shapely.normalize(b)) for b in blocks], texts      # outer and inner rings the opposite way round, so holes stay open
 
 
 def read_terrain(path, crs):
@@ -150,6 +177,35 @@ def _swatch(layer, state="", angle=0):
 
 
 # ---------------------------------------------------------------- map
+class ShapeItem(QGraphicsItem):
+    """A layer of polygons; draws only the blocks in sight."""
+
+    def __init__(self, blocks, brush, pen):
+        super().__init__()
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemUsesExtendedStyleOption)            # for exposedRect
+        self.blocks = [(path.boundingRect(), path) for path in blocks]
+        self.brush, self.pen = brush, pen
+        self.bounds = QRectF()
+        for rect, _path_ in self.blocks:
+            self.bounds = self.bounds.united(rect)
+
+    def boundingRect(self):
+        return self.bounds
+
+    def paint(self, painter, option, widget=None):
+        edge = 2 / painter.worldTransform().m11()                   # lines and smooth edges reach a little outside
+        rects = [option.exposedRect]
+        if widget is not None and widget.parent().exposed:          # the strips a drag uncovers; exposedRect is the rectangle around them all
+            to_item = painter.worldTransform().inverted()[0]
+            rects = [to_item.mapRect(r) for r in widget.parent().exposed]
+        seen = [r.adjusted(-edge, -edge, edge, edge) for r in rects]
+        painter.setBrush(self.brush)
+        painter.setPen(self.pen)
+        for rect, path in self.blocks:
+            if any(rect.intersects(r) for r in seen):
+                painter.drawPath(path)
+
+
 class MapView(QGraphicsView):
     """Drag to move, wheel to zoom."""
 
@@ -163,7 +219,8 @@ class MapView(QGraphicsView):
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setBackgroundBrush(QColor("#ffffff"))
         self.setMinimumHeight(140)
-        self.extent, self.fitted = QRectF(), True
+        self.extent, self.fitted, self._grip = QRectF(), True, QPointF()
+        self.exposed = []                                           # what is being painted, for the layers
 
     def fit(self):
         self.fitted = True
@@ -171,6 +228,11 @@ class MapView(QGraphicsView):
             e = self.extent
             self.setSceneRect(e.adjusted(-e.width(), -e.height(), e.width(), e.height()))       # room to move around
             self.fitInView(e.adjusted(-e.width() * 0.02, -e.height() * 0.02, e.width() * 0.02, e.height() * 0.02), Qt.AspectRatioMode.KeepAspectRatio)
+
+    def paintEvent(self, event):
+        self.exposed = [QRectF(r) for r in event.region()]
+        super().paintEvent(event)
+        self.exposed = []
 
     def wheelEvent(self, event):
         steps = event.angleDelta().y() / 120
@@ -183,8 +245,18 @@ class MapView(QGraphicsView):
         self.scale(factor, factor)
 
     def mousePressEvent(self, event):
-        self.fitted = False
+        self.fitted, self._grip = False, event.position()
         super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        """On a screen scaled to 150% the map is moved by an even number of points at a time, and so on: whole pixels. Then Qt moves the picture and
+        draws only what is new; by half a pixel it would have to draw everything again."""
+        step = Fraction(self.devicePixelRatioF()).limit_denominator(4).denominator
+        if event.buttons() & Qt.MouseButton.LeftButton and step > 1:
+            d = event.position() - self._grip
+            at = self._grip + QPointF(round(d.x() / step) * step, round(d.y() / step) * step)
+            event = QMouseEvent(event.type(), at, event.globalPosition(), event.button(), event.buttons(), event.modifiers())
+        super().mouseMoveEvent(event)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -360,7 +432,7 @@ class Preview(QWidget):
                                 if p.exists():
                                     shutil.copyfile(p, os.path.join(tmp, p.name))
                         path = Path(tmp) / path.name
-                    result = read_terrain(path, crs) if layer.name == "dem" else read_vector(path, crs, id_field, layer.name == "tile_grid")
+                    result = read_terrain(path, crs) if layer.name == "dem" else read_vector(path, crs, id_field, layer.name == "tile_grid", bool(layer.line))
         except Exception as e:
             error = str(e) or type(e).__name__
         try:
@@ -397,11 +469,9 @@ class Preview(QWidget):
             item.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
             item.setTransform(QTransform(extra.width() / shape.width(), 0, 0, extra.height() / shape.height(), extra.x(), extra.y()))
             return item
-        item = QGraphicsPathItem(shape)
-        item.setBrush(QBrush(QColor(layer.fill)) if layer.fill else QBrush(Qt.BrushStyle.NoBrush))
         pen = QPen(QColor(layer.line), 1.5) if layer.line else QPen(Qt.PenStyle.NoPen)
         pen.setCosmetic(True)                                       # as thick at every zoom
-        item.setPen(pen)
+        item = ShapeItem(shape, QBrush(QColor(layer.fill)) if layer.fill else QBrush(Qt.BrushStyle.NoBrush), pen)
         for x, y, text in extra:
             label = QGraphicsSimpleTextItem(text, item)
             label.setFlag(QGraphicsSimpleTextItem.GraphicsItemFlag.ItemIgnoresTransformations)

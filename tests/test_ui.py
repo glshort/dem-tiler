@@ -10,10 +10,11 @@ import geopandas as gpd
 import numpy as np
 import pytest
 import shapely
-from PySide6.QtCore import QSettings
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSettings, Qt
+from PySide6.QtGui import QBrush, QColor, QImage, QMouseEvent, QPainter, QPen
+from PySide6.QtWidgets import QApplication, QGraphicsScene
 
-from synthetic import CENTRE, ROOT, make_project, tomllib
+from synthetic import CENTRE, CRS, ROOT, make_project, tomllib
 from tiler.core import prep_inputs
 from tiler.core.config import load_config, read_toml
 from tiler.core.prep_inputs import load_config as load_prep_config
@@ -500,6 +501,56 @@ def test_preview_is_exact_where_it_can_be(monkeypatch):
     assert len(fine.exterior.coords) < 2_000 and ring.symmetric_difference(fine).area < 2 * np.pi * 1e6 * 10
     monkeypatch.setattr(preview, "MAX_POINTS", 150)
     assert len(preview._simplified(np.array([ring]), 2_000_000)[0].exterior.coords) <= 150
+
+
+def test_preview_blocks_show_no_cuts(app, monkeypatch, tmp_path):
+    """Layers are cut into blocks to draw them quickly: the picture is the same as in one piece, holes and all, whole or zoomed in."""
+    rng = np.random.default_rng(1)
+    land = shapely.Point(0, 0).buffer(100_000, quad_segs=2_000)
+    holes = shapely.union_all([shapely.Point(*p).buffer(4_000) for p in rng.uniform(-70_000, 70_000, (60, 2))])
+    path = tmp_path / "land.gpkg"
+    gpd.GeoDataFrame(geometry=[land.difference(holes)], crs=CRS).to_file(path, driver="GPKG")
+    monkeypatch.setattr(preview, "BLOCK_POINTS", 300)
+    pen, brush = QPen(Qt.PenStyle.NoPen), QBrush(QColor("#000000"))
+    items = [preview.ShapeItem(preview.read_vector(path, CRS, whole=whole)[0], brush, pen) for whole in (True, False)]
+    assert len(items[0].blocks) == 1 and len(items[1].blocks) > 50 and items[0].bounds == items[1].bounds
+    for part in (items[0].bounds.adjusted(-100_000, -100_000, 100_000, 100_000), items[0].bounds, QRectF(-30_000, -30_000, 40_000, 40_000)):
+        pictures = []
+        for item in items:
+            scene, image = QGraphicsScene(), QImage(300, 300, QImage.Format.Format_Grayscale8)
+            scene.addItem(item)
+            image.fill(255)
+            painter = QPainter(image)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            scene.render(painter, QRectF(0, 0, 300, 300), part)
+            painter.end()
+            scene.removeItem(item)
+            pictures.append(np.frombuffer(image.constBits(), np.uint8).reshape(300, image.bytesPerLine())[:, :300].astype(int))
+        off = np.abs(pictures[0] - pictures[1])
+        assert pictures[0].min() == 0 and (off > 40).mean() < 0.002 and off[pictures[0] == 0].max() < 20      # nothing shines through
+
+
+def test_preview_is_dragged_by_whole_pixels(app, monkeypatch):
+    view = preview.MapView()
+    view.resize(400, 300)
+    view.extent = QRectF(0, 0, 1_000, 1_000)
+    view.fit()
+    view.scale(3, 3)
+    bar = view.horizontalScrollBar()
+
+    def drag(ratio):
+        monkeypatch.setattr(view, "devicePixelRatioF", lambda: ratio)
+        values = [bar.value()]
+        for kind, x in [("Press", 200)] + [("Move", 200 - i) for i in range(1, 30)] + [("Release", 171)]:
+            left, none = Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton
+            at = QPointF(x, 100)
+            event = QMouseEvent(getattr(QEvent.Type, f"MouseButton{kind}" if kind != "Move" else "MouseMove"), at, at, none if kind == "Move" else left,
+                                none if kind == "Release" else left, Qt.KeyboardModifier.NoModifier)
+            {"Press": view.mousePressEvent, "Move": view.mouseMoveEvent, "Release": view.mouseReleaseEvent}[kind](event)
+            values.append(bar.value())
+        return values[-1] - values[0], {b - a for a, b in zip(values, values[1:])}
+    assert drag(1.0) == (29, {0, 1}) and drag(2.0) == (29, {0, 1})
+    assert drag(1.5) == (28, {0, 2}) and drag(1.25) == (28, {0, 4})
 
 
 def test_preview_follows_a_run(window, prep_tab):
