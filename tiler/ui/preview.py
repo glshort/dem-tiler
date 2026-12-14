@@ -15,8 +15,8 @@ import numpy as np
 import rasterio
 import shapely
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QImage, QMouseEvent, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QTransform
-from PySide6.QtWidgets import (QApplication, QCheckBox, QGraphicsItem, QGraphicsPathItem, QGraphicsPixmapItem, QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView,
+from PySide6.QtGui import QBrush, QColor, QFont, QImage, QMouseEvent, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QTransform
+from PySide6.QtWidgets import (QApplication, QCheckBox, QGraphicsItem, QGraphicsPathItem, QGraphicsPixmapItem, QGraphicsScene, QGraphicsView,
                                QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget)
 from rasterio.enums import Resampling
 from rasterio.vrt import WarpedVRT
@@ -275,6 +275,30 @@ class ShapeItem(QGraphicsItem):
             painter.drawPath(path)
 
 
+class NameItem(QGraphicsItem):
+    """A tile's name: black with a white edge, to be read on any layer. The same size at every zoom, centred on its place."""
+
+    def __init__(self, text, parent):
+        super().__init__(parent)
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
+        self.setZValue(1)                                           # over the connectors
+        font = QFont(QApplication.font())
+        font.setBold(True)
+        self.path = QPainterPath()
+        self.path.setFillRule(Qt.FillRule.WindingFill)
+        self.path.addText(0, 0, font, text)
+        self.path.translate(-self.path.boundingRect().center())
+
+    def boundingRect(self):
+        return self.path.boundingRect().adjusted(-3, -3, 3, 3)
+
+    def paint(self, painter, option, widget=None):
+        edge = QPen(QColor("#ffffff"), 4)
+        edge.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.strokePath(self.path, edge)
+        painter.fillPath(self.path, QColor("#000000"))
+
+
 class GridItem(ShapeItem):
     """The tiles, each outlined by whether it fits the printer, with their names and the connectors between them."""
 
@@ -286,16 +310,8 @@ class GridItem(ShapeItem):
             colour, width = TILE_PENS[t.fits]
             self.pens.append((t.path, QPen(QColor(colour), width)))
             self.pens[-1][1].setCosmetic(True)                      # as thick at every zoom
-        fixed = QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations
         for t in grid.tiles:
-            label = QGraphicsSimpleTextItem(t.label, self)
-            label.setFlag(fixed)
-            font = label.font()
-            font.setBold(True)
-            label.setFont(font)
-            label.setBrush(QColor(TILE_PENS[t.fits][0]))
-            size = label.boundingRect()
-            label.setTransform(QTransform.fromTranslate(-size.width() / 2, -size.height() / 2))
+            label = NameItem(t.label, self)
             label.setPos(*t.at)
             label.setToolTip(t.why_not)
         self.bowties = []
