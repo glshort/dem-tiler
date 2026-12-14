@@ -618,6 +618,13 @@ def test_preview(window, prep_tab):
     assert {"dem", "water", "forest"} <= set(view.items) and view.errors == {} and view.items["land_mask"] is land
     x0, x1 = view.items["dem"].sceneTransform().mapRect(view.items["dem"].boundingRect()).getCoords()[::2]
     assert (x0 + x1) / 2 == pytest.approx(CENTRE[0], abs=500)
+    size = view.view.size()
+    view.boxes["all_veg"].setChecked(True)                           # what is said about it lies over the map, which stays where it is
+    assert view.note.isVisible() and "Reading" in view.note.text() and view.view.rect().contains(view.note.geometry())
+    QApplication.processEvents()
+    assert view.view.size() == size
+    tab.wait(lambda: not view.busy)
+    assert view.note.isHidden() and view.view.size() == size
     view.boxes["forest"].setChecked(False)
     assert not view.items["forest"].isVisible() and not window.isWindowModified()
 

@@ -366,6 +366,7 @@ class TerrainItem(QGraphicsPixmapItem):
 
 class MapView(QGraphicsView):
     """Drag to move, wheel to zoom."""
+    resized = Signal()
     clicked = Signal(QPointF)                                       # a place on the map; not at the end of a drag
 
     def __init__(self):
@@ -429,6 +430,7 @@ class MapView(QGraphicsView):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self.resized.emit()
         if self.fitted:                                             # keeps showing everything until the user zooms or moves
             self.fit()
 
@@ -466,14 +468,17 @@ class Preview(QWidget):
         for row in rows:
             row.addStretch(1)
         rows[0].addWidget(self.fit_button)
-        self.note = QLabel()
+        self.note = QLabel(self.view)                               # over the map's lower edge: below it, the map would jump whenever it comes or goes
         self.note.setWordWrap(True)
+        self.note.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.note.setStyleSheet("background: rgba(255, 255, 255, 215); color: #202020; padding: 3px 6px;")
+        self.note.hide()
+        self.view.resized.connect(self._place_note)
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 0, 0, 0)
         for row in rows:
             column.addLayout(row)
         column.addWidget(self.view, 1)
-        column.addWidget(self.note)
 
     # ---------------------------------------------------------------- what to show
     def show_project(self, project):
@@ -579,6 +584,16 @@ class Preview(QWidget):
                 text = "Nothing to show yet: run the stages, or pick your own ocean border and tile grid."
         self.note.setText(text)
         self.note.setVisible(bool(text))
+        self._place_note()
+
+    def _place_note(self):
+        """In the lower left corner, as wide as the text needs."""
+        area = self.view.contentsRect()
+        self.note.setWordWrap(False)
+        width = min(self.note.sizeHint().width(), area.width())
+        self.note.setWordWrap(True)
+        height = max(self.note.heightForWidth(width), 0)
+        self.note.setGeometry(area.left(), area.bottom() + 1 - height, width, height)
 
     def _done(self, name):
         """The job that ended for this layer, well or not."""
