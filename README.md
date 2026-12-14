@@ -69,5 +69,6 @@ when copying, or the prep stages run again.
 | `tiler/core/` | `prep_inputs.py`, `build_tiles.py`, `config.py` (tiler settings), `common.py` (shared rules) |
 | `tiler/ui/` | the desktop app (PySide6) |
 | `configs/defaults.toml` | every tiler setting, project-specific ones left empty; what a new project starts with (`prep_defaults.toml`: the same for the prep stages, `prep_optional.toml`: the ones a map may not need) |
+| `assets/` | Bambu Studio projects (H2D) the tile files take their printer, filament and print settings from; shared by all projects |
 | `projects/<name>/` | one project: `project.toml` (tiler settings), `prep.toml` (prep stages), and its sources, interim layers, masks and tiles (data not in git) |
 | `tests/` | config checks and end-to-end builds of a small synthetic map (a few minutes) |

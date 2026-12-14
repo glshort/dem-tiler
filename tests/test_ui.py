@@ -96,6 +96,9 @@ def test_paths_are_written_the_same_on_every_system(tmp_path):
     assert p.to_setting(p.folder / "sources" / "x.gpkg") == "sources/x.gpkg"
     outside = p.to_setting(tmp_path / "x.gpkg")
     assert "\\" not in outside and p.to_path(outside) == tmp_path / "x.gpkg"
+    shared = ROOT / "assets" / "bambu_template.3mf"
+    assert shared.is_file() and p.to_path(p.get("BAMBU_TEMPLATE_3MF")) == shared          # a new project starts with it
+    assert Project(ROOT / "projects" / "alaska").to_setting(shared) == "../../assets/bambu_template.3mf"
 
 
 # ---------------------------------------------------------------- window
