@@ -239,6 +239,9 @@ __marimo__/
 *.shx
 *.dbf
 *.3mf
+# the Bambu Studio projects the tiles take their printer and print settings from
+!/projects/*/bambu_template.3mf
+!/projects/*/bambu_layout_template.3mf
 *.stl
 
 # Claude Code: notes and local settings stay on this computer
