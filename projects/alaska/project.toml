@@ -20,7 +20,7 @@ UNMAPPED_PATH = "interim/unmapped_mask.gpkg"   # built by prep_inputs.py; unmapp
 GRID_PATH = "alaska_tiles.gpkg"
 OVERHANG_PATH = "overhang_border.gpkg"   # used only by the mounting templates (tiles are bounded by OCEAN_PATH)
 #MOUNT_POINTS_PATH = "mount_points.gpkg"   # point layer: one mounting hole per point; omit = no mounting holes
-OUTPUT_FOLDER = "6x3_alaska_tiles"
+OUTPUT_FOLDER = "alaska_tiles"
 
 
 # ---------------------------------------------------------------- map projection and print size (shared with prep_inputs.py)
@@ -43,7 +43,7 @@ STEP = 1                           # DEM block-average factor: 1 with a DEM from
                                    # The script warns when DEM cell x STEP is far from the cell the print size and nozzle call for
 OCEAN_LAYER_MM = 0.20              # layer height everywhere below sea level (first layer included)
 BASE_MM = 10.0                     # solid base under sea level (Z=0) = 50 x 0.20 mm layers, so sea level is a layer boundary
-VERT_EXAG = 2.0                    # vertical exaggeration
+VERT_EXAG = 4.0                    # vertical exaggeration
 COAST_STEP_MM = 0.24               # added to every land cell (DEM > 0): three 0.08 mm layers, so land always starts on a layer boundary
 NODATA = -9999.0
 MIN_LAND_ELEV_M = 2.0              # land mask (LAND_MASK_PATH): DEM cells inside the mask are raised to at least this elevation (m); higher cells are untouched.
@@ -151,7 +151,7 @@ FOREST_FILAMENT = 2
 #   - needs OUTPUT_FORMAT = "3mf"
 #   - SURFACE_WATER_PATH is set in [paths]; the file is reprojected to CRS and invalid rings are repaired.
 [surface_water]
-SURFACE_WATER_FILAMENT = 6         # filament slot for lakes and rivers; omit = BAMBU_SEA_FILAMENT (same blue as the sea)
+SURFACE_WATER_FILAMENT = 1         # filament slot for lakes and rivers; omit = BAMBU_SEA_FILAMENT (same blue as the sea)
 SURFACE_WATER_MIN_WIDTH_MM = 0.0   # parts of the water polygons narrower than this (model mm) are widened to it, so thin rivers survive slicing
                                    # (try ~0.4 = one line width); wide lakes keep their outline. 0 = paint the polygons exactly as they are
 
@@ -234,8 +234,8 @@ TEMPLATES_MOUNT_HOLE_DIAMETER_MM = 4.5   # template hole diameter (through)
 # Each mark is a recess in the back that is filled flush by a separate mesh (its own part in the 3MF, printed in filament MARK_FILAMENT),
 # so the back stays flat and the marks show in that colour. The tile itself stays one mesh. (OUTPUT_FORMAT "stl": the inlay is merged into the one uncoloured file.)
 [marks]
-MARKS_ENABLED = false
-MARK_FILAMENT = 2                  # filament slot of the inlay part (ID + arrow); must exist in the Studio template
+MARKS_ENABLED = true
+MARK_FILAMENT = 5                  # filament slot of the inlay part (ID + arrow); must exist in the Studio template
 # TILE_ID_FIELD = "tile_id"        # column in the tile gpkg holding the tile ID; omit = auto-detect (tile_id, id, ...)
 # MARK_DEPTH_MM = 0.20             # inlay depth; omit = exactly 1 layer (OCEAN_LAYER_MM)
 ID_TEXT_HEIGHT_MM = 12.0           # digit height
@@ -255,7 +255,7 @@ MARK_SEARCH_STEP_MM = 1.0          # position search resolution
 # top edge lies exactly on the ocean border. The added skirt is flat at sea level, so land that runs off the map edge stops in a vertical
 # cliff on the border. Grid cells must reach at least that far past the border (the script warns if they don't).
 [top_edge]
-BULLNOSE_ENABLED = false            # false = no bullnose: plain vertical outer wall exactly on the ocean border (the settings below are then ignored); omit = true
+BULLNOSE_ENABLED = true            # false = no bullnose: plain vertical outer wall exactly on the ocean border (the settings below are then ignored); omit = true
 BULLNOSE_ROWS = 10                 # facets across the whole bullnose, half above and half below mid-height (odd numbers round up to even); 2..40
 FILLET_PAD_MM = 2.0                # cutter extends this far outside the border (avoids coplanar slivers)
 CUT_TOP_MM = 60.0                  # cutters reach this height (above any terrain)
@@ -277,7 +277,7 @@ TEMPLATES_BAMBU_TEMPLATE_3MF = "../../assets/bambu_layout_template.3mf"   # omit
 SIMPLIFY_MM = 0.02                 # simplify border polygons by this tolerance (0 = off)
 FLAT_TOL_MM = 0.001                # areas flatter than this are merged into big triangles
 MAX_MERGE_CELLS = 64               # largest merged flat block, in cells (power of two)
-N_WORKERS = 6                      # tiles processed in parallel (lower it if you run out of RAM; 1 = no multiprocessing)
+N_WORKERS = 8                      # tiles processed in parallel (lower it if you run out of RAM; 1 = no multiprocessing)
 RESUME = true                      # skip tiles that already exist in OUTPUT_FOLDER; false = always delete that folder and build every tile
 
 
