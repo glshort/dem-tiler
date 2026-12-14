@@ -127,6 +127,9 @@ STAGES = (
           after=("ocean_border",), own="GRID_PATH", meant_to_be_edited=True),
 )
 BY_NAME = {s.name: s for s in STAGES}
+BEFORE = {}                        # {stage: every stage that has to be ready first, directly or through another one}
+for _s in STAGES:                  # in pipeline order: what comes before is known already
+    BEFORE[_s.name] = {_b for _a in _s.after for _b in (_a, *BEFORE[_a])}
 
 
 def can_run(status):

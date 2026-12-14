@@ -27,6 +27,7 @@ from tiler.core.common import parse_crs, tile_id_column, tile_label
 # finest of these steps (parts of the layer's longer side) that leaves few enough points to draw quickly
 EXACT_POINTS, MAX_POINTS, DETAIL = 150_000, 400_000, (200_000, 50_000, 5_000)
 RASTER_PIXELS = 1600
+RELIEF = 75                        # how strong light and shadow can get, of 127: the colours stay recognisable on the steepest slopes
 # Filled layers are drawn in blocks: the time Qt takes grows much faster than the number of points in a shape, and blocks out of sight are skipped.
 # A block is halved until it has this few points or is this small; blocks overlap a little, or hairlines would show between them (parts of the
 # layer's longer side)
@@ -40,17 +41,18 @@ class Layer(NamedTuple):
     fill: str = ""
     line: str = ""
     shown: bool = False            # at the start
+    opacity: float = 1.0           # so overlaps and what is below show
 
 
 LAYERS = (                         # from the bottom up
     Layer("ocean_border", "OCEAN_PATH", "Ocean border", "#cfe3ee", "#1f5f99", True),
-    Layer("land_mask", "LAND_MASK_PATH", "Land", "#c9bfa5", shown=True),
-    Layer("unmapped", "UNMAPPED_PATH", "Unmapped land", "#a3a3a3", shown=True),
-    Layer("dem", "DEM_PATH", "Terrain"),
-    Layer("all_veg", "ALL_VEG_PATH", "All vegetation", "#a9c98a"),
-    Layer("forest", "FOREST_PATH", "Forest", "#4f8a4c"),
-    Layer("ice", "SURFACE_ICE_PATH", "Glaciers", "#8fdcec"),
-    Layer("water", "SURFACE_WATER_PATH", "Surface water", "#3f8fd0"),
+    Layer("land_mask", "LAND_MASK_PATH", "Land", "#c9bfa5", shown=True, opacity=0.75),
+    Layer("unmapped", "UNMAPPED_PATH", "Unmapped land", "#a3a3a3", shown=True, opacity=0.7),
+    Layer("all_veg", "ALL_VEG_PATH", "All vegetation", "#a9c98a", opacity=0.7),
+    Layer("forest", "FOREST_PATH", "Forest", "#4f8a4c", opacity=0.65),
+    Layer("ice", "SURFACE_ICE_PATH", "Glaciers", "#ffffff", opacity=0.85),
+    Layer("water", "SURFACE_WATER_PATH", "Surface water", "#3f8fd0", opacity=0.85),
+    Layer("dem", "DEM_PATH", "Terrain"),                            # light and shadow on the colours below, see TerrainItem
     Layer("tile_grid", "GRID_PATH", "Tile grid", "", "#c62828", True),
 )
 
@@ -124,7 +126,8 @@ def read_vector(path, crs, id_field=None, labels=False, whole=False):
 
 
 def read_terrain(path, crs):
-    """(shaded relief as an image, its rectangle); see-through where there is no data and at sea (0 m)."""
+    """(shaded relief as an image, its rectangle); see-through where there is no data and at sea (0 m). Flat ground is middle grey, which leaves
+    the colours below as they are; slopes are lighter or darker."""
     with rasterio.open(path) as raw, WarpedVRT(raw, crs=crs) as src:
         k = max(1.0, max(src.width, src.height) / RASTER_PIXELS)
         shape = max(1, round(src.height / k)), max(1, round(src.width / k))
@@ -140,7 +143,8 @@ def read_terrain(path, crs):
     strength = 1.0 / steep if steep > 0 else 1.0                     # the same contrast on a flat map as in the mountains
     nx, ny = -dx * strength, dy * strength
     light = (-nx + ny + 1.4) / (np.sqrt(nx ** 2 + ny ** 2 + 1) * np.sqrt(1 + 1 + 1.4 ** 2))     # from the north-west
-    grey = np.clip(70 + 185 * light, 0, 255).astype("uint8")
+    flat = 1.4 / np.sqrt(1 + 1 + 1.4 ** 2)
+    grey = (128 + RELIEF * np.tanh(2 * (light - flat))).astype("uint8")
     rgba = np.dstack([grey, grey, grey, np.where(known, 255, 0).astype("uint8")])
     image = QImage(rgba.tobytes(), shape[1], shape[0], 4 * shape[1], QImage.Format.Format_RGBA8888).copy()
     return image, QRectF(b.left, -b.top, b.right - b.left, b.top - b.bottom)
@@ -163,8 +167,11 @@ def _swatch(layer, state="", angle=0):
     colour = QColor(layer.fill or layer.line or "#8a8a8a")
     pixmap = QPixmap(12, 12)
     pixmap.fill(Qt.GlobalColor.transparent if state else colour)
-    if state:
-        painter = QPainter(pixmap)
+    painter = QPainter(pixmap)
+    if not state:
+        painter.setPen(QColor("#9a9a9a"))                           # white glaciers on a white window
+        painter.drawRect(0, 0, 11, 11)
+    else:
         if state == "running":
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             painter.setPen(QPen(QColor("#2f7fd6"), 2))
@@ -172,7 +179,7 @@ def _swatch(layer, state="", angle=0):
         else:
             painter.setPen(QPen(colour, 2))
             painter.drawRect(1, 1, 10, 10)
-        painter.end()
+    painter.end()
     return pixmap
 
 
@@ -180,8 +187,9 @@ def _swatch(layer, state="", angle=0):
 class ShapeItem(QGraphicsItem):
     """A layer of polygons; draws only the blocks in sight."""
 
-    def __init__(self, blocks, brush, pen):
+    def __init__(self, blocks, brush, pen, opacity=1.0):
         super().__init__()
+        self.opacity_ = opacity                                     # not Qt's own: that works block by block, and their overlaps would show
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemUsesExtendedStyleOption)            # for exposedRect
         self.blocks = [(path.boundingRect(), path) for path in blocks]
         self.brush, self.pen = brush, pen
@@ -199,11 +207,38 @@ class ShapeItem(QGraphicsItem):
             to_item = painter.worldTransform().inverted()[0]
             rects = [to_item.mapRect(r) for r in widget.parent().exposed]
         seen = [r.adjusted(-edge, -edge, edge, edge) for r in rects]
+        blocks = [path for rect, path in self.blocks if any(rect.intersects(r) for r in seen)]
+        if self.opacity_ == 1:
+            self._draw(painter, blocks)
+        elif blocks:                                                # the whole layer in a picture first, pixel for pixel as on screen
+            to_pixels = painter.deviceTransform()
+            area = to_pixels.mapRect(option.exposedRect).toAlignedRect()
+            image = QImage(area.size(), QImage.Format.Format_ARGB32_Premultiplied)
+            image.fill(Qt.GlobalColor.transparent)
+            inner = QPainter(image)
+            inner.setRenderHints(painter.renderHints())
+            inner.setTransform(to_pixels * QTransform.fromTranslate(-area.x(), -area.y()))
+            self._draw(inner, blocks)
+            inner.end()
+            rest = painter.worldTransform().inverted()[0] * to_pixels           # what Qt still does after the painter's own transform
+            painter.setWorldTransform(QTransform.fromTranslate(area.x(), area.y()) * rest.inverted()[0])
+            painter.setOpacity(self.opacity_)
+            painter.drawImage(0, 0, image)
+
+    def _draw(self, painter, blocks):
         painter.setBrush(self.brush)
         painter.setPen(self.pen)
-        for rect, path in self.blocks:
-            if any(rect.intersects(r) for r in seen):
-                painter.drawPath(path)
+        for path in blocks:
+            painter.drawPath(path)
+
+
+class TerrainItem(QGraphicsPixmapItem):
+    """The shaded relief, laid over the other layers as light and shadow."""
+
+    def paint(self, painter, option, widget=None):
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_HardLight)
+        super().paint(painter, option, widget)
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
 
 
 class MapView(QGraphicsView):
@@ -274,7 +309,7 @@ class Preview(QWidget):
         super().__init__()
         self.project, self.crs, self.interim = None, None, None
         self.items, self.jobs, self.errors = {}, {}, {}             # by layer name; job = what the layer on screen was read from
-        self.to_make, self.making = set(), None                     # stages of the run that aren't finished; the one running now
+        self.to_make, self.making = set(), set()                    # stages of the run that aren't finished; those running now
         self._angle, self._spin = 0, QTimer(self, interval=80)
         self._spin.timeout.connect(self._turn)
         self._pool = ThreadPoolExecutor(1)
@@ -309,7 +344,7 @@ class Preview(QWidget):
     def show_project(self, project):
         self.project = project
         self.view.fitted = True
-        self.to_make, self.making = set(), None
+        self.to_make, self.making = set(), set()
         for layer in LAYERS:
             self._drop(layer.name)
         self.refresh()
@@ -353,7 +388,7 @@ class Preview(QWidget):
         path = self._file(layer)
         if layer.name not in self.to_make or path is None or path.resolve().parent != self.interim:
             return ""
-        return "running" if layer.name == self.making else "waiting"
+        return "running" if layer.name in self.making else "waiting"
 
     def _drop(self, name):
         self.jobs.pop(name, None)
@@ -385,24 +420,28 @@ class Preview(QWidget):
 
     # ---------------------------------------------------------------- around a prep run
     def run_starts(self, stages):
-        """Hide what these stages are going to make, and leave those files alone: on Windows a file that is being read can't be replaced."""
-        self.to_make, self.making = set(stages), None
+        """These stages are in the queue now, maybe next to others. Hide what they are going to make, and leave those files alone: on Windows a
+        file that is being read can't be replaced."""
+        self.to_make.update(stages)
+        self.making.difference_update(stages)                       # one that is started all over
         with self._copying:                                         # at most a file being copied
             pass
         self._spin.start()
         self.refresh()
 
-    def stage_starts(self, stage, finished=None):
-        """The run got to the next stage; the one before, `finished`, has its result in place."""
-        self.making = stage
-        self._finish([finished])
+    def stage_starts(self, stage):
+        self.making.add(stage)
+        self.refresh()
+
+    def stages_end(self, stages):
+        """Their results are in place, or they won't run any more."""
+        self.making.difference_update(stages)
+        self._finish(stages)
         self.refresh()
 
     def run_ends(self):
         self._spin.stop()
-        finished, self.making = list(self.to_make), None
-        self._finish(finished)
-        self.refresh()
+        self.stages_end(list(self.to_make))
 
     def _finish(self, stages):
         for layer in LAYERS:
@@ -468,13 +507,13 @@ class Preview(QWidget):
 
     def _make_item(self, layer, shape, extra):
         if layer.name == "dem":
-            item = QGraphicsPixmapItem(QPixmap.fromImage(shape))
+            item = TerrainItem(QPixmap.fromImage(shape))
             item.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
             item.setTransform(QTransform(extra.width() / shape.width(), 0, 0, extra.height() / shape.height(), extra.x(), extra.y()))
             return item
         pen = QPen(QColor(layer.line), 1.5) if layer.line else QPen(Qt.PenStyle.NoPen)
         pen.setCosmetic(True)                                       # as thick at every zoom
-        item = ShapeItem(shape, QBrush(QColor(layer.fill)) if layer.fill else QBrush(Qt.BrushStyle.NoBrush), pen)
+        item = ShapeItem(shape, QBrush(QColor(layer.fill)) if layer.fill else QBrush(Qt.BrushStyle.NoBrush), pen, layer.opacity)
         for x, y, text in extra:
             label = QGraphicsSimpleTextItem(text, item)
             label.setFlag(QGraphicsSimpleTextItem.GraphicsItemFlag.ItemIgnoresTransformations)

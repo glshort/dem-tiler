@@ -10,7 +10,7 @@ import geopandas as gpd
 import numpy as np
 import pytest
 import shapely
-from PySide6.QtCore import QEvent, QPointF, QRectF, QSettings, Qt
+from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QImage, QMouseEvent, QPainter, QPen
 from PySide6.QtWidgets import QApplication, QGraphicsScene
 
@@ -37,7 +37,7 @@ def window(app, tmp_path):
     w.errors = []
     w.error = lambda title, text: w.errors.append(text)             # a real message box would wait for a click
     w.ask_unsaved = lambda: pytest.fail("unexpected question")
-    w.ask = lambda *a: pytest.fail("unexpected question")
+    w.ask = w.choose = lambda *a: pytest.fail("unexpected question")
     yield w
     w.deleteLater()
 
@@ -295,7 +295,8 @@ def test_run_from_the_prep_tab(window, prep_tab, tmp_path):
     tab.run()
     tab.wait(lambda: labels.add(tab.progress_text.text()) or tab.idle())
     assert {tab.items[s.name].text(1) for s in STAGES} == {"up to date", "not used", "your own file"} and "Done in" in tab.log.toPlainText()
-    assert "\x1e" not in tab.log.toPlainText() and {"Land mask", "Forest"} <= labels
+    assert "\x1e" not in tab.log.toPlainText() and any("running" in x for x in labels)
+    assert "Glaciers: Glacier" in tab.log.toPlainText()              # every line says whose it is
     assert tab.buttons["result"].isEnabled() and tab.buttons["run"].text() == "Run again"
     tab.run()
     tab.wait(tab.idle)
@@ -308,8 +309,143 @@ def test_run_from_the_prep_tab(window, prep_tab, tmp_path):
     tab.run()
     tab.wait(tab.idle)
     log = tab.log.toPlainText()
-    assert "Forest from" in log and "Glaciers: up to date" in log and not window.isWindowModified() and tab.note.isHidden()
+    assert "Forest from" in log and "Glaciers" not in log and not window.isWindowModified() and tab.note.isHidden()
     assert window.errors == []
+
+
+class FakeCore(QObject):
+    """Stands in for PrepProcess: the states are those in `states`, and a stage ends when the test says so."""
+    text, event, ended = Signal(str), Signal(dict), Signal(bool)
+    states, edited = {}, set()
+
+    def __init__(self, config, args, parent=None):
+        super().__init__(parent)
+        self.args, self.output, self.stopped = args, "", False
+
+    def start(self):
+        if self.args == ["--status"]:
+            QTimer.singleShot(0, self._tell)
+
+    def _tell(self):
+        if not self.stopped:
+            self.event.emit({"event": "status", "stages": [{"stage": s.name, "state": self.states[s.name], "text": self.states[s.name],
+                                                            "edited": s.name in self.edited} for s in STAGES]})
+            self.ended.emit(True)
+
+    def stop(self):
+        self.stopped = True
+
+
+@pytest.fixture
+def queue(prep_tab, window, monkeypatch):
+    """The Prep tab with stages that only end when told: end("dem"). Every stage is used here."""
+    tab = prep_tab
+    FakeCore.states, FakeCore.edited = {s.name: "new" for s in STAGES}, set()
+    monkeypatch.setattr("tiler.ui.prep_tab.PrepProcess", FakeCore)
+    monkeypatch.setattr(tab, "_in_use", lambda stage: True)
+
+    def end(name, ok=True):
+        if ok:
+            FakeCore.states[name] = "current"
+        tab._runs[name].ended.emit(ok)
+    tab.end, tab.going = end, lambda: set(tab._runs)
+    tab.at_once.setValue(9)
+    tab.check()
+    tab.wait(tab.idle)
+    yield tab
+    tab.stop()
+
+
+def test_queue_runs_side_by_side_in_the_right_order(queue):
+    tab = queue
+    tab.run()
+    tab.wait(lambda: tab.running)
+    assert tab.going() == {"ocean_border"} and tab.items["dem"].text(1) == "in the queue, after Ocean border and Land mask and Unmapped land"
+    tab.end("ocean_border")
+    assert tab.going() == {"land_mask", "tile_grid"}
+    tab.at_once.setValue(3)
+    tab.end("land_mask")
+    assert tab.going() == {"tile_grid", "unmapped", "all_veg"} and tab.progress_text.text() == "3 running, 4 waiting"
+    tab.at_once.setValue(4)                                          # takes effect at once
+    assert tab.going() == {"tile_grid", "unmapped", "all_veg", "forest"}
+    tab.end("unmapped")
+    assert "dem" in tab.going()
+    for name in ("tile_grid", "all_veg", "forest", "dem", "ice", "water"):
+        assert tab.running
+        tab.end(name)
+    tab.wait(tab.idle)
+    assert {tab.items[s.name].text(1) for s in STAGES} == {"current"}
+
+
+def test_an_error_only_stops_what_depends_on_it(queue):
+    tab = queue
+    tab.run()
+    tab.wait(lambda: tab.running)
+    for name in ("ocean_border", "land_mask"):
+        tab.end(name)
+    tab.end("unmapped", ok=False)
+    assert "dem" not in tab._queue and tab.going() == {"tile_grid", "all_veg", "forest", "ice", "water"} and "DEM is left out" in tab.log.toPlainText()
+    assert "stopped by an error" in tab.items["unmapped"].text(1)
+    tab.run("unmapped")                                              # it can be tried again
+    tab.run("dem")
+    assert "unmapped" in tab.going() and set(tab._queue) == {"dem"} and tab._failed == []
+
+
+def test_a_stage_others_are_reading(queue):
+    """Running it makes the rest out of date; what is running from its old result is stopped or allowed to finish, as the user likes."""
+    tab, window, asked = queue, queue.window_, []
+    FakeCore.states = dict.fromkeys(FakeCore.states, "current") | {"forest": "outdated", "ice": "outdated", "water": "outdated"}
+    tab.at_once.setValue(2)
+    tab.run()
+    tab.wait(lambda: tab.running)
+    assert tab.going() == {"forest", "ice"} and set(tab._queue) == {"water"}
+
+    def answer(choice):
+        window.choose = lambda *a: asked.append(a[0]) or choice
+    answer(None)
+    tab.run("land_mask")
+    assert tab.going() == {"forest", "ice"} and set(tab._queue) == {"water"} and tab.items["dem"].text(1) == "current"
+    assert asked == ["Forest and Glaciers are running, and read the result of Land mask."]
+    answer(1)                                                        # let them finish
+    tab.run("land_mask")
+    assert tab.going() == {"forest", "ice"} and set(tab._queue) == {"water", "land_mask"}
+    assert tab.items["dem"].text(1) == "out of date with the new Land mask" and tab.items["ocean_border"].text(1) == "current"
+    tab.end("ice")
+    assert tab.going() == {"forest"} and tab.items["ice"].text(1) == "out of date with the new Land mask"      # water has to wait, too
+    tab.end("forest")
+    assert tab.going() == {"land_mask"} and tab.going() and FakeCore.states["land_mask"] == "current" and "--force" in tab._runs["land_mask"].args
+    tab.end("land_mask")
+    assert tab.going() == {"water"}
+
+    answer(0)                                                        # stop, and again afterwards
+    stopped = tab._runs["water"]
+    tab.run("land_mask")
+    assert stopped.stopped and tab.going() == {"land_mask"} and set(tab._queue) == {"water"}
+    tab.run()                                                        # the rest that is out of date joins the queue
+    assert set(tab._queue) == {"unmapped", "dem", "all_veg", "forest", "ice", "water"}
+    tab.run("water")
+    assert "Surface water is in the queue already" in tab.log.toPlainText()
+
+
+def test_a_question_holds_the_queue(queue):
+    """Stages can end while a question is open, but none starts that the answer may be about."""
+    tab, window = queue, queue.window_
+    FakeCore.states = dict.fromkeys(FakeCore.states, "current") | {"unmapped": "outdated"}
+    tab.run()
+    tab.wait(lambda: tab.running)
+    assert tab.going() == {"unmapped"} and set(tab._queue) == {"dem"}
+
+    def choose(*a):
+        tab.end("unmapped")
+        assert not tab.going()
+        return 0
+    window.choose = choose
+    tab.run("land_mask")
+    assert tab.going() == {"land_mask"} and set(tab._queue) == {"unmapped", "dem"}
+    window.ask = lambda *a: True                                     # running itself: all over
+    old = tab._runs["land_mask"]
+    tab.run("land_mask")
+    assert old.stopped and tab.going() == {"land_mask"} and tab._runs["land_mask"] is not old
 
 
 def test_hand_edited_result_is_asked_about(window, prep_tab, tmp_path):
@@ -333,7 +469,8 @@ def test_hand_edited_result_is_asked_about(window, prep_tab, tmp_path):
 def test_stop(window, prep_tab, tmp_path):
     tab, interim = prep_tab, tmp_path / "projects" / "isle" / "interim"
     tab.run()
-    tab.wait(lambda: tab.progress_text.text() == "Reading land cover" or tab.idle())
+    tab.at_once.setValue(1)
+    tab.wait(lambda: "all_veg" in tab._runs and "Reading" in tab.items["all_veg"].text(1) or tab.idle())
     assert tab.running
     window.ask = lambda *a: False
     window.close_project()                                           # asked, and no
@@ -503,8 +640,10 @@ def test_preview_is_exact_where_it_can_be(monkeypatch):
     assert len(preview._simplified(np.array([ring]), 2_000_000)[0].exterior.coords) <= 150
 
 
-def test_preview_blocks_show_no_cuts(app, monkeypatch, tmp_path):
-    """Layers are cut into blocks to draw them quickly: the picture is the same as in one piece, holes and all, whole or zoomed in."""
+@pytest.mark.parametrize("opacity, darkest", [(1.0, 0), (0.6, 102)])
+def test_preview_blocks_show_no_cuts(app, monkeypatch, tmp_path, opacity, darkest):
+    """Layers are cut into blocks to draw them quickly: the picture is the same as in one piece, holes and all, whole or zoomed in, also when
+    what is below shines through."""
     rng = np.random.default_rng(1)
     land = shapely.Point(0, 0).buffer(100_000, quad_segs=2_000)
     holes = shapely.union_all([shapely.Point(*p).buffer(4_000) for p in rng.uniform(-70_000, 70_000, (60, 2))])
@@ -512,7 +651,7 @@ def test_preview_blocks_show_no_cuts(app, monkeypatch, tmp_path):
     gpd.GeoDataFrame(geometry=[land.difference(holes)], crs=CRS).to_file(path, driver="GPKG")
     monkeypatch.setattr(preview, "BLOCK_POINTS", 300)
     pen, brush = QPen(Qt.PenStyle.NoPen), QBrush(QColor("#000000"))
-    items = [preview.ShapeItem(preview.read_vector(path, CRS, whole=whole)[0], brush, pen) for whole in (True, False)]
+    items = [preview.ShapeItem(preview.read_vector(path, CRS, whole=whole)[0], brush, pen, opacity) for whole in (True, False)]
     assert len(items[0].blocks) == 1 and len(items[1].blocks) > 50 and items[0].bounds == items[1].bounds
     for part in (items[0].bounds.adjusted(-100_000, -100_000, 100_000, 100_000), items[0].bounds, QRectF(-30_000, -30_000, 40_000, 40_000)):
         pictures = []
@@ -527,7 +666,8 @@ def test_preview_blocks_show_no_cuts(app, monkeypatch, tmp_path):
             scene.removeItem(item)
             pictures.append(np.frombuffer(image.constBits(), np.uint8).reshape(300, image.bytesPerLine())[:, :300].astype(int))
         off = np.abs(pictures[0] - pictures[1])
-        assert pictures[0].min() == 0 and (off > 40).mean() < 0.002 and off[pictures[0] == 0].max() < 20      # nothing shines through
+        inside = pictures[0] <= darkest + 1
+        assert abs(pictures[0].min() - darkest) <= 1 and (off > 40).mean() < 0.002 and off[inside].max() < 20      # no lines where blocks meet
 
 
 def test_preview_is_dragged_by_whole_pixels(app, monkeypatch):
@@ -589,7 +729,7 @@ def test_preview_follows_a_run(window, prep_tab):
     assert all({"ocean_border", "tile_grid"} <= shown for _, shown in moments) and {"land_mask", "ice", "water"} <= moments[-1][1]
 
     tab.run("water")
-    tab.wait(lambda: view.making == "water")
+    tab.wait(lambda: view.making == {"water"})
     tab.stop_clicked()
     assert view.items["water"].isVisible() and not view.to_make and not view._spin.isActive()
 

@@ -1,8 +1,11 @@
-"""The Prep tab: the stages that make the tiler's input layers, with their state, settings, a run button, what they say, and a map of the result."""
+"""The Prep tab: the stages that make the tiler's input layers, with their state, settings, a run button, what they say, and a map of the result.
+
+Stages run from a queue, each in a process of its own, several at a time: a stage starts when nothing it reads is still to be made, and nothing
+that is running reads what it makes."""
 from PySide6.QtCore import QLocale, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap, QTextCursor
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel,
-                               QLineEdit, QListWidget, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSplitter, QStackedWidget,
+                               QLineEdit, QListWidget, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter, QStackedWidget,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from tiler.ui.open_file import KEY as QGIS_KEY, open_file, qgis_program
@@ -10,10 +13,11 @@ from tiler.ui.prep_process import PrepProcess
 from tiler.ui.preview import Preview
 from tiler.ui.project import FILES, STAGE_RESULTS, ProjectError
 from tiler.ui.project_tab import VECTOR_FILTER, PathField
-from tiler.ui.stages import BY_NAME, CHOICES, STAGES, can_run
+from tiler.ui.stages import BEFORE, BY_NAME, CHOICES, STAGES, can_run
 
 RASTER_FILTER = "Rasters (*.tif *.tiff *.img *.vrt);;All files (*)"
 COLOURS = {"current": "#2e9e4f", "outdated": "#e0a100", "new": "#e0a100", "waiting": "#e0a100", "problem": "#d03a3a", "running": "#2f7fd6"}
+AT_ONCE_KEY, AT_ONCE = "stages_at_once", 3                          # in the app's settings; the biggest stages take several GB of memory each
 
 
 def _dot(colour):
@@ -178,9 +182,12 @@ class PrepTab(QWidget):
         self.window_, self.project = window, None
         self.status = {}                                            # {stage: what the core reported}; empty = not known
         self.fields = {}                                            # {key: field} of the stage on screen
-        self._check = self._run = None                              # the processes
-        self._at = None                                             # the stage that is running
-        self._todo = None                                           # what to run once the check is done
+        self._check = None                                          # the process that finds out the states
+        self._runs, self._queue = {}, {}                            # {stage: its process}, {stage waiting for its turn: options for the core}
+        self._doing, self._lines = {}, {}                           # of the running stages: what they are at, the line they are writing
+        self._finished, self._failed = [], []                       # stages of this run
+        self._asking = False                                        # a question is open: start nothing meanwhile
+        self._todo = None                                           # what to put in the queue once the check is done
         self._stale = True                                          # the status on screen may be old
 
         self.list = QTreeWidget()
@@ -202,6 +209,10 @@ class PrepTab(QWidget):
         self.stop_button.clicked.connect(self.stop_clicked)
         self.check_button = QPushButton("Check again")
         self.check_button.clicked.connect(self.check)
+        self.at_once = QSpinBox(minimum=1, maximum=len(STAGES), prefix="Up to ", suffix=" at a time")
+        self.at_once.setToolTip("How many stages may run side by side. Lower it if the computer runs out of memory.")
+        self.at_once.setValue(int(window.settings.value(AT_ONCE_KEY, AT_ONCE)))
+        self.at_once.valueChanged.connect(self._at_once_changed)
         self.note = QLabel()                                        # about the whole list: a problem, or unsaved changes
         self.note.setWordWrap(True)
         self.note.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -216,7 +227,7 @@ class PrepTab(QWidget):
         self.log.setPlaceholderText("What the stages say appears here.")
 
         buttons = QHBoxLayout()
-        for b in (self.run_all_button, self.stop_button, self.check_button):
+        for b in (self.run_all_button, self.at_once, self.stop_button, self.check_button):
             buttons.addWidget(b)
         buttons.addStretch(1)
         upper = QWidget()
@@ -420,10 +431,16 @@ class PrepTab(QWidget):
                 state, text = None, ""
             elif not self._in_use(s):
                 state, text = (None, "not used") if not s.own else (None, "your own file") if self.project.get(s.own) else ("problem", "no file picked yet")
+            elif s.name in self._runs:
+                state, text = "running", self._doing[s.name]
+            elif s.name in self._queue:
+                first = [b.label for b in STAGES if b.name in BEFORE[s.name] and (b.name in self._runs or b.name in self._queue)]
+                first += [b.label for b in STAGES if b.name in self._runs and s.name in BEFORE[b.name]]         # they read its old result
+                state, text = "waiting", f"in the queue, after {' and '.join(first)}" if first else "in the queue"
             elif status is None or status["state"] == "off":
                 state, text = None, "checking..." if self._check else "not known"
             else:
-                state, text = status["state"], status["text"]
+                state, text = "problem" if s.name in self._failed else status["state"], status["text"]
             self._show_item(item, state, text)
 
     def _show_item(self, item, state, text):
@@ -435,21 +452,30 @@ class PrepTab(QWidget):
         """Enable what can be used now."""
         ready = bool(self.project and self.project.has("prep"))
         busy = self.running or self._todo is not None
-        self.run_all_button.setEnabled(ready and not busy)
+        self.run_all_button.setEnabled(ready)
         self.check_button.setEnabled(ready and not busy and self._check is None)
         self.stop_button.setEnabled(busy)
         self.progress.setVisible(busy)
         self.progress_text.setVisible(busy)
+        if self.running:
+            waiting = f", {len(self._queue)} waiting" if self._queue else ""
+            self.progress_text.setText(f"{len(self._runs)} running{waiting}")
+            self.progress.setRange(0, len(self._finished) + len(self._runs) + len(self._queue))
+            self.progress.setValue(len(self._finished))
+        elif busy:
+            self.progress_text.setText("Checking")
+            self.progress.setRange(0, 0)                            # moving: no telling how long
         if not ready:
             return
         edits = self._edits_path()
-        there = {"run": not busy, "add": not busy, "remove": not busy, "result": self._interim(self.stage.result).is_file(),
+        there = {"run": self.stage.name not in self._queue, "add": not busy, "remove": not busy, "result": self._interim(self.stage.result).is_file(),
                  "changes": self._interim(self.stage.changes).is_file(), "edits": bool(edits and edits.is_file())}
         for name, button in self.buttons.items():
             button.setEnabled(there[name])
         if "run" in self.buttons:
             current = self.status.get(self.stage.name, {}).get("state") == "current"
-            self.buttons["run"].setText("Run again" if current else "Run this stage")
+            name = self.stage.name
+            self.buttons["run"].setText("In the queue" if name in self._queue else "Start again" if name in self._runs else "Run again" if current else "Run this stage")
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -493,59 +519,119 @@ class PrepTab(QWidget):
         self._show_status()
         self.show_saved()
         self.preview.refresh()
-        if todo and ok:
-            self._start(*todo)
+        for stage in todo if todo and ok else ():
+            self._add(stage)
         self._show_running()
 
     # ---------------------------------------------------------------- run
     @property
     def running(self):
-        return self._run is not None
+        return bool(self._runs or self._queue)
+
+    def _at_once_changed(self, n):
+        self.window_.settings.setValue(AT_ONCE_KEY, n)
+        if self.running:
+            self._next()
 
     def run(self, stage=None):
-        """Run one stage, or (None) everything that is out of date. The state is checked first: it says what would be overwritten."""
-        if self.running or self._todo is not None:
-            return
+        """Put one stage in the queue, or (None) everything that is out of date. Before the first one the state is checked: it says what would be
+        overwritten. Stages read the settings when they start, so changes are saved first."""
         if self.project.modified and not self.window_.save():
             return
-        self._todo = (stage,)
-        self.progress_text.setText("Checking")
-        self.progress.setRange(0, 0)
-        self.check()
-
-    def _start(self, stage):
-        args = []
-        if stage is None:
-            stages, left_out = can_run(self.status)
-            for name in left_out:
-                self._say(f"{BY_NAME[name].label} is left out: {self.status[name]['text']}\n")
-            if all(self.status[s]["state"] == "current" for s in stages):
-                self._say("Nothing to run.\n" if left_out else "Everything is up to date.\n")
-                return
-            replaced = [s for s in stages if self.status[s]["edited"] and self.status[s]["state"] != "current" and not BY_NAME[s].meant_to_be_edited]
+        if self.running:
+            self._add(stage)
+        elif self._todo is not None:
+            self._todo += [stage] if stage not in self._todo else []
         else:
-            stages, status = [stage], self.status[stage]
-            if status["state"] in ("off", "problem", "waiting"):
-                self._say(f"{BY_NAME[stage].label} can't run: {status['text']}\n")
-                return
-            if status["state"] == "current":
-                args.append("--force")
-            replaced = stages if status["edited"] else []
-        if replaced:
-            files = " and ".join(BY_NAME[s].result for s in replaced)
-            if not self.window_.ask(f"{files}: edited by hand since the stage made it.",
-                                    "Running the stage again throws those changes away." +
-                                    ("" if stage == "tile_grid" else " To keep them, draw them in the stage's hand edits file instead."),
-                                    "Overwrite"):
-                return
-            args += ["--overwrite-edits-of", ",".join(replaced)]
-        self._at = None
-        self.preview.run_starts(stages if stage else self._will_run(stages))
-        self._run = p = PrepProcess(self.project.folder / FILES["prep"], ["--only", ",".join(stages), *args], self)
-        p.text.connect(self._say)
-        p.event.connect(self._progress)
-        p.ended.connect(self._run_ended)
-        p.start()
+            self._todo = [stage]
+            self.check()
+
+    def _add(self, stage):
+        self._asking = True                                         # what is running goes on behind a question, but nothing new starts
+        try:
+            new = self._everything() if stage is None else self._one(stage)
+        finally:
+            self._asking = False
+        if new:
+            self._queue.update(new)
+            for name in new:
+                self.status[name] = {**self.status[name], "state": "outdated"}
+                for done in (self._finished, self._failed):         # one that runs a second time
+                    if name in done:
+                        done.remove(name)
+            self._mark_after(new)
+            self.preview.run_starts(new)
+        self._next()
+
+    def _everything(self):
+        """{stage: options} for all that is out of date and not in the queue yet."""
+        stages, left_out = can_run(self.status)
+        for name in left_out:
+            self._say(f"{BY_NAME[name].label} is left out: {self.status[name]['text']}\n")
+        for name in stages:
+            if self._kept(name):
+                self._say(f"{BY_NAME[name].label}: out of date, but your hand-edited {BY_NAME[name].result} is kept. Run that stage to get a new one.\n")
+        will_run = [n for n in self._will_run(stages) if n not in self._queue and n not in self._runs]
+        if not will_run:
+            self._say("Nothing to add: all that is out of date is in the queue.\n" if self.running else
+                      "Nothing to run.\n" if left_out or any(self._kept(s) for s in stages) else "Everything is up to date.\n")
+            return {}
+        replaced = [s for s in will_run if self.status[s]["edited"] and self.status[s]["state"] != "current"]
+        if replaced and not self._may_replace(replaced):
+            return {}
+        return {name: self._overwrite(name, name in replaced) for name in will_run}
+
+    def _one(self, name):
+        """{stage: options} for this stage, and for those that were stopped because they read its result."""
+        stage, options, again = BY_NAME[name], [], {}
+        if name in self._queue:
+            self._say(f"{stage.label} is in the queue already.\n")
+            return {}
+        if name in self._runs:
+            options = self._runs[name].options
+            if not self.window_.ask(f"{stage.label} is running.", "Stop it and start again, with the settings as they are now?", "Start again"):
+                return {}
+            self._end(name)                                         # if it isn't finished by now
+            return {name: options}
+        status = self.status[name]
+        coming = any(b in self._queue or b in self._runs for b in BEFORE[name])
+        if not self._stale and (status["state"] in ("off", "problem") or (status["state"] == "waiting" and not coming)):
+            self._say(f"{stage.label} can't run: {status['text']}\n")       # with settings saved since the check, the core has to say
+            return {}
+        if status["state"] == "current" and not self._stale:
+            options.append("--force")
+        if status["edited"]:
+            if not self._may_replace([name]):
+                return {}
+            options += self._overwrite(name, True)
+        readers = {s.name: self._runs[s.name].options for s in STAGES if s.name in self._runs and name in BEFORE[s.name]}
+        if readers:
+            names = " and ".join(BY_NAME[r].label for r in readers)
+            one = len(readers) == 1
+            choice = self.window_.choose(
+                f"{names} {'is' if one else 'are'} running, and {'reads' if one else 'read'} the result of {stage.label}.",
+                f"After a new {stage.label}, what {'it makes' if one else 'they make'} now will be out of date.",
+                [f"Stop, run again after {stage.label}", f"Let {'it' if one else 'them'} finish first"])
+            if choice is None:
+                return {}
+            if choice == 0:
+                again = readers
+                for r in again:
+                    self._end(r)
+        return {name: options, **again}
+
+    def _may_replace(self, names):
+        files = " and ".join(BY_NAME[s].result for s in names)
+        return self.window_.ask(f"{files}: edited by hand since the stage made it.",
+                                "Running the stage again throws those changes away." +
+                                ("" if names == ["tile_grid"] else " To keep them, draw them in the stage's hand edits file instead."), "Overwrite")
+
+    def _overwrite(self, name, yes):
+        return ["--overwrite-edits-of", name] if yes else []
+
+    def _kept(self, name):
+        """Out of date, but a run of everything leaves the user's version alone."""
+        return BY_NAME[name].meant_to_be_edited and self.status[name]["edited"] and self.status[name]["state"] != "current"
 
     def _will_run(self, stages):
         """Those that get a new result in a run of everything: what is out of date, and what is made from that."""
@@ -557,30 +643,94 @@ class PrepTab(QWidget):
                 out.append(name)
         return out
 
-    def _progress(self, event):
-        if event["event"] == "stage":
-            if self._at:
-                self._show_item(self.items[self._at], "current", "done")
-            stage = BY_NAME[event["stage"]]
-            self.preview.stage_starts(stage.name, self._at)
-            self._at = stage.name
-            self._show_item(self.items[stage.name], "running", "running...")
-            self.progress_text.setText(stage.label)
-            self.progress.setRange(0, 0)                            # moving: no telling how long
-        elif event["event"] == "progress":
-            self.progress_text.setText(event["label"])
-            # at the end something else follows that can't be measured
-            self.progress.setRange(0, event["total"] if event["done"] < event["total"] else 0)
-            self.progress.setValue(event["done"])
+    def _mark_after(self, names):
+        """What is made from these, and up to date so far, won't be."""
+        for s in STAGES:
+            first = [n for n in names if n in BEFORE[s.name]]
+            if first and self.status[s.name]["state"] == "current":
+                self.status[s.name] = {**self.status[s.name], "state": "outdated", "text": f"out of date with the new {BY_NAME[first[0]].label}"}
 
-    def _run_ended(self, ok):
-        run, self._run = self._run, None
-        run.deleteLater()
-        if not ok:
-            self._say("\nStopped by an error, see above.\n")
-        self._say("\n")
-        self.preview.run_ends()
+    def _next(self):
+        """Start what can start."""
+        if self._asking:
+            return
+        for s in STAGES:
+            free = s.name in self._queue and len(self._runs) < self.at_once.value()
+            if free and not any(b in self._queue or b in self._runs for b in BEFORE[s.name]) and not any(s.name in BEFORE[r] for r in self._runs):
+                self._start(s.name)
+        if not self.running and (self._finished or self._failed):
+            self._run_ended()
+        self._show_status()
         self._show_running()
+
+    def _start(self, name):
+        options = self._queue.pop(name)
+        self._runs[name] = p = PrepProcess(self.project.folder / FILES["prep"], ["--only", name, *options], self)
+        p.options = options
+        self._doing[name], self._lines[name] = "running", ""
+        p.text.connect(lambda text: self._heard(name, text))
+        p.event.connect(lambda event: self._progress(name, event))
+        p.ended.connect(lambda ok: self._stage_ended(name, ok))
+        self.preview.stage_starts(name)
+        p.start()
+
+    def _end(self, name):
+        """Stop one stage, without a word; nothing if it isn't running."""
+        p = self._runs.pop(name, None)
+        if p:
+            p.stop()
+            p.deleteLater()
+
+    def _heard(self, name, text):
+        """Several stages talk at once: whole lines for the log, with a name; the one that isn't finished shows in the list."""
+        *lines, self._lines[name] = (self._lines[name] + text).split("\n")
+        for line in lines:
+            if line.strip():
+                label = f"{BY_NAME[name].label}: "
+                self._say(f"{label}{line.strip().removeprefix(label)}\n")
+        self._show_doing(name, self._lines[name].strip().removesuffix("...").strip())
+
+    def _progress(self, name, event):
+        if event["event"] == "progress":
+            # at the end something else follows that can't be measured
+            share = f", {100 * event['done'] // event['total']}%" if event["done"] < event["total"] else ""
+            self._show_doing(name, event["label"] + share)
+
+    def _show_doing(self, name, text):
+        self._doing[name] = f"running: {text}" if text else "running"
+        if name in self._runs:
+            self._show_item(self.items[name], "running", self._doing[name])
+
+    def _stage_ended(self, name, ok):
+        self._heard(name, "\n")                                     # a last line without an end
+        self._runs.pop(name).deleteLater()
+        ended = [name]
+        if ok:
+            self._finished.append(name)
+            self.status[name] = {**self.status[name], "state": "current", "text": "done", "edited": False}
+            self._mark_after_queue(name)
+        else:
+            self._failed.append(name)
+            self.status[name] = {**self.status[name], "state": "outdated", "text": "stopped by an error, see below"}
+            dropped = [s.name for s in STAGES if s.name in self._queue and name in BEFORE[s.name]]
+            for d in dropped:
+                del self._queue[d]
+                self.status[d] = {**self.status[d], "text": f"left out: no new {BY_NAME[name].label}"}
+                self._say(f"{BY_NAME[d].label} is left out: it needs {BY_NAME[name].label}\n")
+            ended += dropped
+        self.preview.stages_end(ended)
+        self._next()
+
+    def _mark_after_queue(self, name):
+        """This one is ready, but something it is made from is to be made anew."""
+        self._mark_after([s.name for s in STAGES if s.name in BEFORE[name] and (s.name in self._queue or s.name in self._runs)])
+
+    def _run_ended(self):
+        if self._failed:
+            self._say(f"Stopped by an error, see above: {', '.join(BY_NAME[s].label for s in self._failed)}\n")
+        self._say("\n")
+        self._finished, self._failed = [], []
+        self.preview.run_ends()
         self.check()
 
     def stop_clicked(self):
@@ -592,11 +742,14 @@ class PrepTab(QWidget):
 
     def stop(self):
         """End whatever runs, without a word."""
-        for p in (self._check, self._run):
-            if p:
-                p.stop()
-                p.deleteLater()
-        self._check = self._run = self._todo = None
+        if self._check:
+            self._check.stop()
+            self._check.deleteLater()
+        self._queue.clear()
+        for name in list(self._runs):
+            self._end(name)
+        self._check = self._todo = None
+        self._finished, self._failed = [], []
         self.preview.run_ends()
         self._show_running()
 

@@ -180,6 +180,15 @@ class MainWindow(QMainWindow):
         box.exec()
         return box.clickedButton() is button
 
+    def choose(self, text, question, options):
+        """The number of the option picked, None if cancelled."""
+        box = QMessageBox(QMessageBox.Icon.Question, APP_NAME, text, QMessageBox.StandardButton.Cancel, self)
+        box.setInformativeText(question)
+        buttons = [box.addButton(o, QMessageBox.ButtonRole.AcceptRole) for o in options]
+        box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        return next((i for i, b in enumerate(buttons) if b is box.clickedButton()), None)
+
     def error(self, title, text):
         QMessageBox.critical(self, title, f"{title}.\n\n{text}")
 

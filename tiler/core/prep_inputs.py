@@ -425,20 +425,31 @@ def polys_only(g):
     return Polygon()
 
 
+READ_FEATURES = 50_000             # polygons held in memory at a time while reading
+
+
 def read_union(path, crs, layer=None, where=None, touching=None, min_km2=0.0):
     """All polygons of a vector file, reprojected, repaired and dissolved into one geometry.
     where: SQL filter on the attributes; touching: only features that intersect this geometry (in crs); min_km2: only features at least
     this big. Returns (geometry, number of features used)."""
-    gdf = gpd.read_file(path, **{k: v for k, v in (("layer", layer), ("where", where)) if v})
-    gdf = gdf[gdf.geometry.notna() & ~gdf.geometry.is_empty]
-    if gdf.crs is None:
-        raise SystemExit(f"{path} has no CRS; set one in QGIS (Layer Properties -> Source) and save again")
-    gdf = gdf.to_crs(crs)
-    if touching is not None:
-        gdf = gdf[gdf.intersects(shapely.box(*touching.bounds))]
-    if min_km2 > 0:
-        gdf = gdf[gdf.area >= min_km2 * 1e6]
-    return polys_only(shapely.union_all(shapely.make_valid(gdf.geometry.values))), len(gdf)
+    kept, start = [], 0
+    while True:                                           # in portions: of a million lakes only the big ones are needed
+        gdf = gpd.read_file(path, skip_features=start, max_features=READ_FEATURES,
+                            **{k: v for k, v in (("layer", layer), ("where", where)) if v})
+        n, start = len(gdf), start + READ_FEATURES
+        gdf = gdf[gdf.geometry.notna() & ~gdf.geometry.is_empty]
+        if gdf.crs is None:
+            raise SystemExit(f"{path} has no CRS; set one in QGIS (Layer Properties -> Source) and save again")
+        gdf = gdf.to_crs(crs)
+        if touching is not None:
+            gdf = gdf[gdf.intersects(shapely.box(*touching.bounds))]
+        if min_km2 > 0:
+            gdf = gdf[gdf.area >= min_km2 * 1e6]
+        kept.append(np.array(gdf.geometry.values))
+        if n < READ_FEATURES:
+            break
+    geoms = np.concatenate(kept)
+    return polys_only(shapely.union_all(shapely.make_valid(geoms))), len(geoms)
 
 
 def part_gpkg(path):
@@ -962,6 +973,25 @@ def buffer_parts(parts, dist, quad_segs=4):
     return [p for p in shapely.get_parts(g) if not p.is_empty]
 
 
+PIECE_POINTS, PIECE_MIN_M = 10_000, 2_500.0
+
+
+def cut_up(parts):
+    """The same area as smaller polygons that touch, halving whatever has more than PIECE_POINTS points. Growing one river system with millions
+    of points in one go took 14 GB; in pieces, joined up again afterwards (see buffer_parts), 2 GB and a third of the time."""
+    todo, out = list(parts), []
+    while todo:
+        p = todo.pop()
+        x0, y0, x1, y1 = p.bounds
+        if shapely.get_num_coordinates(p) <= PIECE_POINTS or max(x1 - x0, y1 - y0) < 2 * PIECE_MIN_M:
+            out.append(p)
+            continue
+        x, y = (x0 + x1) / 2, (y0 + y1) / 2
+        halves = (box(x0, y0, x, y1), box(x, y0, x1, y1)) if x1 - x0 > y1 - y0 else (box(x0, y0, x1, y), box(x0, y, x1, y1))
+        todo += [q for h in halves for q in shapely.get_parts(polys_only(shapely.intersection(p, h))) if not q.is_empty]
+    return out
+
+
 def cover_raster(C, pre, path, force):
     """Write `path`: the share (0..1) of every RES_M cell that is covered by the wanted classes. Reused when the source, classes and grid
     are unchanged (it is the slow part), so the settings after it are quick to try. Returns (cover, transform)."""
@@ -1207,7 +1237,7 @@ def stage_water(C, force):
         source = [p for p in shapely.get_parts(polys_only(water.intersection(land))) if not p.is_empty]
     with step("Closing gaps"):
         close = C["WATER_CLOSE_GAPS_M"]
-        parts = buffer_parts(buffer_parts(source, close, 5), -close, 5)
+        parts = buffer_parts(buffer_parts(cut_up(source), close, 5) if close else source, -close, 5)
     with step("Dropping small pieces, filling islands and widening"):
         min_area, min_hole, filled, kept = C["WATER_MIN_AREA_KM2"] * 1e6, C["WATER_FILL_HOLES_KM2"] * 1e6, [], []
         dropped = [p for p in parts if p.area < min_area]
@@ -1377,12 +1407,13 @@ def main():
         return
     os.makedirs(C["INTERIM_FOLDER"], exist_ok=True)
     t0 = time.time()
-    info(f"prep_inputs.py: {Path(a.config).name} -> {C['INTERIM_FOLDER']}")
+    if not EVENTS:                   # the app runs every stage by itself: it would say this nine times
+        info(f"prep_inputs.py: {Path(a.config).name} -> {C['INTERIM_FOLDER']}")
 
     def tell_map():
         w, h = (v * 1000.0 / C["SCALE"] for v in map_extent_m(C["OCEAN_PATH"], C["CRS"]))
         info(f"Map: {crs_label(C['CRS'])}, scale 1 : {C['SCALE']:,.0f} from {C['SCALE_FROM']}; ocean border {w:,.0f} x {h:,.0f} mm")
-    if C["STEP"] != 1:
+    if C["STEP"] != 1 and (not EVENTS or "dem" in only):
         warn(f"STEP = {C['STEP']} in {os.path.basename(C['BUILD_CONFIG'])}: this DEM is already at the mesh cell size, so set STEP = 1 "
              f"(otherwise the tiler averages it down another {C['STEP']}x)")
     for s in STAGES:                 # always in pipeline order; a changed upstream output makes the later stage rerun
@@ -1391,7 +1422,7 @@ def main():
             s.run(C, a.force)
         if s.name == "ocean_border":                      # the border is there now: so is the scale
             set_scale(C)
-            if C["SCALE"]:
+            if C["SCALE"] and (not EVENTS or "ocean_border" in only):
                 tell_map()
     info(f"Done in {_fmt_dur(time.time() - t0)}.")
 
