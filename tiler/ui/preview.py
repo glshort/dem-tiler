@@ -57,6 +57,7 @@ LAYERS = (                         # from the bottom up
     Layer("water", "SURFACE_WATER_PATH", "Surface water", "#3f8fd0", opacity=0.85),
     Layer("dem", "DEM_PATH", "Terrain"),                            # light and shadow on the colours below, see TerrainItem
     Layer("tile_grid", "GRID_PATH", "Tile grid", "", "#4a4a4a", True),
+    Layer("mount_points", "MOUNT_POINTS_PATH", "Mounting holes", "#c2188f", shown=True),
 )
 TILE_PENS = {None: ("#4a4a4a", 1.5), True: ("#1f8f43", 1.5), False: ("#d32020", 3.0)}    # fits the printer: not known, yes, no. The last is on top
 # in the Generate tab: what a tile looks like by its state, and the outline of the ticked ones
@@ -147,8 +148,9 @@ class Grid(NamedTuple):
     unchecked: str                 # why it isn't known what fits
 
 
-def read_grid(path, crs, id_field=None, settings=None, ocean=None):
-    """The tile grid, checked by the tiler's own rules if the project's settings file and the ocean border are given."""
+def read_grid(path, crs, id_field=None, settings=None, ocean=None, holes=None):
+    """The tile grid, checked by the tiler's own rules if the project's settings file and the ocean border are given. holes: the mounting
+    holes, which the connectors keep clear of."""
     good = _features(path, crs)
     column = tile_id_column([c for c in good.columns if c != good.geometry.name], id_field)
     labels = {i: tile_label(None if column is None else good.at[i, column], i) for i in good.index}
@@ -156,7 +158,7 @@ def read_grid(path, crs, id_field=None, settings=None, ocean=None):
     check, on, unchecked = None, False, "" if ocean else "there is no ocean border yet"
     if ocean and len(good):
         try:
-            cfg = load_config(settings, OCEAN_PATH=str(ocean), GRID_PATH=str(path))
+            cfg = load_config(settings, OCEAN_PATH=str(ocean), GRID_PATH=str(path), MOUNT_POINTS_PATH=holes and str(holes))
             check, on = check_grid(cfg, good, ocean), cfg.DOVETAIL_ENABLED
         except (Exception, SystemExit) as e:                         # the core reports bad settings with SystemExit
             unchecked = str(e) or type(e).__name__
@@ -166,6 +168,20 @@ def read_grid(path, crs, id_field=None, settings=None, ocean=None):
         tiles.append(Tile(_path(_polygons([g])), (at.x, -at.y), labels[i], check and check.fits[i], check.why.get(i, "") if check else "", tags[i]))
     return Grid(tiles, [_path([p]) for p in check.connectors] if check else [], on,
                 [(labels[a], labels[b]) for a, b in check.unconnected] if check else [], unchecked)
+
+
+def read_holes(path, crs, settings=None, ocean=None):
+    """([(x, y)], their radius on the map; 0 = not known without the project's settings and the ocean border)"""
+    points = shapely.get_parts(np.asarray(_features(path, crs).geometry.values, dtype=object))
+    points = points[shapely.get_type_id(points) == 0]
+    radius = 0.0
+    if ocean:
+        try:
+            cfg = load_config(settings, OCEAN_PATH=str(ocean))
+            radius = cfg.MOUNT_HOLE_DIAMETER_MM / 2 * cfg.MM_TO_M
+        except (Exception, SystemExit):                              # the grid's check says what is wrong
+            pass
+    return [(x, -y) for x, y in shapely.get_coordinates(points).tolist()], radius
 
 
 def read_terrain(path, crs):
@@ -355,6 +371,30 @@ class GridItem(ShapeItem):
             painter.drawPath(path)
 
 
+class HolesItem(QGraphicsItem):
+    """The mounting holes, to scale, but never too small to see."""
+    LEAST = 3.0                                                     # radius on screen
+
+    def __init__(self, places, radius, colour):
+        super().__init__()
+        self.places, self.radius, self.colour = [QPointF(x, y) for x, y in places], radius, QColor(colour)
+        self.bounds = QPolygonF(self.places).boundingRect()
+        room = radius + 0.03 * max(self.bounds.width(), self.bounds.height())           # for the small ones, on a map seen whole
+        self.bounds.adjust(-room, -room, room, room)
+
+    def boundingRect(self):
+        return self.bounds
+
+    def paint(self, painter, option, widget=None):
+        radius = max(self.radius, self.LEAST / painter.worldTransform().m11())
+        pen = QPen(QColor("#ffffff"), 1)
+        pen.setCosmetic(True)
+        painter.setPen(pen)
+        painter.setBrush(self.colour)
+        for p in self.places:
+            painter.drawEllipse(p, radius, radius)
+
+
 class TerrainItem(QGraphicsPixmapItem):
     """The shaded relief, laid over the other layers as light and shadow."""
 
@@ -510,7 +550,7 @@ class Preview(QWidget):
             if not there or self.crs is None:
                 self._drop(layer.name)
                 continue
-            job = (layer, path, self.crs, _stamp(path), self._to_check_with() if layer.name == "tile_grid" else None)
+            job = (layer, path, self.crs, _stamp(path), self._to_check_with() if layer.name in ("tile_grid", "mount_points") else None)
             if self.jobs.get(layer.name) != job:
                 if (box.isChecked() or layer.name == "tile_grid") and self.isVisible() and not state:    # the grid: for the warning in the list
                     self.jobs[layer.name] = job
@@ -530,14 +570,19 @@ class Preview(QWidget):
         return self.project.to_path(self.project.get(layer.key)) if self.project else None
 
     def _to_check_with(self):
-        """(settings file, ocean border, ID column, state of all files that count) to check the tile grid with. No border while it is being made."""
+        """(settings file, ocean border, ID column, mounting holes, state of all files that count) to check the tile grid with. No border and no
+        holes while they are being made."""
         ocean = LAYERS[0]
         border = self._file(ocean)
         if border is None or not border.is_file() or self._state(ocean):
             border = None
         settings = self.project.folder / FILES["project"]
-        others = [self.project.to_path(self.project.get(k)) for k in ("BAMBU_TEMPLATE_3MF", "MOUNT_POINTS_PATH")]
-        return settings, border, self.project.get("TILE_ID_FIELD"), tuple(_stamp(p) for p in (settings, border, *others) if p)
+        layer = next(la for la in LAYERS if la.name == "mount_points")
+        holes = self._file(layer)
+        if holes is not None and (not holes.is_file() or self._state(layer)):
+            holes = None
+        template = self.project.to_path(self.project.get("BAMBU_TEMPLATE_3MF"))
+        return settings, border, self.project.get("TILE_ID_FIELD"), holes, tuple(_stamp(p) for p in (settings, border, template, holes) if p)
 
     @property
     def grid(self):
@@ -656,8 +701,12 @@ class Preview(QWidget):
                         self.loaded.emit(job, None, "")
                         return
                     if layer.name == "tile_grid":
-                        settings, ocean, id_field, _stamps = check
-                        result = read_grid(path, crs, id_field, settings, ocean and self._copy(ocean, "ocean_border", tmp))
+                        settings, ocean, id_field, holes, _stamps = check
+                        result = read_grid(path, crs, id_field, settings, ocean and self._copy(ocean, "ocean_border", tmp),
+                                           holes and self._copy(holes, "mount_points", tmp))
+                    elif layer.name == "mount_points":
+                        settings, ocean, *_rest = check
+                        result = read_holes(path, crs, settings, ocean and self._copy(ocean, "ocean_border", tmp))
                     else:
                         result = read_terrain(path, crs) if layer.name == "dem" else (read_vector(path, crs, bool(layer.line)),)
         except Exception as e:
@@ -708,6 +757,8 @@ class Preview(QWidget):
         self._show_note()
 
     def _make_item(self, layer, shape, extra=None):
+        if layer.name == "mount_points":
+            return HolesItem(shape, extra, layer.fill)
         if layer.name == "dem":
             item = TerrainItem(QPixmap.fromImage(shape))
             item.setTransformationMode(Qt.TransformationMode.SmoothTransformation)

@@ -332,7 +332,7 @@ class PrepTab(QWidget):
             column.addWidget(about)
             row = QHBoxLayout()
             actions = [("run", "Run this stage", lambda: self.run(stage.name)), ("result", "Open result", lambda: self.open(stage.result)),
-                       ("changes", "Open what it changed", lambda: self.open(stage.changes))] if used else []
+                       ("changes", "Open what it changed", lambda: self.open(stage.changes))][:3 if stage.changes else 2] if used else []
             if any(s.kind == "edits" for s in stage.settings) and used:
                 actions.append(("edits", "Open hand edits", self.open_edits))
             if stage.optional:
@@ -354,7 +354,8 @@ class PrepTab(QWidget):
                     form.addRow(label, field)
                 column.addLayout(form)
             elif stage.own:
-                column.addWidget(QLabel("Not made in this project: your own file is used. Pick it here, or add this stage to have one made."))
+                column.addWidget(QLabel("Not made in this project: your own file is used. Pick it here, or add this stage to have one made." if stage.own_needed
+                                        else "Not used in this project. Add this stage to have them placed, or pick a file of your own here."))
                 field = self.fields[stage.own] = PathField(stage.label, VECTOR_FILTER)
                 field.show_setting(self.project, self.project.get(stage.own))
                 field.changed.connect(lambda value, key=stage.own: self._set_own(key, value))
@@ -446,7 +447,8 @@ class PrepTab(QWidget):
             if self.project is None or not self.project.has("prep"):
                 state, text = None, ""
             elif not self._in_use(s):
-                state, text = (None, "not used") if not s.own else (None, "your own file") if self.project.get(s.own) else ("problem", "no file picked yet")
+                state, text = (None, "not used") if not s.own else (None, "your own file") if self.project.get(s.own) else (
+                    ("problem", "no file picked yet") if s.own_needed else (None, "not used"))
             elif s.name in self._runs:
                 state, text = "running", self._doing[s.name]
             elif s.name in self._queue:

@@ -20,11 +20,12 @@ class Stage(NamedTuple):
     label: str
     about: str
     result: str                    # files in INTERIM_FOLDER
-    changes: str
+    changes: str                   # empty = none
     settings: tuple
     after: tuple = ("ocean_border", "land_mask")   # stages whose results it reads
     optional: bool = True
     own: str = ""                  # setting in project.toml for a file of your own, used when the stage is not
+    own_needed: bool = True        # the tiler can't do without
     meant_to_be_edited: bool = False   # a hand-edited result is kept when the stage is out of date
 
 
@@ -125,6 +126,13 @@ STAGES = (
            Setting("GRID_JOIN_BELOW_PERCENT", "Join pieces below", "number", "Smaller pieces are joined to a neighbour where that still fits",
                    "% of a full tile", "never", maximum=100)),
           after=("ocean_border",), own="GRID_PATH", meant_to_be_edited=True),
+    Stage("mount_points", "Mounting holes", "Screw holes in the back of the tiles: one in each sharp corner, more only where a part would stick out far, clear "
+          "of the connectors. Move, add or delete points in QGIS as you like: your version is kept. The size of the holes is set in the Generate tab.",
+          "mount_points.gpkg", "",
+          (Setting("MOUNT_EDGE_MM", "Distance from the edges", "number", "Where a tile is narrow or small, the holes come closer to its edges", "mm", default=30),
+           Setting("MOUNT_OVERHANG_MM", "Biggest overhang", "number", "How far a part of a tile may stick out beyond its holes. Lower = more holes", "mm",
+                   default=40)),
+          after=("ocean_border", "tile_grid"), own="MOUNT_POINTS_PATH", own_needed=False, meant_to_be_edited=True),
 )
 BY_NAME = {s.name: s for s in STAGES}
 BEFORE = {}                        # {stage: every stage that has to be ready first, directly or through another one}

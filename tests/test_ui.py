@@ -222,6 +222,8 @@ def test_add_and_remove_stages(tmp_path):
         if p.has_stage(stage):
             p.remove_stage(stage)
         p.set(STAGE_RESULTS[stage][0], own)
+    if not p.has_stage("mount_points"):
+        p.add_stage("mount_points")
     p.save()
     original = (tmp_path / "prep.toml").read_text(encoding="utf-8")
     in_use = [s for s in STAGE_RESULTS if s not in MADE_UNLESS_GIVEN]
@@ -237,12 +239,12 @@ def test_add_and_remove_stages(tmp_path):
     for stage in in_use:
         p.remove_stage(stage)
     assert "stages 4 and 5" not in p._doc["prep"].as_string()
-    for stage in ("tile_grid", "water", "forest", "ocean_border", "unmapped", "ice", "all_veg"):
+    for stage in ("mount_points", "tile_grid", "water", "forest", "ocean_border", "unmapped", "ice", "all_veg"):
         p.add_stage(stage)
     p.save()
     with open(tmp_path / "prep.toml", "rb") as fh:
         saved = tomllib.load(fh)
-    assert list(saved) == ["general", "ocean_border", "land_mask", "unmapped", "dem", "all_veg", "forest", "ice", "water", "tile_grid"]
+    assert list(saved) == ["general", "ocean_border", "land_mask", "unmapped", "dem", "all_veg", "forest", "ice", "water", "tile_grid", "mount_points"]
     assert p.get("OCEAN_PATH") == "ocean_border.gpkg" and not p.tiler_uses("ocean_border")       # their own file stays until asked
     assert saved["water"]["WATER_SOURCE"] == "" and p.get("SURFACE_WATER_PATH") == "interim/water_mask.gpkg"
     p.set("SURFACE_ICE_PATH", "my_ice.gpkg")                         # someone's own file: not touched
@@ -641,6 +643,34 @@ def test_preview(window, prep_tab):
     assert "Tile grid can't be shown" in view.note.text() and "tile_grid" not in view.items
 
 
+def test_mounting_holes(window, prep_tab):
+    """Not used until the stage is added; then they are placed, shown to scale, and moved ones are kept."""
+    tab, view, project = prep_tab, prep_tab.preview, window.project
+    tab.wait(lambda: not view.busy)
+    assert tab.items["mount_points"].text(1) == "not used" and not view.boxes["mount_points"].isEnabled()
+    select(tab, "mount_points")
+    assert set(tab.buttons) == {"add"} and "MOUNT_POINTS_PATH" in tab.fields
+    tab.add_stage()
+    assert project.get("MOUNT_POINTS_PATH") == "interim/mount_points.gpkg" and "changes" not in tab.buttons
+    tab.fields["MOUNT_EDGE_MM"].setValue(8)                          # each tile is about 40 x 30 mm
+    tab.fields["MOUNT_OVERHANG_MM"].setValue(10)
+    assert window.save()
+    tab.run("mount_points")
+    tab.wait(lambda: tab.idle() and not view.busy)
+    holes, count = view.items["mount_points"], len(gpd.read_file(project.folder / "interim" / "mount_points.gpkg"))
+    assert count >= 8
+    assert tab.items["mount_points"].text(1) == "up to date" and holes.isVisible() and window.errors == []
+    assert len(holes.places) == count and holes.radius == pytest.approx(2.8 * 500, rel=1e-4)        # 5.6 mm wide at 1 : 500,000
+    path = project.folder / "interim" / "mount_points.gpkg"
+    moved = gpd.read_file(path)
+    moved.iloc[1:].to_file(path, layer="mount_points", driver="GPKG")
+    tab.fields["MOUNT_EDGE_MM"].setValue(9)
+    assert window.save()
+    tab.run()
+    tab.wait(lambda: tab.idle() and not view.busy)
+    assert len(view.items["mount_points"].places) == count - 1 and "edited by hand" in tab.items["mount_points"].text(1)
+
+
 def test_grid_is_checked_for_the_printer(window, prep_tab):
     """Tiles that don't fit are red, with a warning in the list, and bow-ties show where the connectors go; saved settings count."""
     tab, view, project = prep_tab, prep_tab.preview, window.project
@@ -939,6 +969,14 @@ def test_settings_of_the_tiler(window, generate):
     assert project.get("LAND_BASE_FILAMENT") == 5 and tab.fields["UNMAPPED_FILAMENT"].currentData() == 5 and project.get("UNMAPPED_FILAMENT") is None
     tab.fields["MARKS_ENABLED"].setChecked(True)
     assert tab.fields["MARK_FILAMENT"].isEnabled()
+    assert not tab.fields["MOUNT_HOLE_DIAMETER_MM"].isEnabled()
+    project.set("MOUNT_POINTS_PATH", "my_holes.gpkg", section="paths")
+    tab._enable_colours()
+    assert tab.fields["MOUNT_HOLE_DIAMETER_MM"].isEnabled() and tab.fields["MOUNT_HOLE_DEPTH_MM"].text() == "like the connectors"
+    tab.fields["MOUNT_HOLE_DIAMETER_MM"].setValue(4)
+    tab.fields["MOUNT_HOLE_DEPTH_MM"].setValue(6)
+    assert (project.get("MOUNT_HOLE_DIAMETER_MM"), project.get("MOUNT_HOLE_DEPTH_MM")) == (4, 6)
+    project.set("MOUNT_POINTS_PATH", "")
     tab.wait(lambda: not tab.preview.busy and tab.preview.grid)
     bowties = tab.preview.items["tile_grid"].bowties
     for on in (True, False):                                         # on the map at once

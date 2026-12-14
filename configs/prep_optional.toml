@@ -1,6 +1,6 @@
 # Optional prep stages: what the app puts into a project's prep.toml when one is added. Each block (heading and section) can also be
 # copied by hand; then set the matching path in project.toml too (OCEAN_PATH, GRID_PATH, UNMAPPED_PATH, ALL_VEG_PATH, FOREST_PATH, SURFACE_ICE_PATH,
-# SURFACE_WATER_PATH). The numbers are those of the Alaska map (about 1 : 1,900,000): good to start with, not right for every map.
+# SURFACE_WATER_PATH, MOUNT_POINTS_PATH). The numbers are those of the Alaska map (about 1 : 1,900,000): good to start with, not right for every map.
 
 
 # ---------------------------------------------------------------- stage 0: ocean border (the outline of the whole map)
@@ -115,3 +115,14 @@ WATER_EDITS = "water_edits.gpkg"   # your own changes, like LAND_EDITS
 [tile_grid]
 GRID_TILE_MARGIN_MM = 5.0          # free space around a tile on the plate, on every side
 GRID_JOIN_BELOW_PERCENT = 10.0     # join pieces smaller than this share of a full tile to a neighbour, if that still fits; 0 = never
+
+
+# ---------------------------------------------------------------- stage 9: mounting holes
+# A few screw holes in the back of every tile: one in each sharp corner, then more only where a part would stick out far beyond the holes. They
+# stay clear of the bow-tie connectors. Move, add or delete points in QGIS as you like: an edited file is used as it is and never replaced
+# unasked. Width and depth of the holes are in project.toml (MOUNT_HOLE_*). Sizes are on the print.
+# Leave out this section to use points of your own (MOUNT_POINTS_PATH in project.toml), or for tiles without holes.
+# Output: interim/mount_points.gpkg.
+[mount_points]
+MOUNT_EDGE_MM = 30.0               # distance from the edges of the tile; less from the map's own edge where a tile is narrow, and on small tiles
+MOUNT_OVERHANG_MM = 40.0           # how far a part of a tile may stick out beyond its holes; lower = more holes

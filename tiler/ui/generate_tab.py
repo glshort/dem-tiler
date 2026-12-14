@@ -218,6 +218,16 @@ class GenerateTab(QWidget):
                 box.toggled.connect(lambda on, key=key, section=section: self._switched(key, on, section))
                 form.addRow("", box)
 
+            for key, text, tip in (("MOUNT_HOLE_DIAMETER_MM", "Mounting hole width", "Of the holes in the back of the tiles; where they go is in the Prep tab"),
+                                   ("MOUNT_HOLE_DEPTH_MM", "Mounting hole depth", "From the back; the tiles are solid up to the sea")):
+                value = p.get(key)
+                field = self.fields[key] = NumberField(Setting(key, "", "number", unit="mm", zero="like the connectors" if "DEPTH" in key else "",
+                                                               maximum=50), value if isinstance(value, (int, float)) else 0)
+                field.setMinimum(0 if "DEPTH" in key else 0.5)
+                field.tip = tip
+                field.valueChanged.connect(lambda v, key=key: self._set(key, v or "", "mounting_holes"))
+                form.addRow(text, field)
+
             colours = template_colours(p)
             for c in PAINTS:
                 field = self.fields[c.key] = SlotField(colours, p.get(c.key) or (p.get(c.same_as) if c.same_as else None))
@@ -263,6 +273,10 @@ class GenerateTab(QWidget):
                 field.blockSignals(False)
 
     def _enable_colours(self):
+        for key in ("MOUNT_HOLE_DIAMETER_MM", "MOUNT_HOLE_DEPTH_MM"):
+            used = bool(self.project.get("MOUNT_POINTS_PATH"))
+            self.fields[key].setEnabled(used)
+            self.fields[key].setToolTip(self.fields[key].tip if used else "No mounting holes in this project: add them in the Prep tab")
         for c in PAINTS:
             used = not c.file or bool(self.project.get(c.file))
             self.fields[c.key].setEnabled(used)

@@ -1,5 +1,5 @@
 """prep_inputs.py: rebuild the tiler's input layers (land mask, unmapped land, DEM, vegetation, glaciers, surface water) from the raw source data,
-and make an ocean border and a first tile grid if you have none of your own.
+and make an ocean border, a first tile grid and the places of the mounting holes if you have none of your own.
 
 Run from the repository folder:
 
@@ -12,8 +12,8 @@ Run from the repository folder:
 
 Each stage writes its result to INTERIM_FOLDER plus a *_debug.gpkg showing what it changed. A stage is skipped when its inputs,
 settings and the outputs of the stages it depends on are unchanged since its last run (recorded in INTERIM_FOLDER/<stage>.sig.json).
-A result you edited by hand is used as it is; a stage that would have to overwrite it stops (the ocean border and the tile grid, which are
-meant to be edited, stay in use instead). Better: draw changes in the edits files
+A result you edited by hand is used as it is; a stage that would have to overwrite it stops (the ocean border, the tile grid and the
+mounting holes, which are meant to be edited, stay in use instead). Better: draw changes in the edits files
 (OCEAN_EDITS, LAND_EDITS, UNMAPPED_EDITS, ALL_VEG_EDITS, FOREST_EDITS, ICE_EDITS, WATER_EDITS), which are applied on every run.
 """
 import argparse
@@ -51,7 +51,10 @@ ROOT = Path(__file__).resolve().parents[2]   # repository folder
 from tiler.core.coast import ease_coast
 from tiler.core.outline import map_outline
 from tiler.core.tile_grid import largest_tile_mm, make_grid
-from tiler.core.common import parse_crs, crs_label, check_print_settings, print_scale, cell_size_m, map_extent_m, file_bytes_id, utf8_output
+from tiler.core.config import load_config as load_tiler_config
+from tiler.core.layout import EDGE_TOL_MM, grid_clip_box, load_outline, place_dovetails
+from tiler.core.mount_holes import place_holes
+from tiler.core.common import parse_crs, crs_label, check_print_settings, print_scale, cell_size_m, map_extent_m, file_bytes_id, tile_id_column, tile_label, utf8_output
 
 _REQUIRED = {
     "general": ("BUILD_CONFIG", "INTERIM_FOLDER"),
@@ -62,6 +65,7 @@ _COVER_KEYS = ("SOURCE", "CLASSES", "RES_M", "MIN_COVER", "MIN_PATCH_KM2", "CLOS
 _OPTIONAL_STAGES = {"ocean_border": ("OCEAN_MARGIN_MM", "OCEAN_CLOSE_GAPS_MM", "OCEAN_SMOOTH_MM", "OCEAN_SMOOTH_PASSES", "OCEAN_STRAIGHT_MIN_MM",
                                      "OCEAN_MIN_PART_PERCENT"),
                     "tile_grid": ("GRID_TILE_MARGIN_MM", "GRID_JOIN_BELOW_PERCENT"),
+                    "mount_points": ("MOUNT_EDGE_MM", "MOUNT_OVERHANG_MM"),
                     "unmapped": ("UNMAPPED_SOURCE", "UNMAPPED_MIN_ISLAND_KM2"),      # required only if the section is there
                     "all_veg": tuple(f"ALL_VEG_{k}" for k in _COVER_KEYS),
                     "forest": tuple(f"FOREST_{k}" for k in _COVER_KEYS),
@@ -363,7 +367,7 @@ def is_current(C, name, plan):
     return _stage_record(C, name).get("sig") == plan.sig and all(Path(p).exists() for p in [plan.out, *plan.others])
 
 
-MEANT_TO_BE_EDITED = ("ocean_border", "tile_grid")      # only a starting point: a hand-edited one is kept, without stopping
+MEANT_TO_BE_EDITED = ("ocean_border", "tile_grid", "mount_points")      # only a starting point: a hand-edited one is kept, without stopping
 
 
 def stage_is_current(C, name, label, plan, force):
@@ -1422,6 +1426,81 @@ def stage_grid(C, force):
     stage_done(C, "tile_grid", plan)
 
 
+# ---------------------------------------------------------------- stage 9: mounting holes
+MOUNT_VERSION = "mount-v1"
+_MOUNT_BUILD_KEYS = ("DOVETAIL_LENGTH_MM", "DOVETAIL_WIDTH_MM", "DOVETAIL_WAIST_MM", "DOVETAIL_FALLBACK_SCALES", "DOVETAIL_CLEARANCE_MM",
+                     "DOVETAIL_EDGE_MARGIN_MM", "DOVETAIL_TWO_KEY_RATIO", "DOVETAIL_TWO_KEY_INSET", "MOUNT_HOLE_DIAMETER_MM",
+                     "TEMPLATES_MOUNT_HOLE_DIAMETER_MM", "SIMPLIFY_MM", "BASE_MM")
+MOUNT_WALL_MM = 3.0                # at least this much plastic between a hole and the edge of its tile
+
+
+def plan_mount(C, create=False):
+    out = Path(C["INTERIM_FOLDER"]) / "mount_points.gpkg"
+    need_own_path(C, "MOUNT_POINTS_PATH", out, "mount_points")
+    need_ocean(C, "Mounting holes")
+    b, keys = C["BUILD"], _OPTIONAL_STAGES["mount_points"]
+    need_numbers(C, keys)
+    if not C["MOUNT_EDGE_MM"] or not C["MOUNT_OVERHANG_MM"]:
+        raise SystemExit("config: MOUNT_EDGE_MM and MOUNT_OVERHANG_MM must be above 0")
+    if not b.get("GRID_PATH"):
+        raise SystemExit(f"GRID_PATH is not set in {Path(C['BUILD_CONFIG']).name}")
+    grid = (Path(C["BUILD_CONFIG"]).parent / b["GRID_PATH"]).resolve()
+    grid_made = C["GRID_TILE_MARGIN_MM"] is not None and grid == (Path(C["INTERIM_FOLDER"]) / "tile_grid.gpkg").resolve()
+    if grid_made:
+        need_result(grid, "Mounting holes", "tile_grid")
+    own, made = ocean_input(C)
+    (made if grid_made else own).append(str(grid))
+    params = {k: C[k] for k in (*keys, "SCALE", "CRS_WKT")} | {k: b.get(k) for k in _MOUNT_BUILD_KEYS}
+    return Plan(stage_signature("mount_points", MOUNT_VERSION, params, own, made), out, [])
+
+
+def stage_mount(C, force):
+    """A few screw holes in the back of every tile: in its corners and where it would stick out far, clear of the connectors. See mount_holes.py."""
+    if C["MOUNT_EDGE_MM"] is None:
+        info("Mounting holes: " + ("your own file" if C["BUILD"].get("MOUNT_POINTS_PATH") else "none") + " (no [mount_points] section)")
+        return
+    plan = plan_mount(C, create=True)
+    if stage_is_current(C, "mount_points", "Mounting holes", plan, force):
+        return
+    cfg = load_tiler_config(C["BUILD_CONFIG"])
+    crs, mm = C["CRS"], cfg.MM_TO_M
+    info(f"Mounting holes {C['MOUNT_EDGE_MM']:g} mm from the edges, nothing more than {C['MOUNT_OVERHANG_MM']:g} mm outside the holes")
+    grid = gpd.read_file(cfg.GRID_PATH).to_crs(crs)
+    area = grid_clip_box(cfg, grid.total_bounds)
+    ocean = load_outline(cfg, cfg.OCEAN_PATH, area)
+    edge = ocean.boundary.buffer(EDGE_TOL_MM * mm)
+    with step("Finding the places of the connectors"):    # also while they are switched off: then the holes can stay when they are switched on
+        pockets = place_dovetails(cfg, grid, ocean, area)[0]
+    radius = max(cfg.MOUNT_HOLE_DIAMETER_MM, cfg.TEMPLATES_MOUNT_HOLE_DIAMETER_MM) / 2
+    column = tile_id_column([c for c in grid.columns if c != grid.geometry.name], cfg.TILE_ID_FIELD)
+    points, names, bare, loose = [], [], [], []
+    with step("Placing the holes"):
+        for i, cell in grid.geometry.items():
+            shape = Polygon() if cell is None else polys_only(shapely.make_valid(cell).intersection(ocean))
+            if shape.is_empty:
+                continue
+            name = tile_label(None if column is None else grid.at[i, column], i)
+            taken = shapely.union_all(pockets[i]).buffer((radius + cfg.DOVETAIL_EDGE_MARGIN_MM) * mm) if pockets[i] else Polygon()
+            found, without = place_holes(shape, shape.boundary.difference(edge), taken, C["MOUNT_EDGE_MM"] * mm, C["MOUNT_OVERHANG_MM"] * mm,
+                                         (radius + MOUNT_WALL_MM) * mm)
+            points += found
+            names += [name] * len(found)
+            if not found:
+                bare.append(name)
+            elif without:
+                loose.append(name)
+    with step(f"Writing {plan.out.name}"):
+        write_layers(plan.out, {"mount_points": gpd.GeoDataFrame({"tile": names}, geometry=points, crs=crs)}, crs,
+                     put=lambda tmp, o: put_result(C, "mount_points", tmp, o))
+    info(f"  {len(points)} holes in {len(set(names))} tiles")
+    if bare:
+        warn(f"no room for a mounting hole in tile {', '.join(bare)}")
+    if loose:
+        warn(f"a separate piece without a mounting hole in tile {', '.join(loose)}")
+    info("  move, add or delete points in QGIS as you like, your version is kept")
+    stage_done(C, "mount_points", plan)
+
+
 # ---------------------------------------------------------------- main
 class Stage(NamedTuple):
     name: str
@@ -1440,7 +1519,8 @@ STAGES = [Stage("ocean_border", "Ocean border", stage_ocean, plan_ocean, "OCEAN_
           Stage("forest", "Forest", stage_forest, plan_forest, "FOREST_SOURCE", ("ocean_border", "land_mask")),
           Stage("ice", "Glaciers", stage_ice, plan_ice, "ICE_SOURCE", ("ocean_border", "land_mask")),
           Stage("water", "Surface water", stage_water, plan_water, "WATER_SOURCE", ("ocean_border", "land_mask")),
-          Stage("tile_grid", "Tile grid", stage_grid, plan_grid, "GRID_TILE_MARGIN_MM", ("ocean_border",))]
+          Stage("tile_grid", "Tile grid", stage_grid, plan_grid, "GRID_TILE_MARGIN_MM", ("ocean_border",)),
+          Stage("mount_points", "Mounting holes", stage_mount, plan_mount, "MOUNT_EDGE_MM", ("ocean_border", "tile_grid"))]
 
 
 def stage_status(C):
