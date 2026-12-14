@@ -38,7 +38,9 @@ SIZES = {
     "water": (Size("WATER_MIN_SOURCE_KM2", "WATER_MIN_SOURCE_MM2", 25.0), Size("WATER_CLOSE_GAPS_M", "WATER_CLOSE_GAPS_MM", 0.38),
               Size("WATER_MIN_AREA_KM2", "WATER_MIN_AREA_MM2", 2.5), Size("WATER_FILL_HOLES_KM2", "WATER_FILL_HOLES_MM2", 3.3),
               Size("WATER_GROW_M", "WATER_GROW_MM", 0.25), Size("WATER_MIN_WIDTH_M", "WATER_MIN_WIDTH_MM", 1.0, True, True),
-              Size("WATER_MIN_LAND_M", "WATER_MIN_LAND_MM", 1.0, True, True)),
+              Size("WATER_MIN_LAND_M", "WATER_MIN_LAND_MM", 1.0, True, True),
+              Size("WATER_LINES_WIDTH_M", "WATER_LINES_WIDTH_MM", 1.0, False, True),
+              Size("WATER_LINES_MIN_LENGTH_M", "WATER_LINES_MIN_LENGTH_MM", 12.0)),
 }
 KEYS = tuple(k for sizes in SIZES.values() for s in sizes for k in (s.ground, s.print))
 

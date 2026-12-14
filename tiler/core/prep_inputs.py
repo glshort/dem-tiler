@@ -55,6 +55,7 @@ from tiler.core.config import load_config as load_tiler_config
 from tiler.core.layout import EDGE_TOL_MM, grid_clip_box, load_outline, place_dovetails
 from tiler.core.mount_holes import place_holes
 from tiler.core import print_sizes
+from tiler.core.dem_sources import dem_layers, files_in
 from tiler.core.common import parse_crs, crs_label, check_print_settings, print_scale, cell_size_m, map_extent_m, file_bytes_id, tile_id_column, tile_label, utf8_output
 
 _REQUIRED = {
@@ -77,10 +78,11 @@ _OPTIONAL_STAGES = {"ocean_border": ("OCEAN_MARGIN_MM", "OCEAN_CLOSE_GAPS_MM", "
 _OPTIONAL = ("VERBOSE", "OCEAN_EDITS", "LAND_SOURCE_LAYER", "LAND_EDITS", "UNMAPPED_SOURCE_LAYER", "UNMAPPED_WHERE", "UNMAPPED_EASE_RATIO", "UNMAPPED_EASE_MAX_M",
              "UNMAPPED_EDITS", "DEM_RES_M",
              "ALL_VEG_EDITS", "FOREST_EDITS", "ICE_SOURCE_LAYER", "ICE_EDITS",
-             "WATER_SOURCE_LAYER", "WATER_WHERE", "WATER_EDITS", *print_sizes.KEYS)
+             "WATER_SOURCE_LAYER", "WATER_WHERE", "WATER_JOIN_BY", "WATER_EDITS",
+             "WATER_LINES_SOURCE", "WATER_LINES_SOURCE_LAYER", "WATER_LINES_WHERE", *print_sizes.KEYS)
 _PATH_KEYS = ("BUILD_CONFIG", "INTERIM_FOLDER", "OCEAN_EDITS", "LAND_SOURCE", "LAND_EDITS", "UNMAPPED_SOURCE", "UNMAPPED_EDITS",
               "ALL_VEG_SOURCE", "ALL_VEG_EDITS", "FOREST_SOURCE", "FOREST_EDITS", "ICE_SOURCE", "ICE_EDITS",
-              "WATER_SOURCE", "WATER_EDITS")
+              "WATER_SOURCE", "WATER_LINES_SOURCE", "WATER_EDITS")
 _PATH_LIST_KEYS = ("DEM_SOURCES",)
 
 
@@ -478,15 +480,17 @@ def union_in_blocks(geoms):
     return shapely.union_all(list(in_threads(lambda b: shapely.union_all(g[b]), blocks)))
 
 
+LINE_TYPES = ("LineString", "MultiLineString", "LinearRing")
 READ_FEATURES = 50_000             # polygons held in memory at a time while reading
 
 
-def read_union(path, crs, layer=None, where=None, touching=None, min_km2=0.0, in_blocks=False):
+def read_union(path, crs, layer=None, where=None, touching=None, min_km2=0.0, in_blocks=False, join_by=None):
     """All polygons of a vector file, reprojected, repaired and dissolved into one geometry.
     where: SQL filter on the attributes; touching: only features that intersect this geometry (in crs); min_km2: only features at least
     this big; in_blocks: faster, but rings may start at another point, and the ocean border's smoothing depends on that (it moved by km).
+    join_by: attribute that says which polygons belong together (a river's name or number): min_km2 counts for all of them as one.
     Returns (geometry, number of features used)."""
-    kept, start = [], 0
+    kept, areas, names, lines, start = [], [], [], 0, 0
     while True:                                           # in portions: of a million lakes only the big ones are needed
         gdf = gpd.read_file(path, skip_features=start, max_features=READ_FEATURES,
                             **{k: v for k, v in (("layer", layer), ("where", where)) if v})
@@ -497,13 +501,61 @@ def read_union(path, crs, layer=None, where=None, touching=None, min_km2=0.0, in
         gdf = gdf.to_crs(crs)
         if touching is not None:
             gdf = gdf[gdf.intersects(shapely.box(*touching.bounds))]
-        if min_km2 > 0:
+        lines += int(gdf.geom_type.isin(LINE_TYPES).sum())
+        if join_by and join_by not in gdf.columns:
+            raise SystemExit(f"{os.path.basename(path)} has no attribute {join_by!r}; it has {', '.join(map(str, gdf.columns.drop(gdf.geometry.name)))}")
+        if min_km2 > 0 and join_by:
+            areas.append(gdf.area.to_numpy())
+            names += [None if v is None or v != v or v == "" else v for v in gdf[join_by].tolist()]
+        elif min_km2 > 0:
             gdf = gdf[gdf.area >= min_km2 * 1e6]
         kept.append(np.array(gdf.geometry.values))
         if n < READ_FEATURES:
             break
     geoms = np.concatenate(kept)
+    if areas:
+        area, total = np.concatenate(areas), {}
+        for name, a in zip(names, area):
+            total[name] = total.get(name, 0.0) + a
+        # without a name: each for itself
+        geoms = geoms[np.array([(a if name is None else total[name]) >= min_km2 * 1e6 for name, a in zip(names, area)], dtype=bool)]
+    if lines:
+        warn(f"{lines:,} lines in {os.path.basename(path)} are not used: only polygons count here"
+             + (" (rivers drawn as lines go into WATER_LINES_SOURCE)" if touching is not None else ""))
     return polys_only((union_in_blocks if in_blocks else shapely.union_all)(shapely.make_valid(geoms))), len(geoms)
+
+
+def read_lines(path, crs, layer=None, where=None, touching=None):
+    """All lines of a vector file, reprojected, as an array of single lines. where, touching: as in read_union."""
+    kept, start = [], 0
+    while True:
+        gdf = gpd.read_file(path, skip_features=start, max_features=READ_FEATURES,
+                            **{k: v for k, v in (("layer", layer), ("where", where)) if v})
+        n, start = len(gdf), start + READ_FEATURES
+        if gdf.crs is None:
+            raise SystemExit(f"{path} has no CRS; set one in QGIS (Layer Properties -> Source) and save again")
+        gdf = gdf[gdf.geometry.notna() & ~gdf.geometry.is_empty & gdf.geom_type.isin(LINE_TYPES)].to_crs(crs)
+        if touching is not None:
+            gdf = gdf[gdf.intersects(shapely.box(*touching.bounds))]
+        kept.append(shapely.get_parts(shapely.force_2d(np.array(gdf.geometry.values, dtype=object))))
+        if n < READ_FEATURES:
+            return np.concatenate(kept)
+
+
+def connected(geoms):
+    """For every geometry the number of the group it belongs to: those that touch, directly or through others."""
+    group = list(range(len(geoms)))
+
+    def top(i):
+        while group[i] != i:
+            group[i] = i = group[group[i]]
+        return i
+
+    for i, j in shapely.STRtree(geoms).query(geoms, predicate="intersects").T.tolist() if len(geoms) else ():
+        a, b = top(i), top(j)
+        if a != b:
+            group[max(a, b)] = min(a, b)
+    return np.array([top(i) for i in range(len(geoms))], dtype=int)
 
 
 def part_gpkg(path):
@@ -911,7 +963,7 @@ def plan_dem(C, create=False):
     params = {k: C[k] for k in ("DEM_RES_M", "DEM_RESAMPLING", "DEM_FILL_MAX_DIST_KM", "DEM_FILL_SMOOTHING", "CRS_WKT", "NODATA")}
     folder = Path(C["INTERIM_FOLDER"])
     return Plan(stage_signature("dem", DEM_VERSION, params,       # the sources in priority order: that order matters too
-                                C["DEM_SOURCES"] + own, masks + made),
+                                [f for p in C["DEM_SOURCES"] for f in files_in(p)] + own, masks + made),
                 folder / "dem.tif", [folder / "dem_mosaic.tif", folder / "dem_debug.gpkg"])
 
 
@@ -927,17 +979,18 @@ def stage_dem(C, force):
     info(f"DEM: {W:,} x {H:,} cells at {res:g} m ({res * 1000.0 / C['SCALE']:.3f} mm on the print, {C['RES_FROM']}) "
          f"from {len(C['DEM_SOURCES'])} source(s)")
 
+    layers = dem_layers(C["DEM_SOURCES"], ocean_border(C).bounds, rcrs, float(nd), info)
     # ---- 1) mosaic: every source warped onto the grid; the first source with data wins per cell
     windows = list(_windows(W, H))
-    counts = [0] * len(C["DEM_SOURCES"])
-    for p in C["DEM_SOURCES"]:
+    counts = [0] * len(layers)
+    for name, p, _ in layers:
         with rasterio.open(p) as s:
             if s.crs is None:
                 raise SystemExit(f"{p} has no CRS")
             if s.crs.is_projected and s.crs.linear_units in ("metre", "meter") and max(s.res) > res * 1.05:
-                warn(f"{os.path.basename(p)} has {max(s.res):g} m cells, coarser than the {res:g} m output: the print will be "
+                warn(f"{name} has {max(s.res):g} m cells, coarser than the {res:g} m output: the print will be "
                      f"no sharper than the source there")
-            detail(f"    {os.path.basename(p)}: EPSG {s.crs.to_epsg()}, {s.res[0]:g} m cells, nodata {s.nodata}")
+            detail(f"    {name}: EPSG {s.crs.to_epsg()}, {s.res[0]:g} m cells, nodata {s.nodata}")
 
     opened = []
 
@@ -948,7 +1001,7 @@ def stage_dem(C, force):
                          resampling=C["_RESAMPLING"], src_nodata=s.nodata if s.nodata is not None else nd, nodata=nd, dtype="float32",
                          tolerance=0.001)                 # cells; GDAL's default (0.125) moves the terrain by metres, differently per window
 
-    readers = [PerThread(lambda p=p: warped(p)) for p in C["DEM_SOURCES"]]
+    readers = [PerThread(lambda p=p: warped(p)) for _, p, _ in layers]
 
     def read(win):
         z, used = np.full((win.height, win.width), nd, dtype=np.float32), [0] * len(readers)
@@ -973,8 +1026,8 @@ def stage_dem(C, force):
         for f in [v for r in readers for v in r.all] + opened:
             f.close()
     replace_file(tmp, mosaic_path)
-    for p, n in zip(C["DEM_SOURCES"], counts):
-        info(f"  {os.path.basename(p)}: {n:,} cells ({n * res * res / 1e6:,.0f} km2)")
+    for (name, _, _), n in zip(layers, counts):
+        info(f"  {name}: {n:,} cells ({n * res * res / 1e6:,.0f} km2)")
 
     # ---- 2) clip to the ocean border, set everything that is not land to 0 m, then fill the holes that are left (all on land)
     def cells_in(geoms):
@@ -1377,23 +1430,48 @@ def stage_ice(C, force):
 WATER_VERSION = "water-v1"
 
 
+def _line_sizes():
+    return [s.ground for s in print_sizes.SIZES["water"] if s.ground.startswith("WATER_LINES_")]
+
+
 def plan_water(C, create=False):
-    need_source(C, "WATER_SOURCE")
+    if not C["WATER_LINES_SOURCE"]:                       # one of the two will do
+        need_source(C, "WATER_SOURCE")
     folder = Path(C["INTERIM_FOLDER"])
     land_path = folder / "land_mask.gpkg"
     need_ocean(C, "Surface water")
     need_result(land_path, "Surface water", "land_mask")
     own, made = ocean_input(C)
-    numbers = [s.ground for s in print_sizes.SIZES["water"] if not s.extra]
+    numbers = [s.ground for s in print_sizes.SIZES["water"] if not s.extra and s.ground not in _line_sizes()]
     params = {k: C[k] for k in (*numbers, "WATER_SOURCE_LAYER", "WATER_WHERE", "CRS_WKT")}
     params.update(_extra_sizes(C, "water"), edits=edits_id(C, "WATER_EDITS", create))
-    return Plan(stage_signature("water", WATER_VERSION, params, [C["WATER_SOURCE"], *own], [land_path, *made]),
+    if C["WATER_JOIN_BY"]:                                # these came later: only there when used, so older results stay up to date
+        params["WATER_JOIN_BY"] = C["WATER_JOIN_BY"]
+    if C["WATER_LINES_SOURCE"]:
+        params.update({k: C[k] for k in (*_line_sizes(), "WATER_LINES_SOURCE_LAYER", "WATER_LINES_WHERE")})
+    sources = [C[k] for k in ("WATER_SOURCE", "WATER_LINES_SOURCE") if C[k]]
+    return Plan(stage_signature("water", WATER_VERSION, params, [*sources, *own], [land_path, *made]),
                 folder / "water_mask.gpkg", [folder / "water_mask_debug.gpkg"])
+
+
+def river_lines(C, land):
+    """The lines of WATER_LINES_SOURCE on land that belong to something long enough, and how many lines there were."""
+    lines = read_lines(C["WATER_LINES_SOURCE"], C["CRS"], C["WATER_LINES_SOURCE_LAYER"], C["WATER_LINES_WHERE"], touching=ocean_border(C))
+    n = len(lines)
+    # a river comes in many pieces, from one confluence to the next: what counts is the length of everything that hangs together
+    group = connected(lines)
+    length = np.bincount(group, weights=shapely.length(lines), minlength=1)
+    lines = lines[length[group] >= C["WATER_LINES_MIN_LENGTH_M"]] if n else lines
+    shapely.prepare(land)
+    inside = shapely.contains_properly(land, lines)
+    cut = shapely.get_parts(shapely.intersection(lines[~inside], land)) if (~inside).any() else np.array([], dtype=object)
+    cut = shapely.get_parts(cut)                          # a collection can hold multi-part lines
+    return np.concatenate([lines[inside], cut[shapely.length(cut) > 0]]), n
 
 
 def stage_water(C, force):
     """Lake and river polygons -> the big ones, joined up, small pieces and islands dropped, widened so they show on the print."""
-    if C["WATER_SOURCE"] is None:
+    if C["WATER_SOURCE"] is None and not C["WATER_LINES_SOURCE"]:
         info("Surface water: none (no [water] section)")
         return
     plan = plan_water(C, create=True)
@@ -1401,17 +1479,24 @@ def stage_water(C, force):
         return
     out, (dbg,), crs = plan.out, plan.others, C["CRS"]
     land_path = out.with_name("land_mask.gpkg")
-    info(f"Surface water from {os.path.basename(C['WATER_SOURCE'])}")
-    info(size_note(C, *(s.ground for s in print_sizes.SIZES["water"])))
+    info("Surface water from " + " and ".join(os.path.basename(C[k]) for k in ("WATER_SOURCE", "WATER_LINES_SOURCE") if C[k]))
+    info(size_note(C, *(s.ground for s in print_sizes.SIZES["water"] if C["WATER_LINES_SOURCE"] or s.ground not in _line_sizes())))
     with step("Reading and dissolving the lakes and rivers"):
-        water, n_src = read_union(C["WATER_SOURCE"], crs, C["WATER_SOURCE_LAYER"], C["WATER_WHERE"], touching=ocean_border(C),
-                                  min_km2=C["WATER_MIN_SOURCE_KM2"], in_blocks=True)
-        water = polys_only(shapely.force_2d(water))
-    if water.is_empty:
+        water, n_src, lines, n_lines = Polygon(), 0, [], 0
+        if C["WATER_SOURCE"]:
+            water, n_src = read_union(C["WATER_SOURCE"], crs, C["WATER_SOURCE_LAYER"], C["WATER_WHERE"], touching=ocean_border(C),
+                                      min_km2=C["WATER_MIN_SOURCE_KM2"], in_blocks=True, join_by=C["WATER_JOIN_BY"])
+            water = polys_only(shapely.force_2d(water))
+    if C["WATER_SOURCE"] and water.is_empty:
         warn("no lakes or rivers on this map: check WATER_SOURCE, WATER_WHERE and WATER_MIN_SOURCE_KM2")
     with step("Clipping to the land mask"):
         land = polys_only(gpd.read_file(land_path).to_crs(crs).geometry.union_all())
         source = [p for p in shapely.get_parts(polys_only(water.intersection(land))) if not p.is_empty]
+    if C["WATER_LINES_SOURCE"]:
+        with step("Reading the rivers drawn as lines"):
+            lines, n_lines = river_lines(C, land)
+        if not len(lines):
+            warn("no rivers drawn as lines on this map: check WATER_LINES_SOURCE, WATER_LINES_WHERE and WATER_LINES_MIN_LENGTH_MM")
     with step("Closing gaps"):
         parts = close_parts(source, C["WATER_CLOSE_GAPS_M"])
     with step("Dropping small pieces, filling islands and widening"):
@@ -1428,18 +1513,27 @@ def stage_water(C, force):
     if C["WATER_MIN_WIDTH_M"] and parts:
         with step("Widening what is too narrow to print"):
             parts = widen_narrow(parts, C["WATER_MIN_WIDTH_M"], known=2 * C["WATER_GROW_M"])
+    if len(lines) and C["WATER_LINES_WIDTH_M"]:           # they have their width already: not widened with the others
+        with step("Giving the lines their width"):
+            drawn = shapely.buffer(lines, C["WATER_LINES_WIDTH_M"] / 2, quad_segs=5)
+            parts = _pieces(union_in_blocks(np.concatenate([np.asarray(parts, dtype=object), drawn])))
     if C["WATER_MIN_LAND_M"] and parts:
         with step("Filling land too narrow to print"):        # last: widening makes the land between two channels narrower
             parts = close_parts(parts, C["WATER_MIN_LAND_M"] / 2)
     with step("Applying hand edits"):
         water = polys_only(shapely.union_all(parts))
         water, added, removed = apply_edits(C, "WATER_EDITS", water)
+    if len(lines) and water.area > 0.2 * land.area:
+        warn(f"{water.area / land.area:.0%} of the land is water now: too many rivers for this scale? Keep the bigger ones with WATER_LINES_WHERE, "
+             "e.g. by stream order or discharge")
     final = [p for p in shapely.get_parts(water) if not p.is_empty]
     with step(f"Writing {out.name}"):
         write_result(C, "water", plan, final)
-        write_layers(dbg, {"source_on_land": parts_gdf(source, crs), "dropped_small": parts_gdf(dropped, crs),
+        write_layers(dbg, {"source_on_land": parts_gdf(source, crs), "lines_on_land": gpd.GeoDataFrame(geometry=list(lines), crs=crs), "dropped_small": parts_gdf(dropped, crs),
                            "filled_islands": parts_gdf(filled, crs), "edits_added": parts_gdf(shapely.get_parts(added), crs),
                            "edits_removed": parts_gdf(shapely.get_parts(removed), crs)}, crs)
+    if n_lines:
+        info(f"  {n_lines:,} river lines, {float(shapely.length(lines).sum()) / 1e3:,.0f} km of them used")
     info(f"  {n_src:,} lakes and rivers of {C['WATER_MIN_SOURCE_KM2']:g} km2 and up ({sum(p.area for p in source) / 1e6:,.0f} km2 on land) -> "
          f"{len(final):,} polygons, {water.area / 1e6:,.0f} km2; dropped {len(dropped):,} small pieces, filled {len(filled):,} islands"
          + edits_note(added, removed))

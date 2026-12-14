@@ -533,6 +533,7 @@ def test_settings_of_the_stages(window, prep_tab):
     assert type(project.get("DEM_FILL_SMOOTHING", which="prep")) is int
     rasters = tab.fields["DEM_SOURCES"]
     rasters.add([project.folder / "sources" / "better.tif"])
+    assert "Add folder..." in rasters.buttons
     rasters.list.setCurrentRow(1)
     rasters.move_up()
     assert project.get("DEM_SOURCES", which="prep") == ["sources/better.tif", "dem_source.tif"]

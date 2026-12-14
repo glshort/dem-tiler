@@ -104,16 +104,22 @@ ICE_EDITS = "ice_edits.gpkg"       # your own changes, like LAND_EDITS. Nothing 
 # Leave out this section if the map has no lakes or rivers to paint.
 # Output: interim/water_mask.gpkg, interim/water_mask_debug.gpkg (source water on land, dropped pieces, filled islands).
 [water]
-WATER_SOURCE = ""                  # lake and river polygons
+WATER_SOURCE = ""                  # lake and river polygons; "" if you only have rivers drawn as lines
 # WATER_SOURCE_LAYER = ""          # layer name inside a multi-layer gpkg; omit = first layer
 # WATER_WHERE = ""                 # SQL filter on the attributes, e.g. "kind IN ('Lake', 'River')"; omit = every feature
 WATER_MIN_SOURCE_MM2 = ""          # only source polygons at least this big (mm2; 4.4); 0 = all
+WATER_JOIN_BY = ""                 # attribute with a river's name or number: polygons that share it count as one for that size; "" = each for itself
 WATER_CLOSE_GAPS_MM = ""           # close gaps up to twice this wide (mm; 0.16); 0 = none
 WATER_MIN_AREA_MM2 = ""            # then drop pieces smaller than this (mm2; 0.44); 0 = keep all
 WATER_FILL_HOLES_MM2 = ""          # fill islands smaller than this (mm2; 0.58); 0 = none
 WATER_GROW_MM = ""                 # widen everything by this much on each side (mm; 0.105); 0 = none
 WATER_MIN_WIDTH_MM = ""            # then widen rivers narrower than this to it (mm; 0.25 = the thinnest line); 0 = off
 WATER_MIN_LAND_MM = ""             # and fill land between water narrower than this (mm; 0.25 = the thinnest line); 0 = off
+WATER_LINES_SOURCE = ""            # rivers drawn as lines (most river data of the world, e.g. HydroRIVERS); "" = none
+# WATER_LINES_SOURCE_LAYER = ""    # layer name inside a multi-layer gpkg; omit = first layer
+WATER_LINES_WHERE = ""             # SQL filter: keep the rivers that suit the scale, e.g. "ORD_STRA >= 5"; "" = every line
+WATER_LINES_WIDTH_MM = ""          # they are painted this wide (mm; 0.25 = the thinnest line)
+WATER_LINES_MIN_LENGTH_MM = ""     # leave out lines that, with everything connected to them, are shorter than this (mm; 5); 0 = keep all
 WATER_EDITS = "water_edits.gpkg"   # your own changes, like LAND_EDITS
 
 

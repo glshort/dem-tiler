@@ -45,7 +45,7 @@ LAND_EDITS = "land_mask_edits.gpkg"   # your own changes, applied on every run: 
 #    DEM_FILL_MAX_DIST_KM. Cells farther than that from any data stay empty and are reported.
 # Output: interim/dem_mosaic.tif (after step 1), interim/dem.tif (finished), interim/dem_debug.gpkg (filled / still empty areas).
 [dem]
-DEM_SOURCES = []   # first = highest priority
+DEM_SOURCES = []   # first = highest priority; each a raster file or a folder of tiles (subfolders count too)
 # DEM_RES_M = 500.0                # fixed output cell size (m); omit = from the print size and nozzle in project.toml (the usual way)
 DEM_RESAMPLING = "average"         # average (best when coarsening), bilinear, cubic, nearest, ...
 DEM_FILL_MAX_DIST_KM = 25.0        # fill holes up to this far from the nearest data

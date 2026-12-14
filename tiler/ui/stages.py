@@ -3,7 +3,7 @@
 Only names and texts: what the settings do is in tiler/core/prep_inputs.py, starting values are in configs/prep_*.toml."""
 from typing import NamedTuple
 
-from tiler.core.print_sizes import SIZES, on_ground
+from tiler.core.print_sizes import SIZES, is_set
 
 
 class Setting(NamedTuple):
@@ -59,11 +59,8 @@ def _size(ground, label, help_, zero="none", default=0.0):
 
 
 def shown(stage, project):
-    """The settings to show for a project: sizes on the print, unless its prep.toml has them on the ground."""
-    if stage.name not in SIZES:
-        return stage.settings
-    ground = on_ground(stage.name, lambda k: project.get(k, which="prep"))
-    hide = {s.print if project.get(s.ground, which="prep") not in (None, "") or ground and not s.extra else s.ground for s in SIZES[stage.name]}
+    """The settings to show for a project: each size on the print, unless its prep.toml has it on the ground."""
+    hide = {s.print if is_set(project.get(s.ground, which="prep")) else s.ground for s in SIZES.get(stage.name, ())}
     return tuple(s for s in stage.settings if s.key not in hide)
 
 
@@ -116,7 +113,7 @@ STAGES = (
            _edits("UNMAPPED", "The land mask still wins."))),
     Stage("dem", "DEM", "The terrain: the height rasters on one grid, 0 m at sea, holes on land filled.",
           "dem.tif", "dem_debug.gpkg",
-          (Setting("DEM_SOURCES", "Height rasters", "rasters", "The first one with data wins; the next ones fill its gaps"),
+          (Setting("DEM_SOURCES", "Height rasters", "rasters", "Files, or folders of tiles (subfolders count too). The first one with data wins; the next ones fill its gaps"),
            Setting("DEM_RES_M", "Cell size", "number", "Normally worked out from the print size and the nozzle", "m", "from the print size"),
            Setting("DEM_RESAMPLING", "Resampling", "resampling", "Average is best when the source is finer than the print"),
            Setting("DEM_FILL_MAX_DIST_KM", "Fill holes up to", "number", "Holes are filled up to this far from the nearest data", "km"),
@@ -137,6 +134,8 @@ STAGES = (
           "water_mask.gpkg", "water_mask_debug.gpkg",
           (Setting("WATER_SOURCE", "Water polygons", "vector", "Lakes and rivers"),
            _layer("WATER"), _where("WATER"),
+           Setting("WATER_JOIN_BY", "Belongs together by", "text", "Attribute with a river's name or number: polygons that share it count as one for "
+                   "the smallest size in the source; empty = each for itself"),
            *_size("WATER_MIN_SOURCE_KM2", "Smallest in the source", "Smaller source polygons are left out", "keep all"),
            *_size("WATER_CLOSE_GAPS_M", "Close gaps", "Gaps up to twice this wide are closed"),
            *_size("WATER_MIN_AREA_KM2", "Smallest piece", "Then smaller pieces are dropped", "keep all"),
@@ -144,6 +143,11 @@ STAGES = (
            *_size("WATER_GROW_M", "Widen", "On each side, so rivers show on the print"),
            *_size("WATER_MIN_WIDTH_M", "Narrowest river", "Narrower stretches are widened to this", "off"),
            *_size("WATER_MIN_LAND_M", "Narrowest land between water", "Narrower strips of land are filled", "off"),
+           Setting("WATER_LINES_SOURCE", "Rivers drawn as lines", "vector", "Most river data of the world comes as lines. Optional"),
+           _layer("WATER_LINES"),
+           Setting("WATER_LINES_WHERE", "Filter for the lines", "text", "SQL filter that keeps the rivers that suit the scale, e.g. ORD_STRA >= 5; empty = everything"),
+           *_size("WATER_LINES_WIDTH_M", "Width of the lines", "Rivers drawn as lines are painted this wide", "not painted"),
+           *_size("WATER_LINES_MIN_LENGTH_M", "Shortest line", "Lines that are shorter, with everything connected to them, are left out", "keep all"),
            _edits("WATER"))),
     Stage("tile_grid", "Tile grid", "A first grid: even rows and columns over the ocean border, as few tiles as fit on the target printer. Move its lines "
           "in QGIS as you like: your version is kept.",

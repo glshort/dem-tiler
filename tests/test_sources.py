@@ -1,0 +1,123 @@
+"""Source data as it is handed out around the world: heights in folders of tiles, rivers as lines, rivers cut into pieces."""
+import geopandas as gpd
+import numpy as np
+import pytest
+import rasterio
+import shapely
+from rasterio.transform import from_origin
+from rasterio.warp import Resampling, calculate_default_transform, reproject
+from shapely.geometry import LineString, box
+
+from synthetic import CENTRE, CRS, make_project
+from test_pipeline import run
+from tiler.core import prep_inputs as prep_core
+from tiler.core.dem_sources import files_in
+
+
+def set_line(prep, key, value):
+    lines = [f"{key} = {value}" if ln.startswith(f"{key} =") else ln for ln in prep.read_text(encoding="utf-8").splitlines()]
+    prep.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def write(path, a, like, transform, crs=None, **profile):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with rasterio.open(path, "w", **{"driver": "GTiff", "dtype": a.dtype.name, "count": 1, "width": a.shape[1], "height": a.shape[0], "crs": crs or like.crs,
+                                     "transform": transform, "nodata": like.nodata, **profile}) as dst:
+        dst.write(a, 1)
+
+
+def cut_into_tiles(source, folder, size, overlap=0, rows=None):
+    with rasterio.open(source) as src:
+        a = src.read(1)
+        for r in range(0, src.height, size):
+            for c in range(0, src.width, size):
+                if rows is None or rows(r):
+                    part = a[r:r + size + overlap, c:c + size + overlap]
+                    write(folder / f"row{r}" / f"t_{r}_{c}.tif", part, src, src.window_transform(((r, r + 1), (c, c + 1))))
+
+
+def dem(folder):
+    with rasterio.open(folder / "interim" / "dem.tif") as src:
+        return src.read(1)
+
+
+@pytest.mark.parametrize("overlap", [0, 6])
+def test_a_folder_of_tiles_is_like_one_raster(tmp_path, overlap):
+    """Not one cell differs from the DEM made of the uncut raster: no seams. Masks and error layers among the tiles are left out."""
+    _, prep = make_project(tmp_path)
+    run("tiler.core.prep_inputs", prep)
+    whole = dem(tmp_path)
+    tiles = tmp_path / "tiles_in"
+    cut_into_tiles(tmp_path / "dem_source.tif", tiles, 137, overlap)                # cuts that don't match the cells of the print
+    with rasterio.open(tmp_path / "dem_source.tif") as src:
+        write(tiles / "zz_mask.tif", np.full((src.height, src.width), 200, dtype="uint8"), src, src.transform, nodata=None)
+        write(tiles / "zz_HEM.tif", np.full((src.height, src.width), 5000, dtype="float32"), src, src.transform)
+        write(tiles / "far.tif", np.full((50, 50), 5000, dtype="float32"), src, from_origin(900_000, 900_000, 100, 100))
+    set_line(prep, "DEM_SOURCES", '["tiles_in"]')
+    out = run("tiler.core.prep_inputs", prep)
+    assert np.array_equal(dem(tmp_path), whole)
+    assert "are not" in out and "left out 2 that hold no heights" in out
+    assert "DEM: up to date" in run("tiler.core.prep_inputs", prep)
+    (tiles / "far.tif").unlink()                                                    # another set of files: done again
+    assert "DEM: up to date" not in run("tiler.core.prep_inputs", prep)
+
+
+def test_tiles_in_several_projections(tmp_path):
+    """Half of the map in degrees, half in metres, as at the edge of a UTM zone: together they cover everything."""
+    _, prep = make_project(tmp_path)
+    run("tiler.core.prep_inputs", prep)
+    whole, tiles = dem(tmp_path), tmp_path / "tiles_in"
+    cut_into_tiles(tmp_path / "dem_source.tif", tiles, 150, rows=lambda r: r < 300)
+    with rasterio.open(tmp_path / "dem_source.tif") as src:
+        tr, w, h = calculate_default_transform(src.crs, "EPSG:4326", src.width, src.height, *src.bounds)
+        a = np.full((h, w), src.nodata, dtype="float32")
+        reproject(src.read(1), a, src_transform=src.transform, src_crs=src.crs, src_nodata=src.nodata, dst_transform=tr, dst_crs="EPSG:4326",
+                  dst_nodata=src.nodata, resampling=Resampling.bilinear)
+        for c in range(0, w, 200):
+            write(tiles / f"degrees_{c}.tif", a[:, c:c + 200], src, tr @ tr.translation(c, 0), crs="EPSG:4326")
+    set_line(prep, "DEM_SOURCES", '["tiles_in"]')
+    run("tiler.core.prep_inputs", prep)
+    new = dem(tmp_path)
+    assert np.array_equal(new == -9999, whole == -9999) and np.abs(new - whole).max() < 60
+
+
+def test_folders_without_heights(tmp_path):
+    (tmp_path / "a.zip").write_bytes(b"")
+    with pytest.raises(SystemExit, match="unpack"):
+        files_in(tmp_path)
+    (tmp_path / "grid").mkdir()
+    for name in ("b.tif", "A.hgt", "b.tif.aux.xml", "index.vrt", "grid/w001001.adf", "grid/hdr.adf"):
+        (tmp_path / name).write_bytes(b"")
+    assert [f.replace("\\", "/").split("/")[-1] for f in files_in(tmp_path)] == ["A.hgt", "b.tif", "w001001.adf"]
+
+
+def test_rivers_drawn_as_lines(tmp_path):
+    """A river with a tributary, in pieces, runs into the sea; a short brook by itself is left out. No lake file at all."""
+    _, prep = make_project(tmp_path, variant="veg")
+    cx, cy = CENTRE
+    rivers = [LineString([(cx - 5_000, cy), (cx, cy)]), LineString([(cx, cy), (cx + 15_000, cy)]), LineString([(cx, cy + 600), (cx, cy)]),
+              LineString([(cx, cy - 6_000), (cx + 300, cy - 6_000)]), LineString([(cx - 4_000, cy + 5_000), (cx + 4_000, cy + 5_000)])]
+    gpd.GeoDataFrame({"ORD": [5, 5, 3, 5, 1]}, geometry=rivers, crs=CRS).to_crs(4326).to_file(tmp_path / "rivers.gpkg")
+    set_line(prep, "WATER_SOURCE", '""\nWATER_LINES_SOURCE = "rivers.gpkg"\nWATER_LINES_WHERE = "ORD >= 3"\nWATER_LINES_WIDTH_M = 200.0')
+    C = prep_core.load_config(prep)
+    assert 1_000 < C["WATER_LINES_MIN_LENGTH_M"] < 5_000
+    out = run("tiler.core.prep_inputs", prep, "--only", "land_mask,water")
+    water = gpd.read_file(tmp_path / "interim" / "water_mask.gpkg").union_all()
+    assert "river lines" in out and water.geom_type == "Polygon"                                     # the brook and the small river are not there
+    assert water.intersection(box(cx + 4_000, cy - 900, cx + 4_001, cy + 900)).area == pytest.approx(200, rel=0.01)
+    assert water.contains(shapely.Point(cx, cy + 500)) and water.bounds[2] >= cx + 10_990             # the tributary; up to the shore
+    assert "Surface water: up to date" in run("tiler.core.prep_inputs", prep, "--only", "water")
+
+
+def test_polygons_that_belong_together(tmp_path, capsys):
+    """The smallest size counts for a whole river, not for the pieces it is cut into; lines among polygons are reported."""
+    path = tmp_path / "w.gpkg"
+    squares = [box(i * 2_000, 0, i * 2_000 + 1_000, 1_000) for i in range(5)]
+    gpd.GeoDataFrame({"name": ["Big", "Big", "Big", None, None]}, geometry=squares, crs=CRS).to_file(path)
+    assert prep_core.read_union(path, CRS, min_km2=2.5)[1] == 0
+    assert prep_core.read_union(path, CRS, min_km2=2.5, join_by="name")[1] == 3
+    with pytest.raises(SystemExit, match="has no attribute 'river'.*name"):
+        prep_core.read_union(path, CRS, min_km2=2.5, join_by="river")
+    gpd.GeoDataFrame(geometry=[LineString([(0, 0), (9, 9)])], crs=CRS).to_file(path)
+    prep_core.read_union(path, CRS)
+    assert "1 lines in w.gpkg are not used" in capsys.readouterr().out

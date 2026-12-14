@@ -115,7 +115,7 @@ class FileListField(QWidget):
         self.list.addItems([str(v) for v in value or []])
         column = QVBoxLayout()
         self.buttons = {}
-        for text, action in (("Add...", self.browse), ("Remove", self.remove), ("Move up", self.move_up)):
+        for text, action in (("Add...", self.browse), ("Add folder...", self.browse_folder), ("Remove", self.remove), ("Move up", self.move_up)):
             button = self.buttons[text] = QPushButton(text)
             button.clicked.connect(action)
             column.addWidget(button)
@@ -133,6 +133,10 @@ class FileListField(QWidget):
     def browse(self):
         paths, _ = QFileDialog.getOpenFileNames(self, self.title, str(self.project.folder), self.file_filter)
         self.add(paths)
+
+    def browse_folder(self):
+        folder = QFileDialog.getExistingDirectory(self, self.title, str(self.project.folder))
+        self.add([folder] if folder else [])
 
     def add(self, paths):
         if paths:
