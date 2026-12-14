@@ -148,6 +148,18 @@ def test_growing_in_pieces_gives_the_same_shape(monkeypatch, tmp_path):
     assert len(grown) == len(whole) == 2
     assert shapely.union_all(grown).symmetric_difference(shapely.union_all(whole)).area < 1e-4 * sum(p.area for p in whole)
 
+    wide = [p.buffer(400) for p in whole]
+    shrunk, plain = prep.shrink_parts(wide, 600), [p.buffer(-600, quad_segs=4) for p in wide]
+    joined = prep.join_touching(shrunk)
+    assert len(shrunk) > 8 and len(joined.geoms) == len(plain) == 2 and joined.is_valid
+    assert joined.symmetric_difference(shapely.union_all(plain)).area < 1e-4 * joined.area
+    apart = [Point(0, 0).buffer(10), Point(100, 0).buffer(10), Point(15, 0).buffer(10)]
+    assert sorted(p.area for p in prep.join_touching(apart).geoms) == pytest.approx(sorted(p.area for p in shapely.union_all(apart).geoms))
+
+    dots = [Point(x, y).buffer(12) for x in range(0, 1_000, 20) for y in range(0, 1_000, 25)] + [Polygon()]      # enough for blocks
+    one, blocks = shapely.union_all(dots), prep.union_in_blocks(dots)
+    assert blocks.is_valid and blocks.symmetric_difference(one).area < 1e-6 * one.area and len(shapely.get_parts(blocks)) == len(shapely.get_parts(one))
+
     path = tmp_path / "lakes.gpkg"
     gpd.GeoDataFrame({"kind": ["a", "b"] * 5}, geometry=[Point(i * 3_000, 0).buffer(100 * (i + 1)) for i in range(10)], crs=CRS).to_file(path, driver="GPKG")
     read = [prep.read_union(path, CRS, where="kind = 'b'", min_km2=0.5)]

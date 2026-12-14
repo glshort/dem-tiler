@@ -22,7 +22,10 @@ import json
 import math
 import os
 import sys
+import threading
 import time
+import warnings
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, NamedTuple
 
@@ -425,13 +428,37 @@ def polys_only(g):
     return Polygon()
 
 
+warnings.filterwarnings("ignore", category=rasterio.errors.NotGeoreferencedWarning)      # rasterio about its own helpers; it can't hush them in threads
+THREADS = min(8, os.cpu_count() or 1)                   # GDAL and GEOS let threads work side by side; more hardly helps, and other stages run too
+
+
+def in_threads(work, items, threads=THREADS):
+    """map(work, items), several at a time; the results in order."""
+    with ThreadPoolExecutor(threads) as pool:
+        yield from pool.map(work, items)
+
+
+def union_in_blocks(geoms):
+    """union_all for many polygons all over the map: neighbours first, block by block in threads, then the blocks."""
+    g = np.asarray(geoms, dtype=object)
+    g = g[~shapely.is_empty(g)]
+    if len(g) < 1000:
+        return shapely.union_all(g)
+    n, blocks = 2 * math.ceil(math.sqrt(THREADS)), []
+    x, y = shapely.get_coordinates(shapely.centroid(g)).T
+    for column in np.array_split(np.argsort(x, kind="stable"), n):
+        blocks += np.array_split(column[np.argsort(y[column], kind="stable")], n)
+    return shapely.union_all(list(in_threads(lambda b: shapely.union_all(g[b]), blocks)))
+
+
 READ_FEATURES = 50_000             # polygons held in memory at a time while reading
 
 
-def read_union(path, crs, layer=None, where=None, touching=None, min_km2=0.0):
+def read_union(path, crs, layer=None, where=None, touching=None, min_km2=0.0, in_blocks=False):
     """All polygons of a vector file, reprojected, repaired and dissolved into one geometry.
     where: SQL filter on the attributes; touching: only features that intersect this geometry (in crs); min_km2: only features at least
-    this big. Returns (geometry, number of features used)."""
+    this big; in_blocks: faster, but rings may start at another point, and the ocean border's smoothing depends on that (it moved by km).
+    Returns (geometry, number of features used)."""
     kept, start = [], 0
     while True:                                           # in portions: of a million lakes only the big ones are needed
         gdf = gpd.read_file(path, skip_features=start, max_features=READ_FEATURES,
@@ -449,7 +476,7 @@ def read_union(path, crs, layer=None, where=None, touching=None, min_km2=0.0):
         if n < READ_FEATURES:
             break
     geoms = np.concatenate(kept)
-    return polys_only(shapely.union_all(shapely.make_valid(geoms))), len(geoms)
+    return polys_only((union_in_blocks if in_blocks else shapely.union_all)(shapely.make_valid(geoms))), len(geoms)
 
 
 def part_gpkg(path):
@@ -802,6 +829,26 @@ def dem_grid(C):
     return from_origin(x0, y1, res, res), int(round((x1 - x0) / res)), int(round((y1 - y0) / res))
 
 
+class PerThread:
+    """Open files for in_threads: GDAL wants a handle for each thread. Closed at the end of the with block."""
+
+    def __init__(self, opener):
+        self.opener, self.mine, self.all = opener, threading.local(), []
+
+    def get(self):
+        if not hasattr(self.mine, "files"):
+            self.mine.files = self.opener()
+            self.all.append(self.mine.files)
+        return self.mine.files
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        for f in self.all:
+            f.close()
+
+
 def _windows(width, height, size=CHUNK):
     for r in range(0, height, size):
         for c in range(0, width, size):
@@ -855,42 +902,50 @@ def stage_dem(C, force):
 
     # ---- 1) mosaic: every source warped onto the grid; the first source with data wins per cell
     windows = list(_windows(W, H))
-    srcs, vrts, counts = [], [], []
-    try:
-        for p in C["DEM_SOURCES"]:
-            s = rasterio.open(p)
+    counts = [0] * len(C["DEM_SOURCES"])
+    for p in C["DEM_SOURCES"]:
+        with rasterio.open(p) as s:
             if s.crs is None:
                 raise SystemExit(f"{p} has no CRS")
-            srcs.append(s)
             if s.crs.is_projected and s.crs.linear_units in ("metre", "meter") and max(s.res) > res * 1.05:
                 warn(f"{os.path.basename(p)} has {max(s.res):g} m cells, coarser than the {res:g} m output: the print will be "
                      f"no sharper than the source there")
-            vrts.append(WarpedVRT(s, crs=rcrs, transform=transform, width=W, height=H,
-                                  resampling=C["_RESAMPLING"], src_nodata=s.nodata if s.nodata is not None else nd,
-                                  nodata=nd, dtype="float32",
-                                  tolerance=0.001))  # cells; GDAL's default (0.125) moves the terrain by metres, differently per window
-            counts.append(0)
             detail(f"    {os.path.basename(p)}: EPSG {s.crs.to_epsg()}, {s.res[0]:g} m cells, nodata {s.nodata}")
-        tmp = str(mosaic_path) + ".part.tif"
+
+    opened = []
+
+    def warped(path):
+        s = rasterio.open(path)
+        opened.append(s)
+        return WarpedVRT(s, crs=rcrs, transform=transform, width=W, height=H,
+                         resampling=C["_RESAMPLING"], src_nodata=s.nodata if s.nodata is not None else nd, nodata=nd, dtype="float32",
+                         tolerance=0.001)                 # cells; GDAL's default (0.125) moves the terrain by metres, differently per window
+
+    readers = [PerThread(lambda p=p: warped(p)) for p in C["DEM_SOURCES"]]
+
+    def read(win):
+        z, used = np.full((win.height, win.width), nd, dtype=np.float32), [0] * len(readers)
+        for k, r in enumerate(readers):
+            hole = (z == nd)
+            if not hole.any():
+                break
+            a = r.get().read(1, window=win).astype(np.float32)
+            take = hole & (a != nd) & np.isfinite(a)
+            z[take] = a[take]
+            used[k] = int(take.sum())
+        return z, used
+
+    tmp = str(mosaic_path) + ".part.tif"
+    try:
         with rasterio.open(tmp, "w", **_profile(transform, W, H, float(nd), rcrs)) as dst:
-            for i, win in enumerate(windows, 1):
-                z = np.full((win.height, win.width), nd, dtype=np.float32)
-                for k, v in enumerate(vrts):
-                    hole = (z == nd)
-                    if not hole.any():
-                        break
-                    a = v.read(1, window=win).astype(np.float32)
-                    take = hole & (a != nd) & np.isfinite(a)
-                    z[take] = a[take]
-                    counts[k] += int(take.sum())
+            for i, (win, (z, used)) in enumerate(zip(windows, in_threads(read, windows)), 1):
+                counts = [a + b for a, b in zip(counts, used)]
                 dst.write(z, 1, window=win)
                 chunk_progress(i, len(windows), "Mosaicking")
-        replace_file(tmp, mosaic_path)
     finally:
-        for v in vrts:
-            v.close()
-        for s in srcs:
-            s.close()
+        for f in [v for r in readers for v in r.all] + opened:
+            f.close()
+    replace_file(tmp, mosaic_path)
     for p, n in zip(C["DEM_SOURCES"], counts):
         info(f"  {os.path.basename(p)}: {n:,} cells ({n * res * res / 1e6:,.0f} km2)")
 
@@ -964,16 +1019,27 @@ def smooth_ring(ring, passes):
 
 
 def buffer_parts(parts, dist, quad_segs=4):
-    """Buffer of polygons that don't overlap, as a list of polygons that don't overlap. One by one: much faster than one big MultiPolygon."""
+    """Buffer (dist > 0) of polygons that don't overlap, as a list of polygons that don't overlap. In pieces, in threads: the time and memory one
+    polygon takes grow much faster than its number of points. To shrink: shrink_parts."""
     if dist == 0 or not len(parts):
         return [p for p in parts if not p.is_empty]
-    g = shapely.buffer(np.asarray(parts, dtype=object), dist, quad_segs=quad_segs)
-    if dist > 0:                                          # only growing can make them touch
-        g = shapely.get_parts(polys_only(shapely.union_all(g)))
-    return [p for p in shapely.get_parts(g) if not p.is_empty]
+    g = np.asarray(cut_up(parts), dtype=object)
+    g = g[np.argsort(-shapely.get_num_coordinates(g), kind="stable")]
+    n = 8 * THREADS                                       # shares of about the same size
+    g = np.concatenate(list(in_threads(lambda i: shapely.buffer(g[i::n], dist, quad_segs=quad_segs), range(n))))
+    return _pieces(union_in_blocks(g))
 
 
 PIECE_POINTS, PIECE_MIN_M = 10_000, 2_500.0
+
+
+def _halves(x0, y0, x1, y1):
+    x, y = (x0 + x1) / 2, (y0 + y1) / 2
+    return ((x0, y0, x, y1), (x, y0, x1, y1)) if x1 - x0 > y1 - y0 else ((x0, y0, x1, y), (x0, y, x1, y1))
+
+
+def _pieces(geom):
+    return [q for q in shapely.get_parts(polys_only(geom)) if not q.is_empty]
 
 
 def cut_up(parts):
@@ -986,10 +1052,41 @@ def cut_up(parts):
         if shapely.get_num_coordinates(p) <= PIECE_POINTS or max(x1 - x0, y1 - y0) < 2 * PIECE_MIN_M:
             out.append(p)
             continue
-        x, y = (x0 + x1) / 2, (y0 + y1) / 2
-        halves = (box(x0, y0, x, y1), box(x, y0, x1, y1)) if x1 - x0 > y1 - y0 else (box(x0, y0, x1, y), box(x0, y, x1, y1))
-        todo += [q for h in halves for q in shapely.get_parts(polys_only(shapely.intersection(p, h))) if not q.is_empty]
+        todo += [q for h in _halves(x0, y0, x1, y1) for q in _pieces(shapely.intersection(p, box(*h)))]
     return out
+
+
+def shrink_parts(parts, dist, quad_segs=4):
+    """buffer_parts(parts, -dist), but polygons with many points are done block by block: 15 times as fast on the forest of Alaska. A block takes
+    along a rim wider than `dist`, because the outline that far away counts; the rim is cut off afterwards. Gives pieces that touch where the
+    blocks meet: grow them, or join them with a union."""
+    if dist == 0:
+        return [p for p in parts if not p.is_empty]
+    rim, todo, out = 1.1 * dist, [(p, p.bounds) for p in parts if not p.is_empty], []
+    while todo:
+        p, block = todo.pop()
+        x0, y0, x1, y1 = block
+        if shapely.get_num_coordinates(p) <= PIECE_POINTS or max(x1 - x0, y1 - y0) < max(10 * rim, 2 * PIECE_MIN_M):
+            g = shapely.buffer(p, -dist, quad_segs=quad_segs)
+            out += _pieces(g if block == p.bounds else shapely.intersection(g, box(*block)))
+            continue
+        for h in _halves(*block):
+            todo += [(q, h) for q in _pieces(shapely.intersection(p, box(h[0] - rim, h[1] - rim, h[2] + rim, h[3] + rim)))]
+    return out
+
+
+def join_touching(polygons):
+    """union_all for valid polygons that rarely touch: only those that do are worked on."""
+    v = np.asarray(polygons, dtype=object)
+    n = shapely.get_num_coordinates(v)
+    i, j = shapely.STRtree(v).query(v)
+    i, j = i[i < j], j[i < j]
+    big, small = np.where(n[i] >= n[j], i, j), np.where(n[i] >= n[j], j, i)
+    shapely.prepare(v)                                    # the big one of a pair is looked up in, the small one is gone through
+    hit = shapely.intersects(v[big], v[small])
+    touching = np.zeros(len(v), dtype=bool)
+    touching[big[hit]] = touching[small[hit]] = True
+    return MultiPolygon([*v[~touching], *(_pieces(shapely.union_all(v[touching])) if touching.any() else [])])
 
 
 def cover_raster(C, pre, path, force):
@@ -1013,33 +1110,42 @@ def cover_raster(C, pre, path, force):
             pass                                          # damaged: made again
     out = np.zeros((H, W), dtype=np.float32)
     found = set()
-    windows = list(_windows(W, H, 1024))
+    windows, files = list(_windows(W, H, 1024)), PerThread(lambda: rasterio.open(src_path))
     with rasterio.open(src_path) as src:
         if src.crs is None:
             raise SystemExit(f"{src_path} has no CRS")
         if src.crs.is_projected and src.crs.linear_units in ("metre", "meter") and max(src.res) > res * 1.05:
             warn(f"{os.path.basename(src_path)} has {max(src.res):g} m cells, coarser than {pre}_RES_M = {res:g}")
-        for i, win in enumerate(windows, 1):
+        cells = (1024 * res / max(src.res)) ** 2 if src.crs.is_projected else 1e8           # of the source in a window, about 10 bytes each
+    threads = max(1, min(THREADS, int(2e9 / (10 * cells))))
+
+    def read(win):
+        src = files.get()
+        t = rasterio.windows.transform(win, transform)
+        b = rasterio.windows.bounds(win, transform)
+        sw = from_bounds(*transform_bounds(C["RIO_CRS"], src.crs, *b, densify_pts=51), src.transform)
+        m = 4 + math.ceil(res / max(src.res)) if src.crs.is_projected else 64      # source cells read around the window
+        c0, r0 = max(0, math.floor(sw.col_off) - m), max(0, math.floor(sw.row_off) - m)
+        c1 = min(src.width, math.ceil(sw.col_off + sw.width) + m)
+        r1 = min(src.height, math.ceil(sw.row_off + sw.height) + m)
+        if c1 <= c0 or r1 <= r0:
+            return None, ()                               # outside the source: no vegetation
+        sw = Window(c0, r0, c1 - c0, r1 - r0)
+        a = src.read(1, window=sw)
+        hit = np.isin(a, classes)
+        if not hit.any():
+            return None, ()
+        part = np.zeros((win.height, win.width), dtype=np.float32)
+        reproject(hit.astype(np.float32), part, src_transform=src.window_transform(sw), src_crs=src.crs, dst_transform=t,
+                  dst_crs=C["RIO_CRS"], resampling=Resampling.average, tolerance=0.001)
+        return part, np.unique(a[hit]).tolist()
+
+    with files:
+        for i, (win, (part, there)) in enumerate(zip(windows, in_threads(read, windows, threads)), 1):
             chunk_progress(i, len(windows), "Reading land cover")
-            t = rasterio.windows.transform(win, transform)
-            b = rasterio.windows.bounds(win, transform)
-            sw = from_bounds(*transform_bounds(C["RIO_CRS"], src.crs, *b, densify_pts=51), src.transform)
-            m = 4 + math.ceil(res / max(src.res)) if src.crs.is_projected else 64      # source cells read around the window
-            c0, r0 = max(0, math.floor(sw.col_off) - m), max(0, math.floor(sw.row_off) - m)
-            c1 = min(src.width, math.ceil(sw.col_off + sw.width) + m)
-            r1 = min(src.height, math.ceil(sw.row_off + sw.height) + m)
-            if c1 <= c0 or r1 <= r0:
-                continue                                  # outside the source: no vegetation
-            sw = Window(c0, r0, c1 - c0, r1 - r0)
-            a = src.read(1, window=sw)
-            hit = np.isin(a, classes)
-            if not hit.any():
-                continue
-            found.update(np.unique(a[hit]).tolist())
-            part = np.zeros((win.height, win.width), dtype=np.float32)
-            reproject(hit.astype(np.float32), part, src_transform=src.window_transform(sw), src_crs=src.crs, dst_transform=t,
-                      dst_crs=C["RIO_CRS"], resampling=Resampling.average, num_threads=os.cpu_count() or 1, tolerance=0.001)
-            out[win.row_off:win.row_off + win.height, win.col_off:win.col_off + win.width] = part
+            found.update(there)
+            if part is not None:
+                out[win.row_off:win.row_off + win.height, win.col_off:win.col_off + win.width] = part
     absent = [c for c in classes if c not in found]
     if absent:
         warn(f"{pre}_CLASSES: {', '.join(map(str, absent))} not found in {os.path.basename(src_path)} on this map")
@@ -1092,8 +1198,8 @@ def _stage_cover(C, force, name, pre, label):
     if not patches:
         warn(f"no {label.lower()} on this map: check {pre}_SOURCE and {pre}_CLASSES")
     with step("Closing gaps"):
-        parts = buffer_parts(buffer_parts(patches, close), -close)
-        parts = buffer_parts(parts, grow)
+        parts = shrink_parts(buffer_parts(patches, close), close)
+        parts = buffer_parts(parts, grow) if grow else _pieces(shapely.union_all(parts)) if parts else []
     with step("Filling holes and smoothing"):
         min_hole, filled, smooth = params["FILL_HOLES_KM2"] * 1e6, [], []
         for p in parts:
@@ -1105,7 +1211,8 @@ def _stage_cover(C, force, name, pre, label):
                 else:
                     holes.append(smooth_ring(r, params["SMOOTH_PASSES"]))
             smooth.append(Polygon(smooth_ring(p.exterior, params["SMOOTH_PASSES"]), holes))
-        veg = polys_only(shapely.union_all(shapely.make_valid(np.asarray(smooth, dtype=object)))) if smooth else Polygon()
+        valid = [q for g in shapely.make_valid(np.asarray(smooth, dtype=object)) for q in _pieces(g)] if smooth else []
+        veg = join_touching(valid) if valid else Polygon()
     with step("Clipping to the land mask"):
         land = polys_only(gpd.read_file(land_path).to_crs(crs).geometry.union_all())
         veg = polys_only(veg.intersection(land))
@@ -1169,7 +1276,7 @@ def stage_ice(C, force):
     land_path = out.with_name("land_mask.gpkg")
     info(f"Glaciers from {os.path.basename(C['ICE_SOURCE'])}")
     with step("Reading and dissolving the glaciers"):
-        ice, n_src = read_union(C["ICE_SOURCE"], crs, C["ICE_SOURCE_LAYER"], touching=ocean_border(C))
+        ice, n_src = read_union(C["ICE_SOURCE"], crs, C["ICE_SOURCE_LAYER"], touching=ocean_border(C), in_blocks=True)
     parts = [p for p in shapely.get_parts(ice) if not p.is_empty]
     if not parts:
         warn("no glaciers on this map: check ICE_SOURCE")
@@ -1177,7 +1284,7 @@ def stage_ice(C, force):
     kept, dropped = [p for p in parts if p.area >= min_area], [p for p in parts if p.area < min_area]
     with step("Clipping to the land mask"):
         land = polys_only(gpd.read_file(land_path).to_crs(crs).geometry.union_all())
-        whole = polys_only(shapely.union_all(kept))
+        whole = MultiPolygon(kept)                        # pieces of a union: they don't overlap
         ice = polys_only(whole.intersection(land))
         off_land = polys_only(whole.difference(land))
         edited, added, removed = apply_edits(C, "ICE_EDITS", ice)
@@ -1228,7 +1335,7 @@ def stage_water(C, force):
     info(f"Surface water from {os.path.basename(C['WATER_SOURCE'])}")
     with step("Reading and dissolving the lakes and rivers"):
         water, n_src = read_union(C["WATER_SOURCE"], crs, C["WATER_SOURCE_LAYER"], C["WATER_WHERE"], touching=ocean_border(C),
-                                  min_km2=C["WATER_MIN_SOURCE_KM2"])
+                                  min_km2=C["WATER_MIN_SOURCE_KM2"], in_blocks=True)
         water = polys_only(shapely.force_2d(water))
     if water.is_empty:
         warn("no lakes or rivers on this map: check WATER_SOURCE, WATER_WHERE and WATER_MIN_SOURCE_KM2")
@@ -1237,7 +1344,7 @@ def stage_water(C, force):
         source = [p for p in shapely.get_parts(polys_only(water.intersection(land))) if not p.is_empty]
     with step("Closing gaps"):
         close = C["WATER_CLOSE_GAPS_M"]
-        parts = buffer_parts(buffer_parts(cut_up(source), close, 5) if close else source, -close, 5)
+        parts = _pieces(shapely.union_all(shrink_parts(buffer_parts(source, close, 5), close, 5))) if close and source else source
     with step("Dropping small pieces, filling islands and widening"):
         min_area, min_hole, filled, kept = C["WATER_MIN_AREA_KM2"] * 1e6, C["WATER_FILL_HOLES_KM2"] * 1e6, [], []
         dropped = [p for p in parts if p.area < min_area]
