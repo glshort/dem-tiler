@@ -48,7 +48,7 @@ SWITCHES = (                       # (setting, section, text, help)
 
 
 def template_colours(project):
-    """The filament colours of the Studio template, in order; [] if there is no template or it doesn't say."""
+    """The filament colours of the slicer template (a Bambu Studio project), in order; [] if there is no template or it doesn't say."""
     colours = parse_template_settings(read_template_raw(project.to_path(project.get("BAMBU_TEMPLATE_3MF")))).get("filament_colour")
     return [str(c) for c in colours] if isinstance(colours, list) else []
 
@@ -110,9 +110,9 @@ class GenerateTab(QWidget):
             b.clicked.connect(lambda: action())
             b.setToolTip(tip)
             return b
-        self.all_button = button("Tick all", lambda: self.tick(self.tiles))
-        self.none_button = button("Tick none", lambda: self.tick(()))
-        self.due_button = button("Tick what is missing", lambda: self.tick(t for t in self.tiles if self.tiles[t]["state"] in TO_BUILD),
+        self.all_button = button("Select all", lambda: self.tick(self.tiles))
+        self.none_button = button("Select none", lambda: self.tick(()))
+        self.due_button = button("Select what is missing", lambda: self.tick(t for t in self.tiles if self.tiles[t]["state"] in TO_BUILD),
                                  "Tiles that aren't built yet or are out of date")
         self.open_button = button("Open tile", self.open_tile, "In Bambu Studio, or whatever opens these files")
         self.folder_button = button("Show folder", self.open_folder)
@@ -209,7 +209,7 @@ class GenerateTab(QWidget):
             field.setPrefix("x ")
             field.setToolTip("How much higher the mountains are than at the true scale")
             field.valueChanged.connect(lambda v: self._set("VERT_EXAG", v, "terrain"))
-            form.addRow("Heights", field)
+            form.addRow("Vertical exaggeration", field)
             for key, section, text, tip in SWITCHES:
                 value = p.get(key)
                 box = self.fields[key] = QCheckBox(text)
@@ -224,22 +224,22 @@ class GenerateTab(QWidget):
                 field.currentIndexChanged.connect(lambda _i, c=c, field=field: self._slot_picked(c, field.currentData()))
                 form.addRow(c.label, field)
             self._enable_colours()
-            self.colours_note = QLabel("" if colours else "Without a Studio template (below), the colours of the filament slots aren't known.")
+            self.colours_note = QLabel("" if colours else "Without a slicer template (below), the colours of the filament slots aren't known.")
             self.colours_note.setWordWrap(True)
             self.colours_note.setVisible(not colours)
             form.addRow("", self.colours_note)
 
-            field = self.fields["BAMBU_TEMPLATE_3MF"] = PathField("Studio template", "Bambu Studio projects (*.3mf);;All files (*)")
+            field = self.fields["BAMBU_TEMPLATE_3MF"] = PathField("Slicer template", "Bambu Studio projects (*.3mf);;All files (*)")
             field.show_setting(p, p.get("BAMBU_TEMPLATE_3MF"))
             field.setToolTip("A project saved in Bambu Studio for your printer, with the filaments in the slots above: its printer, filament and print\n"
                              "settings go into every tile file")
             field.changed.connect(lambda v: self._set("BAMBU_TEMPLATE_3MF", v, "plate_fitting"))
             field.edit.editingFinished.connect(self._template_picked)
-            form.addRow("Studio template", field)
+            form.addRow("Slicer template", field)
             field = self.fields["OUTPUT_FOLDER"] = QLineEdit(str(p.get("OUTPUT_FOLDER") or ""))
             field.setToolTip("Where the tiles go, in the project's folder. With another name, the tiles you have stay as they are.")
             field.textChanged.connect(lambda text: self._set("OUTPUT_FOLDER", text.strip(), "paths"))
-            form.addRow("Folder for the tiles", field)
+            form.addRow("Output folder", field)
             self._shown_template = p.get("BAMBU_TEMPLATE_3MF")
             workers = p.get("N_WORKERS")
             self._filling = True                                    # more than this computer can do is a change only if the user makes it
@@ -481,7 +481,7 @@ class GenerateTab(QWidget):
                     options = ["--rebuild"]
         old = [t for t in by_state.get("outdated", ()) if self._file(t).is_file()]
         if old and not self.window_.ask(f"{names(old)} there already, built with other settings or input files.",
-                                        "Replace? To keep the old ones, give the folder for the tiles another name first.", "Replace"):
+                                        "Replace? To keep the old ones, change the output folder first.", "Replace"):
             return
         if self.running or not self.window_.may_build():            # something may have started behind the question
             return
