@@ -20,6 +20,22 @@ INTERIM_FOLDER = "interim"
 VERBOSE = false
 
 
+# ---------------------------------------------------------------- stage 0: ocean border (the outline of the whole map)
+# A smooth line around the land in LAND_SOURCE: buffered out and partly back in, so bays and straits are bridged, then simplified and rounded.
+# Where the land ends in a long straight border (as Alaska does along 141 W), the line runs exactly parallel to it, with sharp corners.
+# Far-off islands are left out. All sizes are millimetres on the print, so they suit any map. LAND_EDITS are not used here.
+# Leave out this section to use a border of your own (OCEAN_PATH in project.toml).
+# Output: interim/ocean_border.gpkg, interim/ocean_border_debug.gpkg (what was left out, the straight edges).
+[ocean_border]
+OCEAN_MARGIN_MM = 20.0             # from the coast to the border
+OCEAN_CLOSE_GAPS_MM = 55.0         # bays and straits up to twice this wide are bridged; 0 = none
+OCEAN_SMOOTH_MM = 5.0              # bends smaller than this are evened out; 0 = none
+OCEAN_SMOOTH_PASSES = 4            # corner rounding passes (Chaikin); each one doubles the number of points; 0 = none
+OCEAN_STRAIGHT_MIN_MM = 60.0       # follow straight land borders at least this long exactly; 0 = don't look for them
+OCEAN_MIN_PART_PERCENT = 0.0       # leave out separate pieces of the map with less than this share of the land; 0 = keep all
+OCEAN_EDITS = "ocean_border_edits.gpkg"   # your own changes, like LAND_EDITS
+
+
 # ---------------------------------------------------------------- stage 1: land mask
 # Source polygons -> reprojected, repaired, dissolved, clipped to the ocean border (+ pad), small islands dropped, small holes filled.
 # Output: interim/land_mask.gpkg (one feature per polygon, with area_km2), interim/land_mask_debug.gpkg (land clipped away,
