@@ -43,8 +43,8 @@ python -m tiler.core.build_tiles projects/Alaska/project.toml     # interim laye
 
 `prep_inputs` with `--status` only says which stages are out of date.
 
-No ocean border (the outline of the map) or tile grid yet? Two prep stages make them: a smooth line around the land, and a first grid that fits
-the target printer, to be refined in QGIS. New projects made in the app have both; by hand, copy `[ocean_border]` and `[tile_grid]` from
+No ocean border (the outline of the map) or tile grid yet? Two prep stages make them: a smooth line around the land, and a first grid along latitudes
+and longitudes that fits the target printer, to be refined in QGIS. New projects made in the app have both; by hand, copy `[ocean_border]` and `[tile_grid]` from
 `configs/prep_optional.toml` and set `OCEAN_PATH` and `GRID_PATH` to their results.
 
 To screw the tiles to a board, the `[mount_points]` stage places a few holes in the back of every tile, in the corners and clear of the connectors

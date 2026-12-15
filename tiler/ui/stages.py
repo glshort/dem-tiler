@@ -155,7 +155,7 @@ STAGES = (
            *_size("WATER_LINES_WIDTH_M", "Width of the lines", "Rivers drawn as lines are painted this wide", "not painted"),
            *_size("WATER_LINES_MIN_LENGTH_M", "Shortest line", "Lines that are shorter, with everything connected to them, are left out", "keep all"),
            _edits("WATER"))),
-    Stage("tile_grid", "Tile grid", "A first grid: even rows and columns over the ocean border, as few tiles as fit on the target printer. Move its lines "
+    Stage("tile_grid", "Tile grid", "A first grid: rows and columns along latitudes and longitudes, as few tiles as fit on the target printer. Move its lines "
           "in QGIS as you like: your version is kept.",
           "tile_grid.gpkg", "tile_grid_debug.gpkg",
           (Setting("GRID_TILE_MARGIN_MM", "Margin on the plate", "number", "Free space around a tile, on every side", "mm", "none"),

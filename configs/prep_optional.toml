@@ -144,8 +144,8 @@ WATER_EDITS = "water_edits.gpkg"   # your own changes, like LAND_EDITS
 
 
 # ---------------------------------------------------------------- stage 8: tile grid (a first version, to be refined by hand)
-# Even rows and columns over the ocean border, as few tiles as fit on the plate of the printer in project.toml (DUAL_W_MM x DUAL_D_MM, less
-# the margin and room for the prime tower). Move the lines in QGIS as you like: an edited grid is used as it is and never replaced unasked.
+# Rows and columns over the ocean border, as few tiles as fit on the plate of the printer in project.toml (DUAL_W_MM x DUAL_D_MM, less the margin
+# and room for the prime tower). The corners lie on evenly spaced latitudes and longitudes, with straight edges between them. Move the lines in QGIS as you like: an edited grid is used as it is and never replaced unasked.
 # Leave out this section to use a grid of your own (GRID_PATH in project.toml).
 # Output: interim/tile_grid.gpkg, interim/tile_grid_debug.gpkg (the shape and size of every tile).
 [tile_grid]

@@ -1586,7 +1586,7 @@ def stage_water(C, force):
 
 
 # ---------------------------------------------------------------- stage 8: tile grid
-GRID_VERSION = "grid-v2"
+GRID_VERSION = "grid-v3"
 _GRID_BUILD_KEYS = ("DUAL_W_MM", "DUAL_D_MM", "PRIME_TOWER_AUTOPLACE", "PRIME_TOWER_DEPTH_MM", "PRIME_TOWER_GAP_MM", "BASE_MM")
 
 
@@ -1604,8 +1604,17 @@ def plan_grid(C, create=False):
     return Plan(stage_signature("tile_grid", GRID_VERSION, params, own, made), out, [out.with_name("tile_grid_debug.gpkg")])
 
 
+def _upright_size(g, mm):
+    """(width, height) in mm of the tightest rectangle around a tile, which may lie at an angle: the width is the side nearest to the map's x."""
+    a, b, c = shapely.get_coordinates(shapely.minimum_rotated_rectangle(g))[:3]
+    one, two = np.abs(b - a), np.abs(c - b)
+    if one[0] * two[1] < one[1] * two[0]:
+        one, two = two, one
+    return float(np.hypot(*one)) / mm, float(np.hypot(*two)) / mm
+
+
 def stage_grid(C, force):
-    """Even rows and columns of tiles over the ocean border, as few as the printer allows. A first version, to be refined by hand."""
+    """Rows and columns of tiles along parallels and meridians, as few as the printer allows. A first version, to be refined by hand."""
     if C["GRID_TILE_MARGIN_MM"] is None:
         info("Tile grid: your own file (no [tile_grid] section)")
         return
@@ -1620,8 +1629,10 @@ def stage_grid(C, force):
     info(f"Tile grid for a {b['DUAL_W_MM']:g} x {b['DUAL_D_MM']:g} mm plate: tiles up to {' or '.join(f'{w:g} x {d:g}' for w, d in sizes)} mm"
          + (" (the rest is for the prime tower)" if tower else ""))
     reach = max(3.0, 0.25 * b["BASE_MM"]) * mm            # a bullnose edge grows about 0.21 x BASE_MM out of the border
-    cells, held = make_grid(ocean_border(C), [(w * mm, d * mm) for w, d in sizes], reach, C["GRID_JOIN_BELOW_PERCENT"] / 100.0)
-    size = [tuple(v / mm for v in (g.bounds[2] - g.bounds[0], g.bounds[3] - g.bounds[1])) for g in held]
+    cells, held, graticule = make_grid(ocean_border(C), [(w * mm, d * mm) for w, d in sizes], reach, C["GRID_JOIN_BELOW_PERCENT"] / 100.0, crs)
+    if not graticule:
+        info("  meridians and parallels make no grid here (the map lies around a pole, or where its projection ends): the lines follow the map's own x and y")
+    size = [_upright_size(g, mm) for g in held]
     ids = list(range(1, len(cells) + 1))
     with step(f"Writing {out.name}"):
         grid = gpd.GeoDataFrame({"tile_id": ids}, geometry=cells, crs=crs)

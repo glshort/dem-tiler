@@ -70,12 +70,13 @@ def test_grid_covers_the_outline_and_fits():
     outline = Point(0, 0).buffer(1_000).union(box(0, -100, 2_300, 100))
     sizes = largest_tile_mm(300, 320, 5, 50)
     assert sizes == [(290, 260), (240, 310)]
-    cells, held = make_grid(outline, sizes, 3, 0.1)
+    cells, held, graticule = make_grid(outline, sizes, 3, 0.1)
+    assert not graticule
     assert shapely.union_all(cells).contains(outline.buffer(3)) and sum(c.area for c in cells) == pytest.approx(shapely.union_all(cells).area)
     for c, g in zip(cells, held):
         w, h = (g.bounds[2] - g.bounds[0], g.bounds[3] - g.bounds[1])
         assert any(min(w, h) <= min(s) + 1e-6 and max(w, h) <= max(s) + 1e-6 for s in sizes) and c.intersects(outline)
-    one, _ = make_grid(box(0, 0, 200, 200), sizes, 3, 0.1)
+    one, *_ = make_grid(box(0, 0, 200, 200), sizes, 3, 0.1)
     assert len(one) == 1
     assert largest_tile_mm(50, 60, 5, 60) == []
 
@@ -83,13 +84,51 @@ def test_grid_covers_the_outline_and_fits():
 def test_islands_get_their_own_tiles():
     sizes = [(290, 260), (240, 310)]
     main, near, far = box(0, 0, 1_000, 800), Point(-80, 400).buffer(60), Point(-400, 500).buffer(100)
-    cells, held = make_grid(shapely.union_all([main, near, far]), sizes, 3, 0.1)
-    plain, _ = make_grid(main, sizes, 3, 0.1)
+    cells, held, _ = make_grid(shapely.union_all([main, near, far]), sizes, 3, 0.1)
+    plain, *_ = make_grid(main, sizes, 3, 0.1)
     assert len(cells) == len(plain) + 2
     for island in (near, far):
         assert [c.covers(island) for c in cells].count(True) == 1 and sum(c.intersects(island) for c in cells) == 1
     assert not any(c.intersects(main) for c in cells[-2:]) and shapely.union_all(cells).covers(shapely.union_all([main, near, far]).buffer(3))
     assert sum(c.area for c in cells) == pytest.approx(shapely.union_all(cells).area) and all(len(shapely.get_parts(g)) == 1 for g in held)
+
+
+def outline_at(lon, lat, crs, w=1_500_000, h=900_000):
+    from pyproj import Transformer
+    x, y = Transformer.from_crs(4326, crs, always_xy=True).transform(lon, lat)
+    return shapely.affinity.scale(Point(x, y).buffer(1), w / 2, h / 2)
+
+
+@pytest.mark.parametrize("lon, lat, crs", [
+    (-150, 64, 3338), (-178, 60, 3338),                       # the second one crosses the 180th meridian
+    (-93, 42, 26915), (25, -29, "+proj=laea +lat_0=-29 +lon_0=20 +units=m"), (20, 1, 3857),
+    (40, 78, "+proj=stere +lat_0=90 +lon_0=0 +units=m"), (178, -41, "+proj=tmerc +lon_0=173 +units=m")])
+def test_grid_follows_meridians_and_parallels(lon, lat, crs):
+    """One grid: the same longitudes in every row, the same latitudes in every column, anywhere on Earth."""
+    from pyproj import Transformer
+    outline, sizes = outline_at(lon, lat, crs), [(290_000, 260_000), (240_000, 310_000)]
+    cells, held, graticule = make_grid(outline, sizes, 3_000, 0, crs)
+    assert graticule and shapely.union_all(cells).covers(outline)
+    assert sum(c.area for c in cells) == pytest.approx(shapely.union_all(cells).area, rel=1e-6)
+    back = Transformer.from_crs(crs, 4326, always_xy=True)
+    lons, lats = set(), set()
+    for c, g in zip(cells, held):
+        assert len(c.exterior.coords) == 5                    # straight from corner to corner
+        x, y = back.transform(*np.array(c.exterior.coords)[:-1].T)
+        us, vs = sorted({round(v % 360, 5) for v in x}), sorted({round(v, 5) for v in y})
+        assert len(us) == len(vs) == 2
+        lons.update(us)
+        lats.update(vs)
+        assert min(np.ptp(shapely.get_coordinates(shapely.affinity.rotate(g, t)), axis=0).max() for t in np.arange(0, 180, 0.5)) <= 310_000 * 1.001
+    assert (len(lons) - 1) * (len(lats) - 1) >= len(cells) > 6
+    assert len(cells) < 2.5 * outline.area / (290_000 * 260_000)
+
+
+def test_grid_around_a_pole_follows_the_map():
+    crs = "+proj=stere +lat_0=90 +lon_0=0 +units=m"
+    outline, sizes = Point(50_000, 0).buffer(700_000), [(290_000, 260_000), (240_000, 310_000)]
+    cells, _, graticule = make_grid(outline, sizes, 3_000, 0.1, crs)
+    assert not graticule and [c.equals(d) for c, d in zip(cells, make_grid(outline, sizes, 3_000, 0.1)[0])] == [True] * len(cells)
 
 
 def test_map_without_border_and_grid(tmp_path):
