@@ -69,5 +69,5 @@ def test_tiles_are_centred_where_both_nozzles_reach(tmp_path):
 
 
 def test_shipped_configs_have_every_key():
-    for p in ("configs/defaults.toml", "projects/alaska/project.toml"):
+    for p in ("configs/defaults.toml", "projects/Alaska/project.toml"):
         read_toml(ROOT / p)

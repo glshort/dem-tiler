@@ -37,8 +37,8 @@ alternative (not tested).
 ## Run (from this folder, environment activated)
 
 ```
-python -m tiler.core.prep_inputs projects/alaska/prep.toml        # raw sources -> interim layers
-python -m tiler.core.build_tiles projects/alaska/project.toml     # interim layers -> one 3MF per tile
+python -m tiler.core.prep_inputs projects/Alaska/prep.toml        # raw sources -> interim layers
+python -m tiler.core.build_tiles projects/Alaska/project.toml     # interim layers -> one 3MF per tile
 ```
 
 `prep_inputs` with `--status` only says which stages are out of date.

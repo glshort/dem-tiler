@@ -3,7 +3,7 @@ and make an ocean border, a first tile grid and the places of the mounting holes
 
 Run from the repository folder:
 
-    python -m tiler.core.prep_inputs                              # projects/alaska/prep.toml, every stage that is out of date
+    python -m tiler.core.prep_inputs                              # projects/Alaska/prep.toml, every stage that is out of date
     python -m tiler.core.prep_inputs projects/other/prep.toml        # another config
     python -m tiler.core.prep_inputs --only dem                   # just these stages (comma-separated)
     python -m tiler.core.prep_inputs --force                      # redo the stages even if nothing changed
@@ -1820,7 +1820,7 @@ def main():
     global VERBOSE, EVENTS
     utf8_output()
     ap = argparse.ArgumentParser(description="Rebuild the tiler's input layers from the raw source data.")
-    ap.add_argument("config", nargs="?", default=str(ROOT / "projects" / "alaska" / "prep.toml"))
+    ap.add_argument("config", nargs="?", default=str(ROOT / "projects" / "Alaska" / "prep.toml"))
     ap.add_argument("--only", help="comma-separated stages to run: " + ", ".join(s.name for s in STAGES))
     ap.add_argument("--force", action="store_true", help="redo the stages even if nothing changed")
     ap.add_argument("--overwrite-edits", action="store_true", help="replace results that were edited by hand (normally a stage stops)")
