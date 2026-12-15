@@ -1,5 +1,5 @@
 # Optional prep stages: what the app puts into a project's prep.toml when one is added. Each block (heading and section) can also be
-# copied by hand; then set the matching path in project.toml too (OCEAN_PATH, GRID_PATH, UNMAPPED_PATH, ALL_VEG_PATH, FOREST_PATH, SURFACE_ICE_PATH,
+# copied by hand; then set the matching path in project.toml too (OCEAN_PATH, GRID_PATH, UNMAPPED_PATH, ALL_VEG_PATH, CROPS_PATH, FOREST_PATH, SURFACE_ICE_PATH,
 # SURFACE_WATER_PATH, MOUNT_POINTS_PATH,
 # OVERHANG_PATH).
 # Sizes ending in _MM and _MM2 are on the print, so they suit any map. In the water, vegetation and ice sections "" = worked out from NOZZLE_MM in
@@ -63,6 +63,25 @@ ALL_VEG_FILL_HOLES_MM2 = ""        # fill holes smaller than this (mm2; 1.4); 0 
 ALL_VEG_MIN_PIECE_MM2 = ""         # at the end, drop pieces smaller than this (mm2; 0.125): too small to print; 0 = keep all
 ALL_VEG_SMOOTH_PASSES = 2          # corner rounding passes (Chaikin); each one doubles the number of points; 0 = none
 ALL_VEG_EDITS = "all_veg_edits.gpkg"   # your own changes, like LAND_EDITS. Nothing is ever added outside the land mask
+
+
+# ---------------------------------------------------------------- stage 4b: cropland
+# Made like [all_veg], with its own settings; the tiler paints all vegetation and forest over it, so take its classes out of ALL_VEG_CLASSES.
+# Set CROPS_FILAMENT in project.toml.
+# Output: interim/crops_mask.gpkg, interim/crops_mask_debug.gpkg. Leave out this section if the map doesn't need this layer.
+# NLCD classes: 81 pasture and hay, 82 cultivated crops. ESA WorldCover: 40 cropland.
+[crops]
+CROPS_SOURCE = ""                  # land cover raster
+CROPS_CLASSES = [81, 82]
+CROPS_RES_MM = ""                  # cell size the land cover is averaged to (mm; 0.13)
+CROPS_MIN_COVER = 0.5             # a cell counts when at least this share of it is covered
+CROPS_MIN_PATCH_MM2 = ""           # drop patches and gaps smaller than this (mm2; 0.18) before closing up; 0 = keep all
+CROPS_CLOSE_GAPS_MM = ""           # close gaps up to twice this wide (mm; 0.55); 0 = none
+CROPS_GROW_MM = ""                 # then grow the outlines by this much (mm; 0)
+CROPS_FILL_HOLES_MM2 = ""          # fill holes smaller than this (mm2; 1.4); 0 = none
+CROPS_MIN_PIECE_MM2 = ""           # at the end, drop pieces smaller than this (mm2; 0.125): too small to print; 0 = keep all
+CROPS_SMOOTH_PASSES = 2           # corner rounding passes (Chaikin); each one doubles the number of points; 0 = none
+CROPS_EDITS = "crops_edits.gpkg"   # your own changes, like LAND_EDITS. Nothing is ever added outside the land mask
 
 
 # ---------------------------------------------------------------- stage 5: forest

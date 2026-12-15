@@ -35,6 +35,7 @@ PAINTS = (
     Colour("BAMBU_SEA_FILAMENT", "Sea and base", "bambu"),
     Colour("LAND_BASE_FILAMENT", "Bare land", "land_modifier"),
     Colour("ALL_VEG_FILAMENT", "All vegetation", "vegetation", "ALL_VEG_PATH"),
+    Colour("CROPS_FILAMENT", "Cropland", "vegetation", "CROPS_PATH"),
     Colour("FOREST_FILAMENT", "Forest", "vegetation", "FOREST_PATH"),
     Colour("SURFACE_WATER_FILAMENT", "Lakes and rivers", "surface_water", "SURFACE_WATER_PATH", "BAMBU_SEA_FILAMENT"),
     Colour("SURFACE_ICE_FILAMENT", "Glaciers", "glacier", "SURFACE_ICE_PATH"),

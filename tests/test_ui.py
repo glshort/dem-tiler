@@ -228,7 +228,7 @@ def test_add_and_remove_stages(tmp_path):
             p.add_stage(stage)
     p.save()
     original = (tmp_path / "prep.toml").read_text(encoding="utf-8")
-    in_use = [s for s in STAGE_RESULTS if s not in MADE_UNLESS_GIVEN]
+    in_use = [s for s in STAGE_RESULTS if s not in MADE_UNLESS_GIVEN and p.has_stage(s)]
     for stage, key in ((s, STAGE_RESULTS[s][0]) for s in in_use):    # one at a time: only lines are gone, the other sections stay the same
         p = Project(tmp_path)
         p.remove_stage(stage)
@@ -241,12 +241,12 @@ def test_add_and_remove_stages(tmp_path):
     for stage in in_use:
         p.remove_stage(stage)
     assert "stages 4 and 5" not in p._doc["prep"].as_string()
-    for stage in ("layout_border", "mount_points", "tile_grid", "water", "forest", "ocean_border", "unmapped", "ice", "all_veg"):
+    for stage in ("layout_border", "mount_points", "tile_grid", "water", "forest", "ocean_border", "unmapped", "ice", "crops", "all_veg"):
         p.add_stage(stage)
     p.save()
     with open(tmp_path / "prep.toml", "rb") as fh:
         saved = tomllib.load(fh)
-    assert list(saved) == ["general", "ocean_border", "land_mask", "unmapped", "dem", "all_veg", "forest", "ice", "water", "tile_grid", "mount_points",
+    assert list(saved) == ["general", "ocean_border", "land_mask", "unmapped", "dem", "all_veg", "crops", "forest", "ice", "water", "tile_grid", "mount_points",
                            "layout_border"]
     assert p.get("OCEAN_PATH") == "ocean_border.gpkg" and not p.tiler_uses("ocean_border")       # their own file stays until asked
     assert saved["water"]["WATER_SOURCE"] == "" and p.get("SURFACE_WATER_PATH") == "interim/water_mask.gpkg"
@@ -376,12 +376,12 @@ def test_queue_runs_side_by_side_in_the_right_order(queue):
     tab.end("layout_border")
     tab.at_once.setValue(3)
     tab.end("land_mask")
-    assert tab.going() == {"tile_grid", "unmapped", "all_veg"} and tab.progress_text.text() == "3 running, 5 waiting"
+    assert tab.going() == {"tile_grid", "unmapped", "all_veg"} and tab.progress_text.text() == "3 running, 6 waiting"
     tab.at_once.setValue(4)                                          # takes effect at once
-    assert tab.going() == {"tile_grid", "unmapped", "all_veg", "forest"}
+    assert tab.going() == {"tile_grid", "unmapped", "all_veg", "crops"}
     tab.end("unmapped")
     assert "dem" in tab.going()
-    for name in ("tile_grid", "all_veg", "forest", "dem", "ice", "water", "mount_points"):
+    for name in ("tile_grid", "all_veg", "crops", "forest", "dem", "ice", "water", "mount_points"):
         assert tab.running
         tab.end(name)
     tab.wait(tab.idle)
@@ -395,7 +395,7 @@ def test_an_error_only_stops_what_depends_on_it(queue):
     for name in ("ocean_border", "land_mask"):
         tab.end(name)
     tab.end("unmapped", ok=False)
-    assert "dem" not in tab._queue and tab.going() == {"tile_grid", "all_veg", "forest", "ice", "water", "layout_border"} and "DEM is left out" in tab.log.toPlainText()
+    assert "dem" not in tab._queue and tab.going() == {"tile_grid", "all_veg", "crops", "forest", "ice", "water", "layout_border"} and "DEM is left out" in tab.log.toPlainText()
     assert "stopped by an error" in tab.items["unmapped"].text(1)
     tab.run("unmapped")                                              # it can be tried again
     tab.run("dem")
@@ -433,7 +433,7 @@ def test_a_stage_others_are_reading(queue):
     tab.run("land_mask")
     assert stopped.stopped and tab.going() == {"land_mask"} and set(tab._queue) == {"water"}
     tab.run()                                                        # the rest that is out of date joins the queue
-    assert set(tab._queue) == {"unmapped", "dem", "all_veg", "forest", "ice", "water"}
+    assert set(tab._queue) == {"unmapped", "dem", "all_veg", "crops", "forest", "ice", "water"}
     tab.run("water")
     assert "Surface water is in the queue already" in tab.log.toPlainText()
 

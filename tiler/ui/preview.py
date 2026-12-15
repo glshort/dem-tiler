@@ -52,6 +52,7 @@ LAYERS = (                         # from the bottom up
     Layer("land_mask", "LAND_MASK_PATH", "Land", "#c9bfa5", shown=True, opacity=0.75),
     Layer("unmapped", "UNMAPPED_PATH", "Unmapped land", "#a3a3a3", shown=True, opacity=0.7),
     Layer("all_veg", "ALL_VEG_PATH", "All vegetation", "#a9c98a", opacity=0.7),
+    Layer("crops", "CROPS_PATH", "Cropland", "#d9c27a", opacity=0.7),
     Layer("forest", "FOREST_PATH", "Forest", "#4f8a4c", opacity=0.65),
     Layer("ice", "SURFACE_ICE_PATH", "Glaciers", "#ffffff", opacity=0.85),
     Layer("water", "SURFACE_WATER_PATH", "Surface water", "#3f8fd0", opacity=0.85),

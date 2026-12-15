@@ -33,13 +33,13 @@ OPTIONAL_KEYS = (                  # may be omitted in the file -> None (or the 
     "BAMBU_TEMPLATE_3MF", "TEMPLATES_3MF", "TEMPLATES_BAMBU_TEMPLATE_3MF", "MOUNT_POINTS_PATH", "MOUNT_HOLE_DEPTH_MM",
     "SURFACE_ICE_PATH", "LAND_MASK_PATH", "SURFACE_WATER_PATH", "SURFACE_WATER_FILAMENT", "PAINT_LEAF_MM", "PAINT_MAX_DEPTH",
     "SURFACE_WATER_MIN_WIDTH_MM", "BULLNOSE_ENABLED", "UNMAPPED_PATH", "UNMAPPED_FILAMENT", "SURFACE_ICE_FILAMENT",
-    "ALL_VEG_PATH", "ALL_VEG_FILAMENT", "FOREST_PATH", "FOREST_FILAMENT", "WALL_COLOR_DEPTH_MM", "KEYS_PLATE_WIDTH_MM",
+    "ALL_VEG_PATH", "ALL_VEG_FILAMENT", "FOREST_PATH", "FOREST_FILAMENT", "CROPS_PATH", "CROPS_FILAMENT", "WALL_COLOR_DEPTH_MM", "KEYS_PLATE_WIDTH_MM",
     "TARGET_PRINTER", "DUAL_X_MM", "OVERHANG_PATH",
 )
 PATH_KEYS = (                      # relative paths are resolved against the config file's folder
     "DEM_PATH", "GRID_PATH", "OCEAN_PATH", "OVERHANG_PATH", "OUTPUT_FOLDER", "BAMBU_TEMPLATE_3MF",
     "TEMPLATES_BAMBU_TEMPLATE_3MF", "MOUNT_POINTS_PATH", "SURFACE_ICE_PATH", "LAND_MASK_PATH", "SURFACE_WATER_PATH",
-    "UNMAPPED_PATH", "ALL_VEG_PATH", "FOREST_PATH",
+    "UNMAPPED_PATH", "ALL_VEG_PATH", "FOREST_PATH", "CROPS_PATH",
 )
 UNUSED_KEYS = ("COMBINED_3MF", "KEYS_PLATE_WIDTH_MM", "TEMPLATES_3MF")   # still accepted, but no longer do anything
 
@@ -125,7 +125,7 @@ def _check(v):
         raise SystemExit("config: PAINT_SPLIT_MIN_EDGE_MM must be >= 0 (0 = cut every triangle along the contours).")
     if v["SURFACE_ICE_PATH"] and not _is_slot(v["SURFACE_ICE_FILAMENT"]):
         raise SystemExit("config: SURFACE_ICE_PATH needs SURFACE_ICE_FILAMENT, a filament slot from 1 to 18.")
-    for p, k in (("ALL_VEG_PATH", "ALL_VEG_FILAMENT"), ("FOREST_PATH", "FOREST_FILAMENT")):
+    for p, k in (("ALL_VEG_PATH", "ALL_VEG_FILAMENT"), ("CROPS_PATH", "CROPS_FILAMENT"), ("FOREST_PATH", "FOREST_FILAMENT")):
         if v[p] and not _is_slot(v[k]):
             raise SystemExit(f"config: {p} needs {k}, a filament slot number from 1 to 18.")
     for k in ("SURFACE_WATER_FILAMENT", "LAND_BASE_FILAMENT"):
@@ -181,5 +181,6 @@ def load_config(path, **files):
     v["PAINT_SLOTS"] = ({v["LAND_BASE_FILAMENT"], v["SURFACE_WATER_FILAMENT"], v["GLACIER_FILAMENT"]}
                         | ({v["UNMAPPED_FILAMENT"]} if v["UNMAPPED_PATH"] else set())
                         | ({v["ALL_VEG_FILAMENT"]} if v["ALL_VEG_PATH"] else set())
+                        | ({v["CROPS_FILAMENT"]} if v["CROPS_PATH"] else set())
                         | ({v["FOREST_FILAMENT"]} if v["FOREST_PATH"] else set())) - {None}
     return Config(v)

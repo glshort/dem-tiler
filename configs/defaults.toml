@@ -19,6 +19,7 @@ SURFACE_WATER_PATH = ""   # lake/river polygons painted SURFACE_WATER_FILAMENT o
 LAND_MASK_PATH = ""   # built by prep_inputs.py; land polygons (the land/sea mask): outside = 0 m (sea), inside = at least MIN_LAND_ELEV_M (see [terrain]); omit = no land mask
 ALL_VEG_PATH = ""       # all vegetation (grass/scrub/tundra AND forest) painted ALL_VEG_FILAMENT (see [vegetation]); omit = none
 FOREST_PATH = ""         # forest painted FOREST_FILAMENT over the all-vegetation layer (see [vegetation]); omit = none
+CROPS_PATH = ""          # cropland painted CROPS_FILAMENT under all vegetation and forest (see [vegetation]); omit = none
 UNMAPPED_PATH = ""    # unmapped land (e.g. Canada): real DEM terrain, counts as land, painted UNMAPPED_FILAMENT (see [unmapped]); omit = none
 GRID_PATH = ""
 OVERHANG_PATH = ""   # outline of the layout templates, a little inside the ocean border (prep stage layout_border); omit = no layout
@@ -107,6 +108,7 @@ LAYER_HEIGHT_ABOVE_SEA_MM = 0.08
 # Layers, each over the one before (paint only touches upward-facing land; walls, bullnose and back are never painted):
 #   object default        BAMBU_SEA_FILAMENT (1)       everything at and below sea level
 #   stone base paint      LAND_BASE_FILAMENT (4)       every face above sea level, walls included (faces crossing sea level are cut there first)
+#   CROPS_PATH            CROPS_FILAMENT (no default: a slot of its own)
 #   ALL_VEG_PATH          ALL_VEG_FILAMENT (3)
 #   FOREST_PATH           FOREST_FILAMENT (2)
 #   SURFACE_WATER_PATH    SURFACE_WATER_FILAMENT (1)
@@ -138,12 +140,14 @@ SURFACE_ICE_FILAMENT = 5           # glacier colour (required when SURFACE_ICE_P
 
 
 # ---------------------------------------------------------------- vegetation paint
-# All vegetation first, then forest over it (so forest polygons win where both overlap), both under surface water and glaciers.
+# Cropland first, then all vegetation, then forest over them (later wins where they overlap), all under surface water and glaciers.
+# Natural vegetation lies in small patches among the fields, so it goes over them: with cropland, leave the crop classes out of all vegetation.
 # Big triangles are cut along the outlines and every border is painted as a subdivision tree, like water and ice.
-# ALL_VEG_PATH / FOREST_PATH are set in [paths]; reprojected to CRS, invalid rings repaired, simplified by SIMPLIFY_MM.
+# ALL_VEG_PATH / CROPS_PATH / FOREST_PATH are set in [paths]; reprojected to CRS, invalid rings repaired, simplified by SIMPLIFY_MM.
 [vegetation]
 ALL_VEG_FILAMENT = 3
 FOREST_FILAMENT = 2
+# CROPS_FILAMENT = 7               # needed with CROPS_PATH: a slot the Studio template has
 
 
 # ---------------------------------------------------------------- surface water paint (lakes and rivers)

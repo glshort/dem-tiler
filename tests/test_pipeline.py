@@ -187,6 +187,37 @@ def test_vegetation(tmp_path):
     assert "4 built" in out and "FAILED" not in out, out
 
 
+def test_cropland(tmp_path):
+    """A third land cover layer: made by its own stage, painted under all vegetation and forest; a project without it keeps its signature."""
+    cfg, prep = project(tmp_path, variant="veg")
+    before = build_tiles.tile_signature(load_config(cfg))
+    with open(prep, "a", encoding="utf-8") as fh:
+        fh.write('[crops]\nCROPS_SOURCE = "land_cover.tif"\nCROPS_CLASSES = [2]\nCROPS_MIN_COVER = 0.5\nCROPS_SMOOTH_PASSES = 2\n')
+    text = cfg.read_text(encoding="utf-8").replace('CROPS_PATH = ""', 'CROPS_PATH = "interim/crops_mask.gpkg"')
+    cfg.write_text(text.replace("[vegetation]\n", "[vegetation]\nCROPS_FILAMENT = 5\n"), encoding="utf-8")
+    out = run("tiler.core.prep_inputs", prep)
+    assert "Cropland from land_cover.tif: classes 2" in out and "classes 2 are in ALL_VEG_CLASSES too" in out
+    land, crops = (gpd.read_file(tmp_path / "interim" / f"{n}.gpkg").union_all() for n in ("land_mask", "crops_mask"))
+    assert crops.difference(land).area < 1 and crops.contains(Point(CENTRE[0] + 2_000, CENTRE[1]))
+    c = load_config(cfg)
+    assert 5 in c.PAINT_SLOTS and build_tiles.tile_signature(c) != before
+
+    # order on one flat piece of land: cropland everywhere, all vegetation on the left half, forest on the left quarter
+    z = c.SEA_Z + 1.0
+    n = 40                                                                # cells of 0.25 mm, like terrain
+    xy = np.stack(np.meshgrid(np.linspace(0, 10, n + 1), np.linspace(0, 10, n + 1)), axis=-1).reshape(-1, 2)
+    v = np.arange((n + 1) ** 2).reshape(n + 1, n + 1)[:-1, :-1].ravel()
+    faces = np.concatenate([np.stack([v, v + 1, v + n + 2], 1), np.stack([v, v + n + 2, v + n + 1], 1)])
+    mesh = build_tiles.trimesh.Trimesh(np.column_stack([xy, np.full(len(xy), z)]), faces, process=False)
+    cut, codes, _ = build_tiles.paint_tile(c, mesh, allveg_final=box(-1, -1, 5, 11), forest_final=box(-1, -1, 2.5, 11), crops_final=box(-1, -1, 11, 11))
+    seen, whole = {}, {build_tiles.paint_code(s) for s in range(1, 19)}
+    for x, code in zip(np.asarray(cut.vertices)[np.asarray(cut.faces)].mean(axis=1)[:, 0], codes):
+        if code in whole:                                                 # faces an outline crosses are painted as trees
+            seen.setdefault("forest" if x < 2.5 else "veg" if x < 5 else "crops", set()).add(code)
+    assert seen == {"forest": {build_tiles.paint_code(c.FOREST_FILAMENT)}, "crops": {build_tiles.paint_code(5)},
+                    "veg": {build_tiles.paint_code(c.ALL_VEG_FILAMENT)}}
+
+
 def test_glaciers(tmp_path):
     """Glaciers are dissolved, small ones dropped, clipped to the land mask; hand edits can't reach past it."""
     _, prep = make_project(tmp_path, variant="veg")
@@ -398,7 +429,7 @@ def test_status_changes_nothing_and_agrees_with_a_run(tmp_path):
     prep.write_text(text + '[ice]\nICE_SOURCE = ""\nICE_MIN_AREA_KM2 = 0.0\n', encoding="utf-8")
     files = sorted(tmp_path.rglob("*"))
     waiting, new, off, problem, current = (("waiting", False), ("new", False), ("off", False), ("problem", False), ("current", False))
-    assert states(prep) == {"land_mask": new, "unmapped": waiting, "dem": waiting, "all_veg": off, "forest": off, "ice": problem, "water": off,
+    assert states(prep) == {"land_mask": new, "unmapped": waiting, "dem": waiting, "all_veg": off, "crops": off, "forest": off, "ice": problem, "water": off,
                             "ocean_border": off, "tile_grid": off, "mount_points": off, "layout_border": off}
     out = run("tiler.core.prep_inputs", prep, "--status")
     assert "Land mask: not run yet" in out and "DEM: waiting for Land mask" in out and "Glaciers: ICE_SOURCE is not set" in out
@@ -413,7 +444,7 @@ def test_status_changes_nothing_and_agrees_with_a_run(tmp_path):
     land = gpd.read_file(mask)
     land.assign(geometry=land.buffer(-100)).to_file(mask, layer="land_mask", driver="GPKG")
     assert states(prep) | {"ice": None} == {"land_mask": ("current", True), "unmapped": ("outdated", False), "dem": ("outdated", False),
-                                            "all_veg": off, "forest": off, "ice": None, "water": off,
+                                            "all_veg": off, "crops": off, "forest": off, "ice": None, "water": off,
                                             "ocean_border": off, "tile_grid": off, "mount_points": off, "layout_border": off}
     prep.write_text(prep.read_text(encoding="utf-8").replace("LAND_CLIP_PAD_KM = 20.0", "LAND_CLIP_PAD_KM = 10.0"), encoding="utf-8")
     assert states(prep)["land_mask"] == ("outdated", True)

@@ -32,6 +32,7 @@ def _cover(pre, res, patch, close, grow, holes):
 
 SIZES = {
     "all_veg": _cover("ALL_VEG", 0.32, 1.0, 1.3, 0.0, 8.0),
+    "crops": _cover("CROPS", 0.32, 1.0, 1.3, 0.0, 8.0),
     "forest": _cover("FOREST", 0.19, 0.37, 0.65, 0.13, 16.0),
     # glaciers are not joined up unless asked: bare rock showing between them looks real, even where it is thin
     "ice": (Size("ICE_MIN_AREA_KM2", "ICE_MIN_AREA_MM2", 2.0, False, True), Size("ICE_CLOSE_GAPS_M", "ICE_CLOSE_GAPS_MM", 0.0, True, True)),

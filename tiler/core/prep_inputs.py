@@ -14,7 +14,7 @@ Each stage writes its result to INTERIM_FOLDER plus a *_debug.gpkg showing what 
 settings and the outputs of the stages it depends on are unchanged since its last run (recorded in INTERIM_FOLDER/<stage>.sig.json).
 A result you edited by hand is used as it is; a stage that would have to overwrite it stops (the ocean border, the tile grid and the
 mounting holes, which are meant to be edited, stay in use instead). Better: draw changes in the edits files
-(OCEAN_EDITS, LAND_EDITS, UNMAPPED_EDITS, ALL_VEG_EDITS, FOREST_EDITS, ICE_EDITS, WATER_EDITS), which are applied on every run.
+(OCEAN_EDITS, LAND_EDITS, UNMAPPED_EDITS, ALL_VEG_EDITS, CROPS_EDITS, FOREST_EDITS, ICE_EDITS, WATER_EDITS), which are applied on every run.
 """
 import argparse
 import hashlib
@@ -72,16 +72,17 @@ _OPTIONAL_STAGES = {"ocean_border": ("OCEAN_MARGIN_MM", "OCEAN_CLOSE_GAPS_MM", "
                     "layout_border": ("LAYOUT_SETBACK_MM",),
                     "unmapped": ("UNMAPPED_SOURCE", "UNMAPPED_MIN_ISLAND_KM2"),      # required only if the section is there
                     "all_veg": tuple(f"ALL_VEG_{k}" for k in _COVER_NEEDED),
+                    "crops": tuple(f"CROPS_{k}" for k in _COVER_NEEDED),
                     "forest": tuple(f"FOREST_{k}" for k in _COVER_NEEDED),
                     "ice": ("ICE_SOURCE",),
                     "water": ("WATER_SOURCE",)}
 _OPTIONAL = ("VERBOSE", "OCEAN_EDITS", "LAND_SOURCE_LAYER", "LAND_EDITS", "UNMAPPED_SOURCE_LAYER", "UNMAPPED_WHERE", "UNMAPPED_EASE_RATIO", "UNMAPPED_EASE_MAX_M",
              "UNMAPPED_EDITS", "DEM_RES_M",
-             "ALL_VEG_EDITS", "FOREST_EDITS", "ICE_SOURCE_LAYER", "ICE_EDITS",
+             "ALL_VEG_EDITS", "CROPS_EDITS", "FOREST_EDITS", "ICE_SOURCE_LAYER", "ICE_EDITS",
              "WATER_SOURCE_LAYER", "WATER_WHERE", "WATER_JOIN_BY", "WATER_EDITS",
              "WATER_LINES_SOURCE", "WATER_LINES_SOURCE_LAYER", "WATER_LINES_WHERE", *print_sizes.KEYS)
 _PATH_KEYS = ("BUILD_CONFIG", "INTERIM_FOLDER", "OCEAN_EDITS", "LAND_SOURCE", "LAND_EDITS", "UNMAPPED_SOURCE", "UNMAPPED_EDITS",
-              "ALL_VEG_SOURCE", "ALL_VEG_EDITS", "FOREST_SOURCE", "FOREST_EDITS", "ICE_SOURCE", "ICE_EDITS",
+              "ALL_VEG_SOURCE", "ALL_VEG_EDITS", "CROPS_SOURCE", "CROPS_EDITS", "FOREST_SOURCE", "FOREST_EDITS", "ICE_SOURCE", "ICE_EDITS",
               "WATER_SOURCE", "WATER_LINES_SOURCE", "WATER_EDITS")
 _PATH_LIST_KEYS = ("DEM_SOURCES",)
 
@@ -137,7 +138,7 @@ def load_config(path):
     except KeyError:
         raise SystemExit(f"config: DEM_RESAMPLING {C['DEM_RESAMPLING']!r} is not a rasterio resampling method "
                          f"({', '.join(r.name for r in Resampling)})")
-    for pre in ("ALL_VEG", "FOREST"):
+    for pre in ("ALL_VEG", "CROPS", "FOREST"):
         if C[f"{pre}_SOURCE"] is not None:
             _check_cover_settings(C, pre)
     C["SIZES_SET"] = {k: C[k] for k in print_sizes.KEYS}      # as in the file; set_scale fills in what the stages use
@@ -218,7 +219,7 @@ def size_note(C, *keys):
 
 
 def _check_cover_settings(C, pre):
-    """Stop on values of a land cover section (ALL_VEG_* or FOREST_*) that can't work."""
+    """Stop on values of a land cover section (ALL_VEG_*, CROPS_* or FOREST_*) that can't work."""
     def number(k):
         v = C[f"{pre}_{k}"]
         return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
@@ -407,7 +408,8 @@ def stage_is_current(C, name, label, plan, force):
         info(f"{label}: out of date, but your hand-edited {plan.out.name} is kept as it is (--overwrite-edits-of {name} makes a new one)")
         return True
     if edited and not overwrite:
-        key = {"ocean_border": "OCEAN_EDITS", "land_mask": "LAND_EDITS", "unmapped": "UNMAPPED_EDITS", "all_veg": "ALL_VEG_EDITS", "forest": "FOREST_EDITS",
+        key = {"ocean_border": "OCEAN_EDITS", "land_mask": "LAND_EDITS", "unmapped": "UNMAPPED_EDITS", "all_veg": "ALL_VEG_EDITS", "crops": "CROPS_EDITS",
+               "forest": "FOREST_EDITS",
                "ice": "ICE_EDITS", "water": "WATER_EDITS"}.get(name)
         raise SystemExit(f"{label}: stopped. {plan.out.name} in {C['INTERIM_FOLDER']} was edited by hand, and this stage has to run "
                          f"again, which would overwrite it.\n"
@@ -1301,6 +1303,10 @@ def _stage_cover(C, force, name, pre, label):
     res, close, grow = float(params["RES_M"]), params["CLOSE_GAPS_M"], params["GROW_M"]
     info(f"{label} from {os.path.basename(C[f'{pre}_SOURCE'])}: classes {', '.join(map(str, params['CLASSES']))}, {res:g} m cells")
     info(size_note(C, *(f"{pre}_{k}" for k in ("RES_M", "MIN_PATCH_KM2", "CLOSE_GAPS_M", "GROW_M", "FILL_HOLES_KM2", "MIN_PIECE_KM2"))))
+    both = set(C["CROPS_CLASSES"] or ()) & set(C["ALL_VEG_CLASSES"] or ())
+    if name == "crops" and both and C["CROPS_SOURCE"] == C["ALL_VEG_SOURCE"]:
+        warn(f"classes {', '.join(map(str, sorted(both)))} are in ALL_VEG_CLASSES too: all vegetation is painted over cropland, so that "
+             f"cropland won't show. Take them out of ALL_VEG_CLASSES")
     cover, transform = cover_raster(C, pre, cover_path, force)
 
     with step("Outlining the patches"):
@@ -1354,12 +1360,20 @@ def plan_all_veg(C, create=False):
     return _plan_cover(C, create, "all_veg", "ALL_VEG", "All vegetation")
 
 
+def plan_crops(C, create=False):
+    return _plan_cover(C, create, "crops", "CROPS", "Cropland")
+
+
 def plan_forest(C, create=False):
     return _plan_cover(C, create, "forest", "FOREST", "Forest")
 
 
 def stage_all_veg(C, force):
     _stage_cover(C, force, "all_veg", "ALL_VEG", "All vegetation")
+
+
+def stage_crops(C, force):
+    _stage_cover(C, force, "crops", "CROPS", "Cropland")
 
 
 def stage_forest(C, force):
@@ -1725,6 +1739,7 @@ STAGES = [Stage("ocean_border", "Ocean border", stage_ocean, plan_ocean, "OCEAN_
           Stage("unmapped", "Unmapped land", stage_unmapped, plan_unmapped, "UNMAPPED_SOURCE", ("ocean_border", "land_mask")),
           Stage("dem", "DEM", stage_dem, plan_dem, "DEM_SOURCES", ("ocean_border", "land_mask", "unmapped")),
           Stage("all_veg", "All vegetation", stage_all_veg, plan_all_veg, "ALL_VEG_SOURCE", ("ocean_border", "land_mask")),
+          Stage("crops", "Cropland", stage_crops, plan_crops, "CROPS_SOURCE", ("ocean_border", "land_mask")),
           Stage("forest", "Forest", stage_forest, plan_forest, "FOREST_SOURCE", ("ocean_border", "land_mask")),
           Stage("ice", "Glaciers", stage_ice, plan_ice, "ICE_SOURCE", ("ocean_border", "land_mask")),
           Stage("water", "Surface water", stage_water, plan_water, "WATER_SOURCE", ("ocean_border", "land_mask")),

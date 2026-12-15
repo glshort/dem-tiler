@@ -262,7 +262,7 @@ def progress_iter(items, label, name=None):
 
 # Colouring: every tile is ONE mesh. The object's default filament is the sea (BAMBU_SEA_FILAMENT). Everything above sea level is then
 # PAINTED per triangle (paint_color), each layer over the one before:
-#   stone (LAND_BASE_FILAMENT, every face above sea level, walls included) -> all vegetation -> forest -> surface water -> glaciers -> unmapped land
+#   stone (LAND_BASE_FILAMENT, every face above sea level, walls included) -> cropland -> all vegetation -> forest -> surface water -> glaciers -> unmapped land
 # (tiles only; never the layout templates or the dovetail keys). Faces that cross sea level are first cut exactly at sea level, so the
 # stone paint starts on the sea-level layer boundary. The land modifier box only sets the top surface pattern / wall order, not the colour.
 
@@ -318,6 +318,7 @@ class Job:
     water_by_tile: dict = field(default_factory=dict)
     allveg_by_tile: dict = field(default_factory=dict)
     forest_by_tile: dict = field(default_factory=dict)
+    crops_by_tile: dict = field(default_factory=dict)
     mount_points: list = field(default_factory=list)       # shapely Points
     dovetail_pockets: dict = field(default_factory=dict)   # tile index -> list of pocket polygons
 
@@ -1943,10 +1944,10 @@ def paint_walls(cfg, P, F, walls, up, layers, unmapped):
     return _tree_paint(cfg, P, wf, node_state)
 
 
-def paint_tile(cfg, mesh, allveg_final=None, forest_final=None, water_final=None, glacier_final=None, unmapped_final=None):
+def paint_tile(cfg, mesh, allveg_final=None, forest_final=None, water_final=None, glacier_final=None, unmapped_final=None, crops_final=None):
     """Cut the tile's big triangles along the paint outlines, then paint every triangle as a subdivision tree (paint_trees).
     Returns (mesh, paint, note): paint = paint_color string per face of the returned mesh ('' = unpainted: sea). Order: stone on every
-    face above sea level (faces crossing sea level are first cut exactly at SEA_Z), then all vegetation, then forest, then surface water
+    face above sea level (faces crossing sea level are first cut exactly at SEA_Z), then cropland, then all vegetation, then forest, then surface water
     (lakes, rivers), then glaciers, then unmapped land (unmapped_final, e.g. Canada) on top of everything: every face above sea level
     inside it, slopes and cliffs included, is painted UNMAPPED_FILAMENT, so only the colour changes at the border, not the terrain."""
     P = np.asarray(mesh.vertices, dtype=np.float64)
@@ -1955,7 +1956,7 @@ def paint_tile(cfg, mesh, allveg_final=None, forest_final=None, water_final=None
     # 1) cut every face that crosses sea level exactly at SEA_Z (seam walls, bullnose, cliffs), so the stone starts on the layer boundary
     P, _, F = _split_by_field(cfg, P, (P[:, 2] - cfg.SEA_Z)[:, None], F, 0, 0.0, land_only=False)
     n_sea_cut = len(F) - n_in
-    extra = [g for g in (allveg_final, forest_final, water_final, glacier_final, unmapped_final) if g is not None and not g.is_empty]
+    extra = [g for g in (allveg_final, forest_final, water_final, glacier_final, unmapped_final, crops_final) if g is not None and not g.is_empty]
     Fld = np.zeros((len(P), 0))
     for g in extra:                                      # cut big triangles along every paint outline
         shapely.prepare(g)
@@ -1969,8 +1970,9 @@ def paint_tile(cfg, mesh, allveg_final=None, forest_final=None, water_final=None
     stone = (zf.min(axis=1) >= cfg.SEA_Z - 2 * PAINT_SNAP_MM) & (zf.max(axis=1) > cfg.SEA_Z + STONE_MIN_ABOVE_SEA_MM)
     base = np.where(stone, cfg.LAND_BASE_FILAMENT, 0).astype(np.int32)
     del zf
-    layers = [(allveg_final, cfg.ALL_VEG_FILAMENT, elig), (forest_final, cfg.FOREST_FILAMENT, elig),          # later wins:
-              (water_final, cfg.SURFACE_WATER_FILAMENT, elig), (glacier_final, cfg.GLACIER_FILAMENT, elig),     # veg < forest < water < ice
+    crops = [(crops_final, cfg.CROPS_FILAMENT)] if crops_final is not None else []
+    layers = [*((g, s, elig) for g, s in crops), (allveg_final, cfg.ALL_VEG_FILAMENT, elig), (forest_final, cfg.FOREST_FILAMENT, elig),   # later wins:
+              (water_final, cfg.SURFACE_WATER_FILAMENT, elig), (glacier_final, cfg.GLACIER_FILAMENT, elig),     # crops < veg < forest < water < ice
               (unmapped_final, cfg.UNMAPPED_FILAMENT, stone)]                                                # < unmapped (every land face)
     codes, n_trees, n_leaves = paint_trees(cfg, P, F, layers, base)
     n_wall = 0
@@ -1981,7 +1983,7 @@ def paint_tile(cfg, mesh, allveg_final=None, forest_final=None, water_final=None
         del tri, nz
         if walls.any():
             wc, wt, wl = paint_walls(cfg, P, F, walls, elig,
-                                     [(allveg_final, cfg.ALL_VEG_FILAMENT), (forest_final, cfg.FOREST_FILAMENT),
+                                     [*crops, (allveg_final, cfg.ALL_VEG_FILAMENT), (forest_final, cfg.FOREST_FILAMENT),
                                       (water_final, cfg.SURFACE_WATER_FILAMENT), (glacier_final, cfg.GLACIER_FILAMENT)],
                                      (unmapped_final, cfg.UNMAPPED_FILAMENT))
             codes[walls] = wc
@@ -2197,9 +2199,9 @@ def _process_tile(cfg, job, idx):
             return translate(to_final(to_local_mm(cfg, g, minx, miny), rot, shift), xoff=-lo[0], yoff=-lo[1])
         av_fin, fo_fin = _fin(job.allveg_by_tile, cfg.ALL_VEG_PATH), _fin(job.forest_by_tile, cfg.FOREST_PATH)
         w_fin, g_fin = _fin(job.water_by_tile, cfg.SURFACE_WATER_PATH), _fin(job.glacier_by_tile, cfg.SURFACE_ICE_PATH)
-        u_fin = _fin(job.unmapped_by_tile, cfg.UNMAPPED_PATH)
+        u_fin, c_fin = _fin(job.unmapped_by_tile, cfg.UNMAPPED_PATH), _fin(job.crops_by_tile, cfg.CROPS_PATH)
         at("painting")
-        clean_tile, paint, paint_note = paint_tile(cfg, clean_tile, av_fin, fo_fin, w_fin, g_fin, u_fin)
+        clean_tile, paint, paint_note = paint_tile(cfg, clean_tile, av_fin, fo_fin, w_fin, g_fin, u_fin, c_fin)
         details.append(_bare(paint_note))
     watertight = bool(clean_tile.is_watertight)
     at("writing the file")
@@ -2264,7 +2266,7 @@ def plate_fit_signature(cfg):
 def input_files(cfg):
     """{setting: the file it points to, or None}; stops if one isn't there."""
     vectors = ["GRID_PATH", "OCEAN_PATH", "MOUNT_POINTS_PATH", "SURFACE_ICE_PATH", "SURFACE_WATER_PATH", "LAND_MASK_PATH", "UNMAPPED_PATH",
-               "ALL_VEG_PATH", "FOREST_PATH"]
+               "ALL_VEG_PATH", "FOREST_PATH"] + (["CROPS_PATH"] if cfg.CROPS_PATH else [])   # in the signature only when used
     files = {key: getattr(cfg, key) for key in ["DEM_PATH"] + vectors}
     for key, path in files.items():
         if path and not os.path.exists(path):
@@ -2293,6 +2295,8 @@ def tile_signature(cfg):
                 cfg.DOVETAIL_HEIGHT_MM, cfg.DOVETAIL_CLEARANCE_MM, cfg.DOVETAIL_EDGE_MARGIN_MM, cfg.DOVETAIL_TWO_KEY_RATIO, cfg.DOVETAIL_TWO_KEY_INSET, BULLNOSE_ANGLE_DEG, cfg.STEP, cfg.SCALE, cfg.CRS.to_wkt(), cfg.BASE_MM, cfg.VERT_EXAG, cfg.COAST_STEP_MM,
                 cfg.BULLNOSE_ROWS, cfg.FILLET_PAD_MM, cfg.SIMPLIFY_MM, cfg.FLAT_TOL_MM,
                 cfg.MAX_MERGE_CELLS, cfg.BAMBU_SEA_FILAMENT, cfg.VARIABLE_LAYER_HEIGHT, input_ids(cfg))
+    if cfg.CROPS_PATH:                                     # only then: tiles without cropland keep their signature
+        parts += ("crops-paint-v1", cfg.CROPS_FILAMENT)
     if _edge_grows_past_cells(cfg):                        # only then do the tiles differ from those of earlier versions
         parts += ("bullnose-past-cells-v1",)
     return hashlib.sha256(repr(parts).encode("utf-8", "replace")).hexdigest()
@@ -2604,7 +2608,7 @@ def build(cfg, rebuild=False, tiles=None):
     global _VERBOSE
     _VERBOSE = cfg.VERBOSE
     _SEEN_WARN.clear()
-    if (cfg.SURFACE_ICE_PATH or cfg.SURFACE_WATER_PATH or cfg.ALL_VEG_PATH or cfg.FOREST_PATH or cfg.UNMAPPED_PATH) and cfg.OUTPUT_FORMAT != "3mf":
+    if (cfg.SURFACE_ICE_PATH or cfg.SURFACE_WATER_PATH or cfg.ALL_VEG_PATH or cfg.FOREST_PATH or cfg.CROPS_PATH or cfg.UNMAPPED_PATH) and cfg.OUTPUT_FORMAT != "3mf":
         info("config: note - painting only exists in 3MF output; OUTPUT_FORMAT = 'stl' ignores every paint mask.")
     t_run = time.time()
     job = load_grid(cfg)
@@ -2769,7 +2773,10 @@ def build(cfg, rebuild=False, tiles=None):
 
     job.allveg_by_tile = {}
     if cfg.ALL_VEG_PATH and cfg.OUTPUT_FORMAT == "3mf":
-        job.allveg_by_tile = load_paint_mask(cfg.ALL_VEG_PATH, "ALL_VEG_PATH", "All vegetation", cfg.ALL_VEG_FILAMENT, "under forest, water and ice")
+        job.allveg_by_tile = load_paint_mask(cfg.ALL_VEG_PATH, "ALL_VEG_PATH", "All vegetation", cfg.ALL_VEG_FILAMENT, "over cropland, under forest, water and ice")
+    job.crops_by_tile = {}
+    if cfg.CROPS_PATH and cfg.OUTPUT_FORMAT == "3mf":
+        job.crops_by_tile = load_paint_mask(cfg.CROPS_PATH, "CROPS_PATH", "Cropland", cfg.CROPS_FILAMENT, "under all vegetation, forest, water and ice")
     job.forest_by_tile = {}
     if cfg.FOREST_PATH and cfg.OUTPUT_FORMAT == "3mf":
         job.forest_by_tile = load_paint_mask(cfg.FOREST_PATH, "FOREST_PATH", "Forest", cfg.FOREST_FILAMENT, "over all vegetation, under water and ice")
