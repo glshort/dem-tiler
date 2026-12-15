@@ -179,7 +179,7 @@ WATER_EDITS = "water_edits.gpkg"   # your own changes, like LAND_EDITS
 # Leave out this section to use points of your own (MOUNT_POINTS_PATH in project.toml), or for tiles without holes.
 # Output: interim/mount_points.gpkg.
 [mount_points]
-MOUNT_EDGE_MM = 20.0               # distance from the edges of the tile; less from the map's own edge where a tile is narrow, and on small tiles
+MOUNT_EDGE_MM = 15.0               # distance from the edges of the tile; less from the map's own edge where a tile is narrow, and on small tiles
 MOUNT_OVERHANG_MM = 40.0           # how far a part of a tile may stick out beyond its holes; lower = more holes
 
 
