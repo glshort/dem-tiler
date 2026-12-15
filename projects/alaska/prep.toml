@@ -76,7 +76,7 @@ UNMAPPED_EDITS = "unmapped_edits.gpkg"   # your own changes, like LAND_EDITS. Th
 #    DEM_FILL_MAX_DIST_KM. Cells farther than that from any data stay empty and are reported.
 # Output: interim/dem_mosaic.tif (after step 1), interim/dem.tif (finished), interim/dem_debug.gpkg (filled / still empty areas).
 [dem]
-DEM_SOURCES = ["sources/arcticdem_v4.1_100m.tif"]   # first = highest priority
+DEM_SOURCES = ["sources/arcticdem/arcticdem_mosaic_100m_v4.1.tar.gz/arcticdem_mosaic_100m_v4.1_dem.tif"]   # first = highest priority
 # DEM_RES_M = 500.0                # fixed output cell size (m); omit = from the print size and nozzle in project.toml (the usual way)
 DEM_RESAMPLING = "average"         # average (best when coarsening), bilinear, cubic, nearest, ...
 DEM_FILL_MAX_DIST_KM = 25.0        # fill holes up to this far from the nearest data
@@ -95,7 +95,7 @@ DEM_FILL_SMOOTHING = 5             # smoothing passes over the filled cells (GDA
 # NLCD classes: 41 deciduous, 42 evergreen, 43 mixed forest, 90 woody wetlands; 51 dwarf scrub, 52 shrub, 71 grassland, 72 sedge, 74 moss,
 # 95 herbaceous wetlands; 81 pasture, 82 crops, 21 developed open space. Not vegetation: 11 water, 12 ice, 22-24 developed, 31 barren.
 [all_veg]
-ALL_VEG_SOURCE = "sources/NLCD_2016_Land_Cover_AK_20200724/NLCD_2016_Land_Cover_AK_20200724.img"   # Alaska NLCD 2016 (MRLC), 30 m
+ALL_VEG_SOURCE = "sources/nlcd/NLCD_2016_Land_Cover_AK_20200724.zip"   # Alaska NLCD 2016 (MRLC), 30 m
 ALL_VEG_CLASSES = [21, 41, 42, 43, 51, 52, 71, 72, 74, 90, 95]
 ALL_VEG_RES_M = 250.0              # cell size the land cover is averaged to (m)
 ALL_VEG_MIN_COVER = 0.5            # a cell counts when at least this share of it is covered
@@ -107,7 +107,7 @@ ALL_VEG_SMOOTH_PASSES = 2          # corner rounding passes (Chaikin); each one 
 ALL_VEG_EDITS = "all_veg_edits.gpkg"   # your own changes, like LAND_EDITS. Nothing is ever added outside the land mask
 
 [forest]
-FOREST_SOURCE = "sources/NLCD_2016_Land_Cover_AK_20200724/NLCD_2016_Land_Cover_AK_20200724.img"
+FOREST_SOURCE = "sources/nlcd/NLCD_2016_Land_Cover_AK_20200724.zip"
 FOREST_CLASSES = [41, 42, 43, 90]
 FOREST_RES_M = 150.0
 FOREST_MIN_COVER = 0.5
@@ -125,7 +125,7 @@ FOREST_EDITS = "forest_edits.gpkg"
 # Output: interim/crops_mask.gpkg, interim/crops_mask_debug.gpkg. Leave out this section if the map doesn't need this layer.
 # NLCD classes: 81 pasture and hay, 82 cultivated crops. ESA WorldCover: 40 cropland.
 [crops]
-CROPS_SOURCE = "sources/NLCD_2016_Land_Cover_AK_20200724/NLCD_2016_Land_Cover_AK_20200724.img"                  # land cover raster
+CROPS_SOURCE = "sources/nlcd/NLCD_2016_Land_Cover_AK_20200724.zip"                  # land cover raster
 CROPS_CLASSES = [81, 82]
 CROPS_RES_MM = ""                  # cell size the land cover is averaged to (mm; 0.13)
 CROPS_MIN_COVER = 0.5             # a cell counts when at least this share of it is covered
@@ -159,7 +159,7 @@ ICE_EDITS = "ice_edits.gpkg"       # your own changes, like LAND_EDITS. Nothing 
 # Leave out this section if the map has no lakes or rivers to paint.
 # Output: interim/water_mask.gpkg, interim/water_mask_debug.gpkg (source water on land, dropped pieces, filled islands).
 [water]
-WATER_SOURCE = "sources/3dhp_all_Alaska_20260112_GPKG/3dhp_all_Alaska_20260112_GPKG.gpkg"   # USGS 3DHP, Alaska, 2026-01-12
+WATER_SOURCE = "sources/3dhp/3dhp_all_Alaska_20260112_GPKG.zip"   # USGS 3DHP, Alaska, 2026-01-12
 WATER_SOURCE_LAYER = "hydro_3dhp_all_waterbody"   # layer name inside a multi-layer gpkg; omit = first layer
 WATER_WHERE = "featuretypelabel IN ('Lake', 'River')"   # SQL filter; omit = every feature
 WATER_MIN_SOURCE_MM2 = ""          # only source polygons at least this big (mm2; 4.4); 0 = all
