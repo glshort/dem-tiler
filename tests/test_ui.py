@@ -246,7 +246,7 @@ def test_add_and_remove_stages(tmp_path):
     p.save()
     with open(tmp_path / "prep.toml", "rb") as fh:
         saved = tomllib.load(fh)
-    assert list(saved) == ["general", "ocean_border", "land_mask", "unmapped", "dem", "all_veg", "crops", "forest", "ice", "water", "tile_grid", "mount_points",
+    assert list(saved) == ["general", "ocean_border", "land_mask", "unmapped", "dem", "all_veg", "forest", "crops", "ice", "water", "tile_grid", "mount_points",
                            "layout_border"]
     assert p.get("OCEAN_PATH") == "ocean_border.gpkg" and not p.tiler_uses("ocean_border")       # their own file stays until asked
     assert saved["water"]["WATER_SOURCE"] == "" and p.get("SURFACE_WATER_PATH") == "interim/water_mask.gpkg"

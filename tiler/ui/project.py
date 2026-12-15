@@ -24,7 +24,7 @@ STAGE_RESULTS = {"ocean_border": ("OCEAN_PATH", "ocean_border.gpkg"), "tile_grid
                  "forest": ("FOREST_PATH", "forest_mask.gpkg"), "ice": ("SURFACE_ICE_PATH", "ice_mask.gpkg"),
                  "water": ("SURFACE_WATER_PATH", "water_mask.gpkg"), "mount_points": ("MOUNT_POINTS_PATH", "mount_points.gpkg"),
                  "layout_border": ("OVERHANG_PATH", "layout_border.gpkg")}
-STAGE_ORDER = ("ocean_border", "land_mask", "unmapped", "dem", "all_veg", "crops", "forest", "ice", "water", "tile_grid", "mount_points",
+STAGE_ORDER = ("ocean_border", "land_mask", "unmapped", "dem", "all_veg", "forest", "crops", "ice", "water", "tile_grid", "mount_points",
                "layout_border")
 
 # what a new project starts with besides the defaults: the prep stages write these files, so their names are known

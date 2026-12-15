@@ -106,9 +106,21 @@ ALL_VEG_FILL_HOLES_KM2 = 5.0       # fill holes smaller than this (km2); 0 = non
 ALL_VEG_SMOOTH_PASSES = 2          # corner rounding passes (Chaikin); each one doubles the number of points; 0 = none
 ALL_VEG_EDITS = "all_veg_edits.gpkg"   # your own changes, like LAND_EDITS. Nothing is ever added outside the land mask
 
+[forest]
+FOREST_SOURCE = "sources/NLCD_2016_Land_Cover_AK_20200724/NLCD_2016_Land_Cover_AK_20200724.img"
+FOREST_CLASSES = [41, 42, 43, 90]
+FOREST_RES_M = 150.0
+FOREST_MIN_COVER = 0.5
+FOREST_MIN_PATCH_KM2 = 0.225
+FOREST_CLOSE_GAPS_M = 500.0
+FOREST_GROW_M = 100.0
+FOREST_FILL_HOLES_KM2 = 10.0
+FOREST_SMOOTH_PASSES = 3
+FOREST_EDITS = "forest_edits.gpkg"
 
-# ---------------------------------------------------------------- stage 4b: cropland
-# Made like [all_veg], with its own settings; the tiler paints all vegetation and forest over it, so take its classes out of ALL_VEG_CLASSES.
+
+# ---------------------------------------------------------------- stage 5b: cropland
+# Made like the all vegetation layer, with its own settings; the tiler paints all vegetation and forest over it, so take its classes out of ALL_VEG_CLASSES.
 # Set CROPS_FILAMENT in project.toml.
 # Output: interim/crops_mask.gpkg, interim/crops_mask_debug.gpkg. Leave out this section if the map doesn't need this layer.
 # NLCD classes: 81 pasture and hay, 82 cultivated crops. ESA WorldCover: 40 cropland.
@@ -124,19 +136,6 @@ CROPS_FILL_HOLES_MM2 = ""          # fill holes smaller than this (mm2; 1.4); 0 
 CROPS_MIN_PIECE_MM2 = ""           # at the end, drop pieces smaller than this (mm2; 0.125): too small to print; 0 = keep all
 CROPS_SMOOTH_PASSES = 2           # corner rounding passes (Chaikin); each one doubles the number of points; 0 = none
 CROPS_EDITS = "crops_edits.gpkg"   # your own changes, like LAND_EDITS. Nothing is ever added outside the land mask
-
-
-[forest]
-FOREST_SOURCE = "sources/NLCD_2016_Land_Cover_AK_20200724/NLCD_2016_Land_Cover_AK_20200724.img"
-FOREST_CLASSES = [41, 42, 43, 90]
-FOREST_RES_M = 150.0
-FOREST_MIN_COVER = 0.5
-FOREST_MIN_PATCH_KM2 = 0.225
-FOREST_CLOSE_GAPS_M = 500.0
-FOREST_GROW_M = 100.0
-FOREST_FILL_HOLES_KM2 = 10.0
-FOREST_SMOOTH_PASSES = 3
-FOREST_EDITS = "forest_edits.gpkg"
 
 
 # ---------------------------------------------------------------- stage 6: glaciers
