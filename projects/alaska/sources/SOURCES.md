@@ -53,7 +53,24 @@ common), followed by `- key: value` lines:
 - what: 2020 overall glacier covered area (AK_2020_overall_glacier_covered_area)
 - used by: ICE_SOURCE
 - cite: doi:10.7265/8esq-w553
-- note: only an unpacked copy is here so far (AK_2020_overall_glacier_covered_area/): download the original in a browser
+- downloaded: 2026-12-14
+- note: one shapefile, offered as separate files: all four are needed
+
+## glaciers/AK_2020_overall_glacier_covered_area.shp
+- size: 52101844
+- sha256: 1cdc33738f34a3d31cfbb0a50dc31465f4dd1168366ee1c713fb3b2482348a8f
+
+## glaciers/AK_2020_overall_glacier_covered_area.shx
+- size: 114284
+- sha256: 9a9e71d11603eeb0630565b552b837984eef6cf5abcae33e82700c34a8ab7992
+
+## glaciers/AK_2020_overall_glacier_covered_area.dbf
+- size: 13688609
+- sha256: 828649e95cdc713558e5d61a224827f5d3cf90d58c7a98ca811e90776ad7c69f
+
+## glaciers/AK_2020_overall_glacier_covered_area.prj
+- size: 433
+- sha256: 0f5829bc66b6e00ab5312f33557e28fb8d122265c315a738a2e70ada6aa2228b
 
 ## 3dhp/3dhp_all_Alaska_20260112_GPKG.zip
 - url: https://prd-tnm.s3.amazonaws.com/StagedProducts/Hydrography/3DHP/Annual/GPKG/3dhp_all_GPKG_FY26_Alaska_20260112/3dhp_all_Alaska_20260112_GPKG.zip

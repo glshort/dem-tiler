@@ -143,7 +143,7 @@ CROPS_EDITS = "crops_edits.gpkg"   # your own changes, like LAND_EDITS. Nothing 
 # Leave out this section if the map has no glaciers.
 # Output: interim/ice_mask.gpkg, interim/ice_mask_debug.gpkg (ice outside the land mask, dropped small glaciers).
 [ice]
-ICE_SOURCE = "sources/AK_2020_overall_glacier_covered_area/AK_2020_overall_glacier_covered_area.shp"   # Alaska glacier outlines, 2020
+ICE_SOURCE = "sources/glaciers/AK_2020_overall_glacier_covered_area.shp"   # Alaska glacier outlines, 2020
 # ICE_SOURCE_LAYER = ""            # layer name inside a multi-layer gpkg; omit = first layer
 ICE_MIN_AREA_KM2 = 0.0             # drop glaciers smaller than this (km2), touching ones counted as one; 0 = keep all
 ICE_EDITS = "ice_edits.gpkg"       # your own changes, like LAND_EDITS. Nothing is ever added outside the land mask
