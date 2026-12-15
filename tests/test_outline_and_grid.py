@@ -94,7 +94,8 @@ def test_islands_get_their_own_tiles():
 
 def test_map_without_border_and_grid(tmp_path):
     """Both are made from the land, the size of the print is right, and the tiler builds from them, a far-off island included."""
-    cfg, prep = make_project(tmp_path, overrides={"paths": {"OCEAN_PATH": "interim/ocean_border.gpkg", "GRID_PATH": "interim/tile_grid.gpkg"},
+    cfg, prep = make_project(tmp_path, overrides={"paths": {"OCEAN_PATH": "interim/ocean_border.gpkg", "GRID_PATH": "interim/tile_grid.gpkg",
+                                                            "OVERHANG_PATH": "interim/ocean_border.gpkg"},
                                                   "plate_fitting": {"DUAL_W_MM": 100.0, "DUAL_D_MM": 90.0}})
     for name in ("ocean_border", "tiles", "land_source"):
         (tmp_path / f"{name}.gpkg").unlink()

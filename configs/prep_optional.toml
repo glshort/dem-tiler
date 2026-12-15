@@ -1,6 +1,7 @@
 # Optional prep stages: what the app puts into a project's prep.toml when one is added. Each block (heading and section) can also be
 # copied by hand; then set the matching path in project.toml too (OCEAN_PATH, GRID_PATH, UNMAPPED_PATH, ALL_VEG_PATH, CROPS_PATH, FOREST_PATH, SURFACE_ICE_PATH,
-# SURFACE_WATER_PATH, MOUNT_POINTS_PATH).
+# SURFACE_WATER_PATH, MOUNT_POINTS_PATH,
+# OVERHANG_PATH).
 # Sizes ending in _MM and _MM2 are on the print, so they suit any map. In the water, vegetation and ice sections "" = worked out from NOZZLE_MM in
 # project.toml (the values in brackets are for a 0.4 mm nozzle, which prints lines 0.42 mm wide, and down to 0.25 mm with Arachne walls); set them yourself for a layer that is printed with
 # another nozzle. The same sizes can be given on the ground instead, with _M or _KM2 at the end (WATER_GROW_M = 200.0): those win.
@@ -163,3 +164,10 @@ MOUNT_EDGE_MM = 30.0               # distance from the edges of the tile; less f
 MOUNT_OVERHANG_MM = 40.0           # how far a part of a tile may stick out beyond its holes; lower = more holes
 
 
+# ---------------------------------------------------------------- stage 10: layout border
+# The ocean border, moved inward: the outline of the layout templates, flat sheets with the mounting holes cut through that show where the tiles go
+# on the wall. They may stay there, behind the tiles, so they have to be a little smaller.
+# Leave out this section to use a file of your own (OVERHANG_PATH in project.toml), or if you don't need the layout.
+# Output: interim/layout_border.gpkg.
+[layout_border]
+LAYOUT_SETBACK_MM = 5.0            # distance from the ocean border, on the print

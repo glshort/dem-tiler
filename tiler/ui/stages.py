@@ -169,6 +169,11 @@ STAGES = (
            Setting("MOUNT_OVERHANG_MM", "Biggest overhang", "number", "How far a part of a tile may stick out beyond its holes. Lower = more holes", "mm",
                    default=40)),
           after=("ocean_border", "tile_grid"), own="MOUNT_POINTS_PATH", own_needed=False, meant_to_be_edited=True),
+    Stage("layout_border", "Layout border", "The ocean border, moved inward: the outline of the layout templates, flat sheets that show where the tiles and "
+          "their screws go on the wall. They are built in the Generate tab (Layout, in the list of tiles).", "layout_border.gpkg", "",
+          (Setting("LAYOUT_SETBACK_MM", "Setback", "number", "Distance from the ocean border, on the print: how far the layout stays behind the edge of the tiles",
+                   "mm", "none", default=5),),
+          after=("ocean_border",), own="OVERHANG_PATH", own_needed=False),
 )
 BY_NAME = {s.name: s for s in STAGES}
 BEFORE = {}                        # {stage: every stage that has to be ready first, directly or through another one}

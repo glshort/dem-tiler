@@ -1405,7 +1405,7 @@ def write_bambu_project(cfg, path, plates, bed_w, bed_d, template=None, profile=
 
 
 def build_templates(cfg, job, ov, pockets, key_groups, path):
-    """Layout templates (with the bow-tie pockets cut through): every tile's grid cell clipped to ov, the ocean border, extruded straight up
+    """Layout templates (with the bow-tie pockets cut through): every tile's grid cell clipped to ov, the layout border, extruded straight up
     TEMPLATES_HEIGHT_MM (plain vertical walls). One plate per tile in the file `path`, settings from TEMPLATES_BAMBU_TEMPLATE_3MF.
     Returns the number of plates; 0 = nothing to make, no file."""
     plates, skipped, no_marks, n_cut, n_holes, n_marks = [], [], [], 0, 0, 0
@@ -1457,7 +1457,7 @@ def build_templates(cfg, job, ov, pockets, key_groups, path):
         tile_ang = read_tile_angle(cfg, os.path.join(cfg.OUTPUT_FOLDER, job.tile_tags[idx] + ".3mf"))   # same turn as the tile got on its own plate
         plates.append(dict(name=name, items=[dict(name=name, load=load, force_ang=tile_ang)]))
     if skipped:
-        detail("Templates: nothing of the ocean border in " + ", ".join(skipped) + " (no template made)")
+        detail("Templates: no overhang area in " + ", ".join(skipped) + " (no template made)")
     if no_marks:
         warn("templates without room for the full ID/arrow: " + ", ".join(no_marks))
     if not plates:
@@ -2304,7 +2304,9 @@ def tile_signature(cfg):
 
 def layout_files(cfg):
     """{setting: the file it points to, or None} for the layout templates, which need far less than the tiles; stops if one isn't there."""
-    files = {key: getattr(cfg, key) for key in ("GRID_PATH", "OCEAN_PATH", "MOUNT_POINTS_PATH")}
+    if not cfg.OVERHANG_PATH:
+        raise SystemExit("The layout needs its outline: add the prep stage layout_border, or set OVERHANG_PATH to a file of your own")
+    files = {key: getattr(cfg, key) for key in ("GRID_PATH", "OCEAN_PATH", "OVERHANG_PATH", "MOUNT_POINTS_PATH")}
     for key, path in files.items():
         if path and not os.path.exists(path):
             raise SystemExit(f"{key} not found: {path}")
@@ -2329,7 +2331,7 @@ def _layout_status(cfg, record):
     try:
         layout_files(cfg)
     except SystemExit as e:
-        return "unavailable", str(e)
+        return "unavailable", str(e) if cfg.OVERHANG_PATH else "needs the Layout border: add that stage in the Prep tab"
     return _tile_state(cfg, record, LAYOUT, layout_signature(cfg) if output_exists(cfg, LAYOUT) else "", None)
 
 
@@ -2528,8 +2530,8 @@ def _warn_holes_at_edge(cfg, job, ov):
     for found, what in ((outside, "cut off by the edge of the layout, or outside it"), (close, f"less than {LAYOUT_WALL_MM:g} mm from the edge of the layout")):
         if found:
             n = sum(found.values())
-            warn(f"{n} mounting hole{'s' if n > 1 else ''} {what}: tile {', '.join(tile_label(job, i) for i in found)}. Move "
-                 f"{'them' if n > 1 else 'it'} inward")
+            warn(f"{n} mounting hole{'s' if n > 1 else ''} {what}: tile {', '.join(tile_label(job, i) for i in found)}. Use a smaller setback for the "
+                 f"layout border, or move {'them' if n > 1 else 'it'} inward")
 
 
 def _grid_part(cfg, job, path):
@@ -2543,8 +2545,9 @@ def _make_layout(cfg, job):
     if job.ocean_union is None:
         _load_outline(cfg, job)
         _load_holes(cfg, job)
-    ov = job.ocean_union                                  # the layout has the outline of the tiles' top
-    report_min_bounding_rect(cfg, "layout", _grid_part(cfg, job, cfg.OCEAN_PATH))
+    with step(f"Loading layout border ({os.path.basename(cfg.OVERHANG_PATH)})"):
+        ov = load_outline(cfg, cfg.OVERHANG_PATH, grid_clip_box(cfg, job.grid.total_bounds))
+    report_min_bounding_rect(cfg, "layout border", _grid_part(cfg, job, cfg.OVERHANG_PATH))
     pockets, keys = {}, []
     with captured(warns, details):
         if cfg.DOVETAIL_ENABLED and cfg.TEMPLATES_DOVETAILS:
@@ -2561,7 +2564,7 @@ def _make_layout(cfg, job):
         path = output_path(cfg, LAYOUT)
         n = build_templates(cfg, job, ov, pockets, keys, path)
     if not n:
-        return ("skip", LAYOUT, "the ocean border is in no grid cell", warns, details)
+        return ("skip", LAYOUT, "the layout border is in no grid cell", warns, details)
     return ("ok", LAYOUT, f"{n} plates, {os.path.getsize(path) / 1e6:.1f} MB, {_fmt_dur(time.time() - t0)}", warns, details)
 
 

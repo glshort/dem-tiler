@@ -141,7 +141,7 @@ def make_project(folder, n_workers=1, variant="basic", overrides=None):
         cfg = tomllib.load(fh)
     cfg["paths"].update(
         DEM_PATH="interim/dem.tif", LAND_MASK_PATH="interim/land_mask.gpkg", OCEAN_PATH="ocean_border.gpkg",
-        GRID_PATH="tiles.gpkg", OUTPUT_FOLDER="tiles", ALL_VEG_PATH="all_veg.gpkg",
+        OVERHANG_PATH="ocean_border.gpkg", GRID_PATH="tiles.gpkg", OUTPUT_FOLDER="tiles", ALL_VEG_PATH="all_veg.gpkg",
         FOREST_PATH="forest.gpkg", SURFACE_WATER_PATH="water.gpkg", SURFACE_ICE_PATH="ice.gpkg")
     cfg["print"].update(CRS=CRS, PRINT_SIZE_MM=80.0)
     cfg["performance"]["N_WORKERS"] = n_workers

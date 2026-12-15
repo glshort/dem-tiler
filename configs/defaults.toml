@@ -22,6 +22,7 @@ FOREST_PATH = ""         # forest painted FOREST_FILAMENT over the all-vegetatio
 CROPS_PATH = ""          # cropland painted CROPS_FILAMENT under all vegetation and forest (see [vegetation]); omit = none
 UNMAPPED_PATH = ""    # unmapped land (e.g. Canada): real DEM terrain, counts as land, painted UNMAPPED_FILAMENT (see [unmapped]); omit = none
 GRID_PATH = ""
+OVERHANG_PATH = ""   # outline of the layout templates, a little inside the ocean border (prep stage layout_border); omit = no layout
 #MOUNT_POINTS_PATH = "mount_points.gpkg"   # point layer: one mounting hole per point; omit = no mounting holes
 OUTPUT_FOLDER = ""
 
@@ -208,7 +209,7 @@ BAMBU_TEMPLATE_3MF = ""   # optional (omit = none); skipped if the file is not t
 
 # ---------------------------------------------------------------- dovetail connectors (pockets open to the bed, one per shared tile edge)
 # A double-ended dovetail key ("bow-tie"): wide at both ends, narrowest at the seam, half in each tile.
-# Pockets are only placed where the whole pocket sits inside the ocean border,
+# Pockets are only placed where the whole pocket sits inside the ocean border (tiles) or the overhang border (templates),
 # at least DOVETAIL_EDGE_MARGIN_MM away from its edge.
 [dovetail]
 DOVETAIL_ENABLED = false
@@ -270,7 +271,7 @@ CUT_TOP_MM = 60.0                  # cutters reach this height (above any terrai
 
 
 # ---------------------------------------------------------------- layout templates (one 3MF, one tile per plate)
-# Flat sheets that show where the tiles and their screws go: each tile's grid cell clipped to the ocean border and extruded straight up, with the
+# Flat sheets that show where the tiles and their screws go: each tile's grid cell clipped to OVERHANG_PATH and extruded straight up, with the
 # mounting holes, the bow-tie pockets, the number and the north arrow cut straight through. Turned like the matching tile. Single colour; print
 # settings come from the template 3MF below. Built only when asked for: "Layout" in the app's list of tiles, or --tiles layout. Output: layout.3mf
 # in OUTPUT_FOLDER.
