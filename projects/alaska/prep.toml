@@ -58,7 +58,7 @@ LAND_EDITS = "land_mask_edits.gpkg"   # your own changes, applied on every run: 
 # Output: interim/unmapped_mask.gpkg, interim/unmapped_mask_debug.gpkg (filled gaps, removed overlap, dropped
 # islands, eased coast, and every coast step found with what was done about it).
 [unmapped]
-UNMAPPED_SOURCE = "sources/lpr_000b21a_e/lpr_000b21a_e.shp"   # Statistics Canada 2021 census, provinces and territories
+UNMAPPED_SOURCE = "sources/canada/lpr_000b21a_e.zip"   # Statistics Canada 2021 census, provinces and territories
 # UNMAPPED_SOURCE_LAYER = ""       # layer name inside a multi-layer gpkg; omit = first layer
 UNMAPPED_WHERE = "PRUID IN ('59', '60')"   # SQL filter: British Columbia, Yukon; omit = every feature that reaches the map
 UNMAPPED_MIN_ISLAND_KM2 = 3.0      # drop islands smaller than this (km2); 0 = keep all

@@ -1,7 +1,7 @@
 # Sources: Alaska
 
 The files in this folder are the original downloads, kept as they came (packed ones too). Everything made from them is in `../interim`
-and can be made again; your own files (hand edits, the tile grid `alaska_tiles.gpkg`, the layout outline `overhang_border.gpkg`) are in the project folder. Only this list is in git: the downloads are not.
+and can be made again; your own files (hand edits, the tile grid `alaska_tiles.gpkg`) are in the project folder. Only this list is in git: the downloads are not.
 
 Format, for people and for the tiler: each `## ` heading is a path in this folder (a folder ends in `/`, and gives what its files have in
 common), followed by `- key: value` lines:
@@ -32,7 +32,10 @@ common), followed by `- key: value` lines:
 - what: Statistics Canada 2021 census, provinces and territories (digital boundary file)
 - used by: UNMAPPED_SOURCE, with UNMAPPED_WHERE = "PRUID IN ('59', '60')" (British Columbia, Yukon)
 - licence: Statistics Canada Open Licence
-- note: the site refuses scripted downloads: get it in a browser. Until it is here, the unpacked copy in lpr_000b21a_e/ is used; not downloaded yet
+- downloaded: 2026-12-03
+- note: the site refuses scripted downloads: get it in a browser
+- size: 133730024
+- sha256: d28bbb15d7b49e3d1828755a5f1b4ebcee699ad70efe8b0f1b902d29ebffd20b
 
 ## nlcd/NLCD_2016_Land_Cover_AK_20200724.zip
 - url: https://www.mrlc.gov/downloads/sciweb1/shared/mrlc/data-bundles/NLCD_2016_Land_Cover_AK_20200724.zip
