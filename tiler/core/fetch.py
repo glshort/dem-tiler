@@ -59,7 +59,8 @@ class File:
     @property
     def about_size(self):
         """Bytes to expect."""
-        return int(self.info["size"]) if self.info.get("size") else None
+        known = self.info.get("size") or self.info.get("about")
+        return int(known) if known else None
 
     @property
     def sha256(self):
@@ -101,8 +102,9 @@ def parse(text):
         if path in folders:
             out.append(folders[path])
             continue
-        if info.get("size") and not info["size"].isdecimal():
-            raise Problem(f"{LIST}: the size of {path} has to be a number of bytes, not {info['size']!r}")
+        for key in ("size", "about"):
+            if info.get(key) and not info[key].isdecimal():
+                raise Problem(f"{LIST}: the {key} of {path} has to be a number of bytes, not {info[key]!r}")
         if info.get("url") and not re.match(r"https?://", info["url"]):
             raise Problem(f"{LIST}: the url of {path} has to start with https:// or http://")
         home = max((f for f in folders if path.startswith(f)), key=len, default=None)
@@ -121,6 +123,22 @@ def read(root):
         return None
     except (OSError, UnicodeDecodeError) as e:
         raise Problem(f"{Path(root) / LIST} can't be read: {e}")
+
+
+def record(root, path, size, sha256):
+    """Write down what a file was like when it came for the first time, so a later download can be checked."""
+    file = Path(root) / LIST
+    text = file.read_bytes().decode("utf-8")
+    nl = "\r\n" if "\r\n" in text else "\n"
+    lines = text.split(nl)
+    start = next(i for i, ln in enumerate(lines) if ln.startswith("## ") and ln[3:].strip() == path) + 1
+    end = next((i for i in range(start, len(lines)) if lines[i].startswith("## ")), len(lines))
+    entry = [ln for ln in lines[start:end] if not re.match(r"- (about|size|sha256|downloaded):", ln)]
+    last = max((i for i, ln in enumerate(entry) if ln.strip()), default=-1) + 1
+    entry[last:last] = [f"- size: {size}", f"- sha256: {sha256}", f"- downloaded: {time.strftime('%Y-%m-%d')}"]
+    part = file.with_name(LIST + ".part")
+    part.write_bytes(nl.join(lines[:start] + entry + lines[end:]).encode("utf-8"))
+    os.replace(part, file)
 
 
 # ---------------------------------------------------------------- what is there
@@ -286,7 +304,11 @@ class Fetch:
                     for future in done:
                         ds, f = futures[future]
                         try:
-                            future.result()
+                            new = future.result()
+                            if new:
+                                record(self.root, f.path, self.have[f.path], new)
+                        except OSError as e:               # the file is there all the same
+                            self.say(f"{f.path}: done, but its size and sha256 can't be written into {LIST}: {e}")
                         except Failed as e:
                             self.errors.setdefault(ds.path, f"{PurePosixPath(f.path).name}: {e}")
                             self.say(f"{f.path}: {e}")
@@ -322,6 +344,7 @@ class Fetch:
 
     # ---------------------------------------------------------------- one file, in a thread
     def _get(self, f):
+        """The sha256 if the list doesn't have one yet, else ""."""
         target, part, origin = self.root / f.path, part_of(self.root, f), self.root / (f.path + ".part.from")
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -334,10 +357,12 @@ class Fetch:
             if not resumed and f.sha256 and self._sha256(f, part) != f.sha256:
                 part.unlink()
                 raise Failed(f"what came is not the file on the list (another sha256). {self._renewed(f)}")
+            new = "" if f.sha256 or f.get("varies") else self._sha256(f, part)
             if target.exists():                            # put there by hand meanwhile
                 raise Failed("there is a file of that name now; it was left alone")
             os.replace(part, target)
             origin.unlink(missing_ok=True)
+            return new
         except OSError as e:
             raise Failed(f"can't be written: {e}")
         finally:

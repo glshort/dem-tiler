@@ -56,6 +56,9 @@ To screw the tiles to a board, the `[mount_points]` stage places a few holes in 
 through, one plate per tile in `layout.3mf`. Its outline comes from the `[layout_border]` stage; tick Layout in the app's list of tiles, or run
 `build_tiles` with `--tiles layout`.
 
+For a map of one or more US states (the lower 48 and DC), the app fills in a whole project: New project > US states. It lists the source data each
+state needs, ready to download, and sets the projection, the layers and the rivers to suit the print size. Iowa is an example of the result, set up by hand.
+
 Or use the app: it creates projects, downloads their source data, edits their settings, runs the prep stages and builds the tiles you pick from a list or the map. Double-click
 `DEM Tiler.bat` (Windows) or `DEM Tiler.command` (macOS, and Linux if the file manager runs scripts), or:
 

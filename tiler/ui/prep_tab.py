@@ -104,7 +104,7 @@ class ClassesField(QWidget):
 
 
 class FileListField(QWidget):
-    """A list of files where the order counts."""
+    """A list of files."""
     changed = Signal(list)
 
     def __init__(self, title, file_filter, project, value):
@@ -197,6 +197,9 @@ def make_field(setting, project, change):
     elif setting.kind == "rasters":
         field = FileListField(setting.label, RASTER_FILTER, project, value)
         field.changed.connect(change)
+    elif setting.kind == "vectors":                                 # a list in the file only if there are several
+        field = FileListField(setting.label, VECTOR_FILTER, project, value if isinstance(value, list) else [value] if value else [])
+        field.changed.connect(lambda paths: change(paths if len(paths) > 1 else paths[0] if paths else ""))
     elif setting.kind == "classes":
         field = ClassesField(value)
         field.changed.connect(change)

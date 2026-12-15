@@ -3,10 +3,12 @@ from pathlib import Path
 
 from PySide6.QtCore import QSettings, Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QKeySequence
-from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
+from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
                                QPushButton, QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
 
+from tiler.ui import us_states
 from tiler.ui.generate_tab import GenerateTab
+from tiler.ui.new_project import NewProjectDialog
 from tiler.ui.prep_tab import PrepTab
 from tiler.ui.project import PROJECTS, Project, ProjectError, list_projects
 from tiler.ui.project_tab import ProjectTab
@@ -77,15 +79,22 @@ class MainWindow(QMainWindow):
 
     # ---------------------------------------------------------------- projects
     def ask_new(self):
-        name, ok = QInputDialog.getText(self, "New project", "Name (becomes the folder name):")
-        if ok:
-            self.new_project(name.strip())
+        dialog = NewProjectDialog(self.projects_folder, self)
+        if dialog.exec():
+            self.new_project(dialog.name.text().strip(), dialog.states, dialog.size.value())
+        dialog.deleteLater()
 
-    def new_project(self, name):
+    def new_project(self, name, states=(), print_mm=None):
+        """states: codes of US states to fill it in for; print_mm: how long the map's longer side gets."""
         if not self.may_leave():
             return
         try:
-            self._show_project(Project.create(name, self.projects_folder))
+            project = Project.create(name, self.projects_folder)
+            if states:
+                us_states.fill(project, states, print_mm)
+            self._show_project(project)
+            if states:
+                self.tabs.setCurrentWidget(self.sources_tab)        # what to do next
         except (ProjectError, OSError) as e:
             self.error("The project can't be created", str(e))
 

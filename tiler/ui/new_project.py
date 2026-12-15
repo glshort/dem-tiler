@@ -1,0 +1,116 @@
+"""The New project dialog: an empty project, or one for US states with its source data and settings filled in."""
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+                               QVBoxLayout, QWidget)
+
+from tiler.core.fetch import size_text
+from tiler.ui import us_states
+from tiler.ui.project import ProjectError, check_name
+
+
+class NewProjectDialog(QDialog):
+    def __init__(self, projects, parent=None):
+        """projects: the folder it goes in."""
+        super().__init__(parent)
+        self.setWindowTitle("New project")
+        self.projects = projects
+        self.name = QLineEdit()
+        self.name.setPlaceholderText("becomes the folder name")
+        self.kind = QComboBox()
+        self.kind.addItems(["Empty project", "US states"])
+
+        self.search = QLineEdit(placeholderText="Search", clearButtonEnabled=True)
+        self.list = QListWidget()
+        for code, name in us_states.names().items():
+            item = QListWidgetItem(name)
+            item.setData(Qt.ItemDataRole.UserRole, code)
+            item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsSelectable)
+            item.setCheckState(Qt.CheckState.Unchecked)
+            self.list.addItem(item)
+        self.size = QDoubleSpinBox(minimum=10, maximum=100_000, decimals=0, value=300, singleStep=50, suffix=" mm")
+        self.size.setToolTip("Length of the map's longer side on the print. It can be changed later.")
+        self.about = QLabel()
+        self.about.setWordWrap(True)
+        self.states_part = QWidget()
+        column = QVBoxLayout(self.states_part)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.addWidget(self.search)
+        column.addWidget(self.list, 1)
+        form = QFormLayout()
+        form.addRow("Print size", self.size)
+        column.addLayout(form)
+        column.addWidget(self.about)
+
+        self.problem = QLabel()
+        self.problem.setWordWrap(True)
+        self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        self.ok = self.buttons.button(QDialogButtonBox.StandardButton.Ok)
+        self.ok.setText("Create")
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+
+        column = QVBoxLayout(self)
+        form = QFormLayout()
+        form.addRow("Start with", self.kind)
+        form.addRow("Name", self.name)
+        column.addLayout(form)
+        column.addWidget(self.states_part, 1)
+        column.addStretch(0)
+        column.addWidget(self.problem)
+        column.addWidget(self.buttons)
+
+        self._suggested = ""                                        # the name follows the states until the user types one
+        self.kind.currentIndexChanged.connect(self._kind_changed)
+        self.name.textChanged.connect(self._update)
+        self.search.textChanged.connect(self._filter)
+        self.list.itemChanged.connect(self._update)
+        self.list.itemActivated.connect(self._toggle)
+        self.size.valueChanged.connect(self._update)
+        self._kind_changed()
+
+    def _kind_changed(self):
+        self._update()
+        self.layout().activate()
+        self.resize(460, 560 if self.kind.currentIndex() else self.minimumSizeHint().height())
+
+    @property
+    def states(self):
+        """Codes of the ticked ones; none for an empty project."""
+        if self.kind.currentIndex() == 0:
+            return []
+        items = (self.list.item(i) for i in range(self.list.count()))
+        return [i.data(Qt.ItemDataRole.UserRole) for i in items if i.checkState() == Qt.CheckState.Checked]
+
+    def _toggle(self, item):
+        checked = item.checkState() == Qt.CheckState.Checked
+        item.setCheckState(Qt.CheckState.Unchecked if checked else Qt.CheckState.Checked)
+
+    def _filter(self, text):
+        """Ticked ones stay in sight."""
+        for i in range(self.list.count()):
+            item = self.list.item(i)
+            found = text.strip().lower() in item.text().lower() or text.strip().upper() == item.data(Qt.ItemDataRole.UserRole)
+            item.setHidden(not found and item.checkState() != Qt.CheckState.Checked)
+
+    def _update(self):
+        states = self.states
+        self.states_part.setVisible(self.kind.currentIndex() == 1)
+        if self.name.text() == self._suggested:
+            self._suggested = (us_states.in_words(states) if len(states) < 4 else f"{len(states)} states") if states else ""
+            self.name.blockSignals(True)
+            self.name.setText(self._suggested)
+            self.name.blockSignals(False)
+        if states:
+            scale = float(f"{us_states.rough_scale(states, self.size.value()):.2g}")
+            self.about.setText(f"{len(states)} picked. About {size_text(us_states.download_bytes(states))} to download, scale about 1 : {scale:,.0f}. "
+                               "The map ends at the outline.")
+        else:
+            self.about.setText("Tick one or more. The lower 48 and DC are here: the land cover used ends there.")
+        problem = "" if states or self.kind.currentIndex() == 0 else "No state is picked yet."
+        if not problem and self.name.text().strip():
+            try:
+                check_name(self.name.text().strip(), self.projects)
+            except ProjectError as e:
+                problem = str(e)
+        self.problem.setText(problem)
+        self.ok.setEnabled(not problem and bool(self.name.text().strip()))

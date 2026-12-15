@@ -59,7 +59,9 @@ def parse_crs(value):
 
 def crs_label(crs):
     epsg = crs.to_epsg()
-    return f"EPSG:{epsg} ({crs.name})" if epsg else crs.name
+    if epsg:
+        return f"EPSG:{epsg} ({crs.name})"
+    return crs.name if crs.name != "unknown" else f"{crs.coordinate_operation.method_name}, made to measure"          # from a PROJ string
 
 
 def tile_id_column(columns, wanted=None):

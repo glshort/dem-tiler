@@ -49,7 +49,7 @@ except ModuleNotFoundError:        # Python < 3.11: pip install tomli
 
 ROOT = Path(__file__).resolve().parents[2]   # repository folder
 from tiler.core.coast import ease_coast
-from tiler.core.outline import map_outline
+from tiler.core.outline import joined_outline, map_outline
 from tiler.core.tile_grid import largest_tile_mm, make_grid
 from tiler.core.config import load_config as load_tiler_config
 from tiler.core.layout import EDGE_TOL_MM, grid_clip_box, load_outline, place_dovetails
@@ -78,14 +78,14 @@ _OPTIONAL_STAGES = {"ocean_border": ("OCEAN_MARGIN_MM", "OCEAN_CLOSE_GAPS_MM", "
                     "forest": tuple(f"FOREST_{k}" for k in _COVER_NEEDED),
                     "ice": ("ICE_SOURCE",),
                     "water": ("WATER_SOURCE",)}
-_OPTIONAL = ("VERBOSE", "OCEAN_EDITS", "LAND_SOURCE_LAYER", "LAND_WHERE", "LAND_EDITS", "UNMAPPED_SOURCE_LAYER", "UNMAPPED_WHERE", "UNMAPPED_EASE_RATIO", "UNMAPPED_EASE_MAX_M",
+_OPTIONAL = ("VERBOSE", "OCEAN_JOIN_ISLANDS_MM", "OCEAN_MIN_PART_MM2", "OCEAN_EDITS", "LAND_SOURCE_LAYER", "LAND_WHERE", "LAND_EDITS", "UNMAPPED_SOURCE_LAYER", "UNMAPPED_WHERE", "UNMAPPED_EASE_RATIO", "UNMAPPED_EASE_MAX_M",
              "UNMAPPED_EDITS", "DEM_RES_M",
              "ALL_VEG_EDITS", "CROPS_EDITS", "FOREST_EDITS", "ICE_SOURCE_LAYER", "ICE_EDITS",
              "WATER_SOURCE_LAYER", "WATER_WHERE", "WATER_JOIN_BY", "WATER_EDITS",
              "WATER_LINES_SOURCE", "WATER_LINES_SOURCE_LAYER", "WATER_LINES_WHERE", *print_sizes.KEYS)
 _PATH_KEYS = ("BUILD_CONFIG", "INTERIM_FOLDER", "OCEAN_EDITS", "LAND_SOURCE", "LAND_EDITS", "UNMAPPED_SOURCE", "UNMAPPED_EDITS",
               "ALL_VEG_SOURCE", "ALL_VEG_EDITS", "CROPS_SOURCE", "CROPS_EDITS", "FOREST_SOURCE", "FOREST_EDITS", "ICE_SOURCE", "ICE_EDITS",
-              "WATER_SOURCE", "WATER_LINES_SOURCE", "WATER_EDITS")
+              "WATER_LINES_SOURCE", "WATER_EDITS")
 _PATH_LIST_KEYS = ("DEM_SOURCES",)
 
 
@@ -135,6 +135,10 @@ def load_config(path):
         if not isinstance(C[k], list):
             raise SystemExit(f"config: {k} must be a list, e.g. {k} = [\"a.tif\"]")
         C[k] = [str((path.parent / p).resolve()) for p in C[k]]
+    if C["WATER_SOURCE"]:                                 # one file, or a list of them (one per state, for instance)
+        one = isinstance(C["WATER_SOURCE"], str)
+        found = [str((path.parent / p).resolve()) for p in ([C["WATER_SOURCE"]] if one else C["WATER_SOURCE"])]
+        C["WATER_SOURCE"] = found[0] if one else found
     try:
         C["_RESAMPLING"] = Resampling[C["DEM_RESAMPLING"]]
     except KeyError:
@@ -507,13 +511,14 @@ READ_FEATURES = 50_000             # polygons held in memory at a time while rea
 
 
 def read_union(path, crs, layer=None, where=None, touching=None, min_km2=0.0, in_blocks=False, join_by=None):
-    """All polygons of a vector file, reprojected, repaired and dissolved into one geometry.
+    """All polygons of a vector file (or a list of files), reprojected, repaired and dissolved into one geometry.
     layer: one layer's name, or a list of names (their features all count); where: SQL filter on the attributes; touching: only features that intersect this geometry (in crs); min_km2: only features at least
     this big; in_blocks: faster, but rings may start at another point, and the ocean border's smoothing depends on that (it moved by km).
     join_by: attribute that says which polygons belong together (a river's name or number): min_km2 counts for all of them as one.
     Returns (geometry, number of features used)."""
     kept, areas, names, lines = [], [], [], 0
-    for gdf, n in _portions(path, layer, where):        # in portions: of a million lakes only the big ones are needed
+    paths = path if isinstance(path, list) else [path]
+    for path, gdf in ((p, gdf) for p in paths for gdf, _ in _portions(p, layer, where)):        # in portions: of a million lakes only the big ones are needed
         gdf = gdf[gdf.geometry.notna() & ~gdf.geometry.is_empty]
         if gdf.crs is None:
             raise SystemExit(f"{path} has no CRS; set one in QGIS (Layer Properties -> Source) and save again")
@@ -705,6 +710,9 @@ def plan_ocean(C, create=False):
     if not C["FIXED_SCALE"] and C["PRINT_SIZE_MM"] <= 2 * C["OCEAN_MARGIN_MM"]:
         raise SystemExit("config: PRINT_SIZE_MM must be more than twice OCEAN_MARGIN_MM")
     params = {k: C[k] for k in (*keys, "LAND_SOURCE_LAYER", "PRINT_SIZE_MM", "PRINT_SIZE_AXIS", "FIXED_SCALE", "CRS_WKT")} | _land_where(C)
+    extra = ("OCEAN_JOIN_ISLANDS_MM", "OCEAN_MIN_PART_MM2")
+    need_numbers(C, [k for k in extra if C[k] is not None])
+    params |= {k: C[k] for k in extra if C[k] and not C["OCEAN_MARGIN_MM"]}          # only when used: borders made before these came stay up to date
     params["edits"] = edits_id(C, "OCEAN_EDITS", create)
     return Plan(stage_signature("ocean_border", OCEAN_VERSION, params, [C["LAND_SOURCE"]]), out, [out.with_name("ocean_border_debug.gpkg")])
 
@@ -735,6 +743,12 @@ def stage_ocean(C, force):
         scale = scale_of(land)
         if C["OCEAN_MARGIN_MM"] == 0:                     # the land's own outline (a state, a country without a coast): all of it, as it is
             line, report = land, {"straight": [], "dropped": []}
+            join, smallest = (C["OCEAN_JOIN_ISLANDS_MM"] or 0) * scale / 1e3, (C["OCEAN_MIN_PART_MM2"] or 0) * (scale / 1e3) ** 2
+            if join or smallest:
+                others = Polygon()
+                if join and C["LAND_WHERE"]:              # the rest of the file: land of the neighbours, not water to bridge
+                    others, _ = read_union(source_path(C, "LAND_SOURCE"), crs, C["LAND_SOURCE_LAYER"], f"NOT ({C['LAND_WHERE']})", touching=land)
+                line, report["dropped"] = joined_outline(land, others, join, smallest)
         for _ in range(3 if C["OCEAN_MARGIN_MM"] else 0):                                # again when far-off land is left out: the same print size then covers less
             mm = scale / 1000.0
             line, report = map_outline(land, C["OCEAN_MARGIN_MM"] * mm, C["OCEAN_CLOSE_GAPS_MM"] * mm, C["OCEAN_SMOOTH_MM"] * mm,
@@ -755,11 +769,14 @@ def stage_ocean(C, force):
     for g in report["straight"]:
         x0, y0, x1, y1 = g.bounds
         info(f"  follows a straight land border for {g.length / 1000:,.0f} km, around {(x0 + x1) / 2:.0f}, {(y0 + y1) / 2:.0f}")
-    if report["dropped"]:
+    if report["dropped"] and not C["OCEAN_MARGIN_MM"]:
+        info(f"  left out {len(report['dropped'])} pieces smaller than {C['OCEAN_MIN_PART_MM2']:g} mm2 on the print (left_out layer in {dbg.name}; to keep one, "
+             "draw around it in the hand edits)")
+    elif report["dropped"]:
         info(f"  left out {len(report['dropped'])} far-off pieces with less than {C['OCEAN_MIN_PART_PERCENT']:g}% of the land each (left_out layer in "
              f"{dbg.name}; to keep one, draw around it in the hand edits)")
     crossed = sum(p.area for p in shapely.get_parts(land) if p.intersects(line) and not p.within(line))
-    if crossed:
+    if crossed and C["OCEAN_MARGIN_MM"]:
         warn("the outline crosses land: raise OCEAN_MARGIN_MM or lower OCEAN_SMOOTH_MM")
     stage_done(C, "ocean_border", plan)
 
@@ -1483,6 +1500,11 @@ def _line_sizes():
     return [s.ground for s in print_sizes.SIZES["water"] if s.ground.startswith("WATER_LINES_")]
 
 
+def water_sources(C):
+    """The files of WATER_SOURCE, as a list."""
+    return [C["WATER_SOURCE"]] if isinstance(C["WATER_SOURCE"], str) and C["WATER_SOURCE"] else C["WATER_SOURCE"] or []
+
+
 def plan_water(C, create=False):
     for key in [k for k in ("WATER_SOURCE", "WATER_LINES_SOURCE") if C[k]] or ["WATER_SOURCE"]:         # one of the two will do
         need_source(C, key)
@@ -1498,7 +1520,7 @@ def plan_water(C, create=False):
         params["WATER_JOIN_BY"] = C["WATER_JOIN_BY"]
     if C["WATER_LINES_SOURCE"]:
         params.update({k: C[k] for k in (*_line_sizes(), "WATER_LINES_SOURCE_LAYER", "WATER_LINES_WHERE")})
-    sources = [C[k] for k in ("WATER_SOURCE", "WATER_LINES_SOURCE") if C[k]]
+    sources = [*water_sources(C), *([C["WATER_LINES_SOURCE"]] if C["WATER_LINES_SOURCE"] else [])]
     return Plan(stage_signature("water", WATER_VERSION, params, [*sources, *own], [land_path, *made]),
                 folder / "water_mask.gpkg", [folder / "water_mask_debug.gpkg"])
 
@@ -1528,12 +1550,12 @@ def stage_water(C, force):
         return
     out, (dbg,), crs = plan.out, plan.others, C["CRS"]
     land_path = out.with_name("land_mask.gpkg")
-    info("Surface water from " + " and ".join(os.path.basename(C[k]) for k in ("WATER_SOURCE", "WATER_LINES_SOURCE") if C[k]))
+    info("Surface water from " + " and ".join(os.path.basename(p) for p in (*water_sources(C), C["WATER_LINES_SOURCE"]) if p))
     info(size_note(C, *(s.ground for s in print_sizes.SIZES["water"] if C["WATER_LINES_SOURCE"] or s.ground not in _line_sizes())))
     with step("Reading and dissolving the lakes and rivers"):
         water, n_src, lines, n_lines = Polygon(), 0, [], 0
         if C["WATER_SOURCE"]:
-            water, n_src = read_union(source_path(C, "WATER_SOURCE"), crs, C["WATER_SOURCE_LAYER"], C["WATER_WHERE"], touching=ocean_border(C),
+            water, n_src = read_union([sources.local(p, unpacked(C), info=info) for p in water_sources(C)], crs, C["WATER_SOURCE_LAYER"], C["WATER_WHERE"], touching=ocean_border(C),
                                       min_km2=C["WATER_MIN_SOURCE_KM2"], in_blocks=True, join_by=C["WATER_JOIN_BY"])
             water = polys_only(shapely.force_2d(water))
     if C["WATER_SOURCE"] and water.is_empty:

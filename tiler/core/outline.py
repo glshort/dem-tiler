@@ -164,6 +164,27 @@ def _smooth_outline(poly, pinned, guides, simplify, passes):
     return Polygon(np.vstack(out))
 
 
+def joined_outline(land, others, join, smallest):
+    """The land's own outline -> (outline, pieces left out). Water up to twice `join` wide between islands, or in a bay, becomes part of it, but
+    none of `others` (the neighbours' land). Pieces that are still on their own and smaller than `smallest` (m2) are left out."""
+    if join > 0:
+        solid = shapely.simplify(np.asarray(polygons(land), dtype=object), join / 50)
+        grown = shapely.union_all(shapely.buffer(shapely.make_valid(solid), join))
+        bridged = shapely.buffer(grown, -join)
+        if not others.is_empty:
+            bridged = bridged.difference(others)
+        # slivers along the borders, where the neighbour's line is drawn a little differently, go
+        sliver = join / 20
+        bridged = bridged.intersection(shapely.buffer(shapely.buffer(bridged, -sliver, join_style="mitre"), sliver, join_style="mitre"))
+        whole = shapely.union_all([land, *(p for p in polygons(bridged.difference(land)) if p.area > sliver * sliver)])
+        pieces = [p for p in polygons(whole) if p.intersection(land).area > 0]                              # no water on its own
+        shut_in = shapely.union_all([Polygon(r) for p in pieces for r in p.interiors])                      # a sound behind joined islands
+        land = shapely.union_all([*pieces, *polygons(shut_in.difference(others))])
+    parts = sorted(polygons(land), key=lambda p: -p.area)
+    keep = [p for i, p in enumerate(parts) if i == 0 or p.area >= smallest]
+    return shapely.union_all(keep), parts[len(keep):]
+
+
 def map_outline(land, margin, close, simplify, passes, min_straight, tol, min_part=0.0):
     """land -> (outline, report). margin: from the coast to the outline; close: bays and straits up to twice this wide are bridged;
     simplify, passes: smoothing; min_straight: shortest straight border to follow exactly (0 = none); tol: how far from straight it may be;

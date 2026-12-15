@@ -9,7 +9,7 @@ from tiler.core.print_sizes import SIZES, is_set
 class Setting(NamedTuple):
     key: str
     label: str
-    kind: str                      # vector, raster, rasters (a list), edits, text, layers, number, whole, classes or one of CHOICES
+    kind: str                      # vector, vectors (one or a list), raster, rasters (a list), edits, text, layers, number, whole, classes or one of CHOICES
     help: str = ""
     unit: str = ""
     zero: str = ""                 # what 0 means, shown instead of it
@@ -85,8 +85,12 @@ STAGES = (
           "and follows straight land borders exactly. You can change the result by hand. Sizes are on the print.",
           "ocean_border.gpkg", "ocean_border_debug.gpkg",
           (Setting("OCEAN_MARGIN_MM", "Distance from the coast", "number",
-                   "None: the land's own outline is the border, as it is (a state, a country without a coast); the settings below are not used then",
+                   "None: the land's own outline is the border (a state, a country without a coast); of the settings below only the next two count then",
                    "mm", "none, the land's outline"),
+           Setting("OCEAN_JOIN_ISLANDS_MM", "Outline: join islands", "number", "Only without a distance from the coast: water up to twice this wide between "
+                   "islands, or in a bay, becomes part of the map. Neighbouring land in the same file never does", "mm", "none"),
+           Setting("OCEAN_MIN_PART_MM2", "Outline: smallest piece", "number", "Only without a distance from the coast: smaller separate pieces are left out",
+                   "mm²", "keep all"),
            Setting("OCEAN_CLOSE_GAPS_MM", "Bridge bays", "number", "Bays and straits up to twice this wide are bridged", "mm", "none"),
            Setting("OCEAN_SMOOTH_MM", "Even out bends below", "number", "Smaller bends in the line disappear", "mm", "none"),
            Setting("OCEAN_SMOOTH_PASSES", "Smoothing passes", "whole", "Each pass rounds the corners and doubles the points", "", "none", maximum=6),
@@ -138,7 +142,7 @@ STAGES = (
            _edits("ICE", "Nothing is added outside the land mask."))),
     Stage("water", "Surface water", "Lakes and rivers big enough to print, joined up and widened.",
           "water_mask.gpkg", "water_mask_debug.gpkg",
-          (Setting("WATER_SOURCE", "Water polygons", "vector", "Lakes and rivers"),
+          (Setting("WATER_SOURCE", "Water polygons", "vectors", "Lakes and rivers; several files with the same layers and attributes count as one"),
            _layer("WATER"), _where("WATER"),
            Setting("WATER_JOIN_BY", "Belongs together by", "text", "Attribute with a river's name or number: polygons that share it count as one for "
                    "the smallest size in the source; empty = each for itself"),

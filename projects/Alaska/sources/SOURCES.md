@@ -7,7 +7,7 @@ Format, for people and for the tiler: each `## ` heading is a path in this folde
 common), followed by `- key: value` lines:
 - `url`: direct download. `page`: where to find it by hand, what to look for there in brackets.
 - `login`: an account is needed, or `manual`: another reason why a program can't download it. The tiler then says how to get it by hand.
-- `size` (bytes) and `sha256`: to check a download. `varies`: why they may differ the next time; then they aren't checked.
+- `size` (bytes) and `sha256`: to check a download; without them, the next download fills them in (`about`: bytes to expect until then). `varies`: why they may differ the next time; then they aren't checked.
 - `downloaded`: date.
 - `what`, `used by`, `licence`, `cite`, `note`: for people.
 
