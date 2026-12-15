@@ -1,0 +1,170 @@
+# Iowa: Prep configuration (tiler/core/prep_inputs.py): rebuilds the tiler's input layers from the raw source data.
+#
+# - Relative paths are resolved against THIS file's folder.
+# - The projection (CRS), print size, nozzle, OCEAN_PATH and NODATA are read from the tiler's config (BUILD_CONFIG), so they are
+#   set in one place only. The DEM cell size follows from them: CELL_NOZZLE_RATIO x NOZZLE_MM on the print.
+# - Every stage writes its result to INTERIM_FOLDER, plus a *_debug.gpkg with what it changed, so you can inspect it in QGIS.
+#   A stage is skipped when its inputs and settings are unchanged since its last run (--force to redo all).
+# - Results you edit by hand in INTERIM_FOLDER are used as they are, and a stage that would have to overwrite them stops. To make changes
+#   that survive every run, draw them in the edits files instead (LAND_EDITS, UNMAPPED_EDITS,
+#   ALL_VEG_EDITS, FOREST_EDITS, ICE_EDITS, WATER_EDITS).
+# - Point the tiler at the results in project.toml, e.g.  LAND_MASK_PATH = "interim/land_mask.gpkg",
+#   UNMAPPED_PATH = "interim/unmapped_mask.gpkg",  DEM_PATH = "interim/dem.tif",
+#   ALL_VEG_PATH = "interim/all_veg_mask.gpkg",  FOREST_PATH = "interim/forest_mask.gpkg",
+#   SURFACE_ICE_PATH = "interim/ice_mask.gpkg",  SURFACE_WATER_PATH = "interim/water_mask.gpkg"
+
+
+[general]
+BUILD_CONFIG = "project.toml"        # the tiler's config: CRS, print size, nozzle, OCEAN_PATH, NODATA come from there
+INTERIM_FOLDER = "interim"
+VERBOSE = false
+
+
+# ---------------------------------------------------------------- stage 0: ocean border (the outline of the whole map)
+# A smooth line around the land in LAND_SOURCE: buffered out and partly back in, so bays and straits are bridged, then simplified and rounded.
+# Where the land ends in a long straight border (as Alaska does along 141 W), the line runs exactly parallel to it, with sharp corners.
+# Far-off islands are left out. All sizes are millimetres on the print, so they suit any map. LAND_EDITS are not used here.
+# OCEAN_MARGIN_MM = 0: the border is the land's own outline, all of it, with nothing else done (a state or a country without a coast; then
+# LAND_SOURCE is the area itself, LAND_WHERE can pick it out of a bigger file). Leave out this section to use a border of your own (OCEAN_PATH in project.toml).
+# Output: interim/ocean_border.gpkg, interim/ocean_border_debug.gpkg (what was left out, the straight edges).
+[ocean_border]
+OCEAN_MARGIN_MM = 0             # from the coast to the border; 0 = the land's outline is the border (the other settings here are not used then)
+OCEAN_CLOSE_GAPS_MM = 55.0         # bays and straits up to twice this wide are bridged; 0 = none
+OCEAN_SMOOTH_MM = 5.0              # bends smaller than this are evened out; 0 = none
+OCEAN_SMOOTH_PASSES = 4            # corner rounding passes (Chaikin); each one doubles the number of points; 0 = none
+OCEAN_STRAIGHT_MIN_MM = 60.0       # follow straight land borders at least this long exactly; 0 = don't look for them
+OCEAN_MIN_PART_PERCENT = 5.0       # leave out separate pieces of the map with less than this share of the land; 0 = keep all
+OCEAN_EDITS = "ocean_border_edits.gpkg"   # your own changes, like LAND_EDITS
+
+
+# ---------------------------------------------------------------- stage 1: land mask
+# Source polygons -> reprojected, repaired, dissolved, clipped to the ocean border (+ pad), small islands dropped, small holes filled.
+# Output: interim/land_mask.gpkg (one feature per polygon, with area_km2), interim/land_mask_debug.gpkg (land clipped away,
+# dropped islands, filled holes).
+[land_mask]
+LAND_WHERE = "STUSPS = 'IA'"
+LAND_SOURCE = "sources/state/cb_2023_us_state_500k.zip"                   # land polygons (a coastline file)
+# LAND_SOURCE_LAYER = ""           # layer name inside a multi-layer gpkg; omit = first layer
+LAND_MIN_ISLAND_KM2 = 0.0          # drop land polygons smaller than this (km2); 0 = keep all
+LAND_FILL_HOLES_KM2 = 0.0          # fill holes (lagoons, lakes cut out of the coastline) smaller than this (km2); 0 = keep all holes
+LAND_CLIP_PAD_KM = 20.0            # clip to the ocean border grown by this much (the tiler never looks further out)
+LAND_EDITS = "land_mask_edits.gpkg"   # your own changes, applied on every run: polygons in its "add" and "remove" layers ("remove" wins);
+                                   # created empty if it doesn't exist; omit = none
+
+
+# ---------------------------------------------------------------- stage 3: DEM
+# 1. Source rasters -> warped onto one north-up grid in CRS (cell edges on multiples of the cell size, covering the ocean border).
+#    Several sources: the first one with data wins per cell, later ones fill its gaps.
+# 2. Clipped to the ocean border: no data outside it.
+# 3. Everything outside the land mask and the unmapped land (stages 1 and 2) becomes 0 m (sea).
+# 4. The holes that are left (all on land) are filled by interpolation from their edges (GDAL FillNodata), out to
+#    DEM_FILL_MAX_DIST_KM. Cells farther than that from any data stay empty and are reported.
+# Output: interim/dem_mosaic.tif (after step 1), interim/dem.tif (finished), interim/dem_debug.gpkg (filled / still empty areas).
+[dem]
+DEM_SOURCES = ["sources/dem"]   # first = highest priority
+# DEM_RES_M = 500.0                # fixed output cell size (m); omit = from the print size and nozzle in project.toml (the usual way)
+DEM_RESAMPLING = "average"         # average (best when coarsening), bilinear, cubic, nearest, ...
+DEM_FILL_MAX_DIST_KM = 25.0        # fill holes up to this far from the nearest data
+DEM_FILL_SMOOTHING = 5             # smoothing passes over the filled cells (GDAL FillNodata); 0 = none (leaves streaks in big holes)
+
+
+# Optional stages, each a section of its own: [unmapped], [all_veg], [forest], [ice], [water]. See configs/prep_optional.toml.
+
+
+# ---------------------------------------------------------------- stage 4: all vegetation
+# Made the same way as the forest layer, which the tiler paints over it.
+# 1. Land cover raster -> share of every RES_MM cell that is one of CLASSES. Output: interim/<layer>_cover.tif (0 to 1); it is kept, so
+#    changing any setting below CLASSES and RES_MM is quick.
+# 2. Cells with at least MIN_COVER count as covered; patches (and gaps in them) smaller than MIN_PATCH_MM2 are dropped.
+# 3. The outlines are closed up (buffered out and back in by CLOSE_GAPS_MM), grown by GROW_MM, small holes filled, corners rounded.
+# 4. Clipped to the land mask, pieces too small to print dropped. The result is blotchy on purpose, not an exact map.
+# Output: interim/all_veg_mask.gpkg, interim/all_veg_mask_debug.gpkg (the patches after step 2, filled holes).
+# Leave out this section if the map doesn't need this layer.
+# NLCD classes: 41 deciduous, 42 evergreen, 43 mixed forest, 90 woody wetlands; 51 dwarf scrub, 52 shrub, 71 grassland, 72 sedge, 74 moss,
+# 95 herbaceous wetlands; 81 pasture, 82 crops, 21 developed open space. Not vegetation: 11 water, 12 ice, 22-24 developed, 31 barren.
+[all_veg]
+ALL_VEG_SOURCE = "sources/nlcd/nlcd_2021_wcs"                # land cover raster
+ALL_VEG_CLASSES = [52, 71, 95]
+ALL_VEG_RES_MM = ""                # cell size the land cover is averaged to (mm; 0.13)
+ALL_VEG_MIN_COVER = 0.5            # a cell counts when at least this share of it is covered
+ALL_VEG_MIN_PATCH_MM2 = ""         # drop patches and gaps smaller than this (mm2; 0.18) before closing up; 0 = keep all
+ALL_VEG_CLOSE_GAPS_MM = ""         # close gaps up to twice this wide (mm; 0.55); 0 = none
+ALL_VEG_GROW_MM = ""               # then grow the outlines by this much (mm; 0)
+ALL_VEG_FILL_HOLES_MM2 = ""        # fill holes smaller than this (mm2; 1.4); 0 = none
+ALL_VEG_MIN_PIECE_MM2 = ""         # at the end, drop pieces smaller than this (mm2; 0.125): too small to print; 0 = keep all
+ALL_VEG_SMOOTH_PASSES = 2          # corner rounding passes (Chaikin); each one doubles the number of points; 0 = none
+ALL_VEG_EDITS = "all_veg_edits.gpkg"   # your own changes, like LAND_EDITS. Nothing is ever added outside the land mask
+
+
+# ---------------------------------------------------------------- stage 4b: cropland
+# Made like the all vegetation layer, with its own settings; the tiler paints it over all vegetation and under forest. Set CROPS_FILAMENT in project.toml.
+# Output: interim/crops_mask.gpkg, interim/crops_mask_debug.gpkg. Leave out this section if the map doesn't need this layer.
+# NLCD classes: 81 pasture and hay, 82 cultivated crops. ESA WorldCover: 40 cropland.
+[crops]
+CROPS_SOURCE = "sources/nlcd/nlcd_2021_wcs"                  # land cover raster
+CROPS_CLASSES = [81, 82]
+CROPS_RES_MM = ""                  # cell size the land cover is averaged to (mm; 0.13)
+CROPS_MIN_COVER = 0.5             # a cell counts when at least this share of it is covered
+CROPS_MIN_PATCH_MM2 = ""           # drop patches and gaps smaller than this (mm2; 0.18) before closing up; 0 = keep all
+CROPS_CLOSE_GAPS_MM = ""           # close gaps up to twice this wide (mm; 0.55); 0 = none
+CROPS_GROW_MM = ""                 # then grow the outlines by this much (mm; 0)
+CROPS_FILL_HOLES_MM2 = ""          # fill holes smaller than this (mm2; 1.4); 0 = none
+CROPS_MIN_PIECE_MM2 = ""           # at the end, drop pieces smaller than this (mm2; 0.125): too small to print; 0 = keep all
+CROPS_SMOOTH_PASSES = 2           # corner rounding passes (Chaikin); each one doubles the number of points; 0 = none
+CROPS_EDITS = "crops_edits.gpkg"   # your own changes, like LAND_EDITS. Nothing is ever added outside the land mask
+
+
+# ---------------------------------------------------------------- stage 5: forest
+# Made from land cover classes like [all_veg], with its own settings; the tiler paints it over that layer.
+# Output: interim/forest_mask.gpkg, interim/forest_mask_debug.gpkg. Leave out this section if the map doesn't need this layer.
+# NLCD classes: 41 deciduous, 42 evergreen, 43 mixed forest, 90 woody wetlands.
+[forest]
+FOREST_SOURCE = "sources/nlcd/nlcd_2021_wcs"                 # land cover raster
+FOREST_CLASSES = [41, 42, 43, 90]
+FOREST_RES_MM = ""                 # cell size the land cover is averaged to (mm; 0.08)
+FOREST_MIN_COVER = 0.5             # a cell counts when at least this share of it is covered
+FOREST_MIN_PATCH_MM2 = ""          # drop patches and gaps smaller than this (mm2; 0.065) before closing up; 0 = keep all
+FOREST_CLOSE_GAPS_MM = ""          # close gaps up to twice this wide (mm; 0.27); 0 = none
+FOREST_GROW_MM = ""                # then grow the outlines by this much (mm; 0.055)
+FOREST_FILL_HOLES_MM2 = ""         # fill holes smaller than this (mm2; 2.8); 0 = none
+FOREST_MIN_PIECE_MM2 = ""          # at the end, drop pieces smaller than this (mm2; 0.125): too small to print; 0 = keep all
+FOREST_SMOOTH_PASSES = 3           # corner rounding passes (Chaikin); each one doubles the number of points; 0 = none
+FOREST_EDITS = "forest_edits.gpkg" # your own changes, like LAND_EDITS. Nothing is ever added outside the land mask
+
+
+# ---------------------------------------------------------------- stage 7: surface water (lakes and rivers)
+# 1. Source polygons picked by WATER_WHERE and WATER_MIN_SOURCE_MM2 -> dissolved, clipped to the land mask.
+# 2. Closed up (buffered out and back in by WATER_CLOSE_GAPS_MM), which joins braided rivers into one ribbon.
+# 3. Pieces smaller than WATER_MIN_AREA_MM2 dropped, islands smaller than WATER_FILL_HOLES_MM2 filled, the rest widened by WATER_GROW_MM.
+# 4. Rivers, and the land between them, that are still too narrow to print: widened to WATER_MIN_WIDTH_MM, filled below WATER_MIN_LAND_MM.
+# The result may run a little past the coast: the tiler never paints the sea, and this keeps river mouths blue up to the shore.
+# Leave out this section if the map has no lakes or rivers to paint.
+# Output: interim/water_mask.gpkg, interim/water_mask_debug.gpkg (source water on land, dropped pieces, filled islands).
+[water]
+WATER_WHERE = "FType IN (390, 436, 460)"
+WATER_SOURCE_LAYER = ["NHDWaterbody", "NHDArea"]
+WATER_SOURCE = "sources/nhd/NHD_H_Iowa_State_GPKG.zip"                  # lake and river polygons; "" if you only have rivers drawn as lines
+WATER_MIN_SOURCE_MM2 = ""          # only source polygons at least this big (mm2; 4.4); 0 = all
+WATER_JOIN_BY = ""                 # attribute with a river's name or number: polygons that share it count as one for that size; "" = each for itself
+WATER_CLOSE_GAPS_MM = ""           # close gaps up to twice this wide (mm; 0.16); 0 = none
+WATER_MIN_AREA_MM2 = ""            # then drop pieces smaller than this (mm2; 0.44); 0 = keep all
+WATER_FILL_HOLES_MM2 = ""          # fill islands smaller than this (mm2; 0.58); 0 = none
+WATER_GROW_MM = ""                 # widen everything by this much on each side (mm; 0.105); 0 = none
+WATER_MIN_WIDTH_MM = ""            # then widen rivers narrower than this to it (mm; 0.25 = the thinnest line); 0 = off
+WATER_MIN_LAND_MM = ""             # and fill land between water narrower than this (mm; 0.25 = the thinnest line); 0 = off
+WATER_LINES_SOURCE = "sources/rivers_lines/HydroRIVERS_v10_na_shp.zip"            # rivers drawn as lines (most river data of the world, e.g. HydroRIVERS); "" = none
+# WATER_LINES_SOURCE_LAYER = ""    # layer name inside a multi-layer gpkg; omit = first layer
+WATER_LINES_WHERE = "UPLAND_SKM >= 2000"             # SQL filter: keep the rivers that suit the scale, e.g. "ORD_STRA >= 5"; "" = every line
+WATER_LINES_WIDTH_MM = ""          # they are painted this wide (mm; 0.25 = the thinnest line)
+WATER_LINES_MIN_LENGTH_MM = ""     # leave out lines that, with everything connected to them, are shorter than this (mm; 5); 0 = keep all
+WATER_EDITS = "water_edits.gpkg"   # your own changes, like LAND_EDITS
+
+
+# ---------------------------------------------------------------- stage 8: tile grid (a first version, to be refined by hand)
+# Even rows and columns over the ocean border, as few tiles as fit on the plate of the printer in project.toml (DUAL_W_MM x DUAL_D_MM, less
+# the margin and room for the prime tower). Move the lines in QGIS as you like: an edited grid is used as it is and never replaced unasked.
+# Leave out this section to use a grid of your own (GRID_PATH in project.toml).
+# Output: interim/tile_grid.gpkg, interim/tile_grid_debug.gpkg (the shape and size of every tile).
+[tile_grid]
+GRID_TILE_MARGIN_MM = 5.0          # free space around a tile on the plate, on every side
+GRID_JOIN_BELOW_PERCENT = 10.0     # join pieces smaller than this share of a full tile to a neighbour, if that still fits; 0 = never
