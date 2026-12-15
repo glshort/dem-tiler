@@ -229,8 +229,16 @@ def find_prime_tower_spot(cfg, footprints, bed_w, bed_d, w, d, clearance, movabl
         cand = [(dx, dy) for dx in dxv for dy in dyv if (dx, dy) != (0.0, 0.0)]
         cand.sort(key=lambda t: (np.hypot(*t), abs(t[0]) + abs(t[1])))
         shifts += cand
+        # A box is clear of a convex shape if it lies beyond one of its sides, and the spot farthest out to any side is a corner of the zone.
+        # So a shift that leaves no corner clear leaves nothing clear, and needs no look at the thousands of other spots
+        if shapely.convex_hull(obs_mov).area - obs_mov.area <= 1e-9 * obs_mov.area:
+            s = np.array(shifts)
+            cx0, cy0 = (a[np.ix_([0, -1], [0, -1])].ravel()[None, :] - s[:, [k]] for k, a in enumerate((X, Y)))
+            some = ~shapely.intersects(shapely.box(cx0, cy0, cx0 + w, cy0 + d), obs_mov).all(axis=1)
+            shifts = [shift for shift, ok in zip(shifts, some) if ok]
+    hit_fix = shapely.intersects(boxes, obs_fix)
     for dx, dy in shifts:
-        hit = shapely.intersects(boxes, obs_fix)
+        hit = hit_fix.copy()
         if mov:
             hit |= shapely.intersects(shapely.box(X - dx, Y - dy, X - dx + w, Y - dy + d), obs_mov)   # tile moved by +s == tower moved by -s
         clear = ~hit
@@ -496,9 +504,19 @@ class GridCheck(NamedTuple):
     unconnected: list              # pairs of rows that share an edge where no connector fits
 
 
-def check_grid(cfg, grid, ocean_path):
-    """What the tiler will make of this grid (in the map projection). A rounded edge (bullnose) is part of the tiles, like on the print."""
+def check_grid(cfg, grid, ocean_path, fits_why=None):
+    """What the tiler will make of this grid (in the map projection). fits_why: (fits, why) of an earlier check, if only the mounting holes have
+    changed since: they only matter to the connectors."""
     ocean = load_outline(cfg, ocean_path, grid_clip_box(cfg, grid.total_bounds))
+    fits, why = fits_why or _check_fit(cfg, grid, ocean)
+    points = load_mount_points(cfg) if cfg.MOUNT_POINTS_PATH and os.path.exists(cfg.MOUNT_POINTS_PATH) else []
+    pockets, _, unconnected, _ = place_dovetails(cfg, grid, ocean, grid_clip_box(cfg, grid.total_bounds), points)
+    bowties = {p.wkb: p for found in pockets.values() for p in found}           # each one is in both its tiles
+    return GridCheck(fits, why, list(bowties.values()), unconnected)
+
+
+def _check_fit(cfg, grid, ocean):
+    """(fits, why) of GridCheck. A rounded edge (bullnose) is part of the tiles, like on the print."""
     outline = ocean.buffer(bullnose_levels(cfg)[1] * cfg.MM_TO_M, join_style=1) if cfg.BULLNOSE_ENABLED else ocean
     tpl = parse_template_settings(read_template_raw(cfg.BAMBU_TEMPLATE_3MF))
     bed_w, bed_d = template_bed_size(tpl, cfg.BED_W_MM, cfg.BED_D_MM)
@@ -514,10 +532,7 @@ def check_grid(cfg, grid, ocean_path):
         fits[i] = not why_not
         if why_not:
             why[i] = why_not
-    points = load_mount_points(cfg) if cfg.MOUNT_POINTS_PATH and os.path.exists(cfg.MOUNT_POINTS_PATH) else []
-    pockets, _, unconnected, _ = place_dovetails(cfg, grid, ocean, grid_clip_box(cfg, grid.total_bounds), points)
-    bowties = {p.wkb: p for found in pockets.values() for p in found}           # each one is in both its tiles
-    return GridCheck(fits, why, list(bowties.values()), unconnected)
+    return fits, why
 
 
 def tile_problem(cfg, hull_mm, bed_w, bed_d, tower):

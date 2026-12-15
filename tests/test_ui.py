@@ -17,7 +17,7 @@ from PySide6.QtGui import QBrush, QColor, QImage, QMouseEvent, QPainter, QPen
 from PySide6.QtWidgets import QApplication, QGraphicsScene
 
 from synthetic import CENTRE, CRS, ROOT, make_project, tomllib
-from tiler.core import prep_inputs
+from tiler.core import layout, prep_inputs
 from tiler.core.config import load_config, read_toml
 from tiler.core.prep_inputs import load_config as load_prep_config
 from tiler.ui.main_window import MainWindow
@@ -670,8 +670,8 @@ def test_preview(window, prep_tab):
     assert "Tile grid can't be shown" in view.note.text() and "tile_grid" not in view.items
 
 
-def test_mounting_holes(window, prep_tab):
-    """Not used until the stage is added; then they are placed, shown to scale, and moved ones are kept."""
+def test_mounting_holes(window, prep_tab, monkeypatch):
+    """Not used until the stage is added; then they are placed, shown to scale, and moved ones are kept. New ones don't have the tiles' fit checked again."""
     tab, view, project = prep_tab, prep_tab.preview, window.project
     tab.wait(lambda: not view.busy)
     assert tab.items["mount_points"].text(1) == "not used" and not view.boxes["mount_points"].isEnabled()
@@ -682,8 +682,12 @@ def test_mounting_holes(window, prep_tab):
     tab.fields["MOUNT_EDGE_MM"].setValue(8)                          # each tile is about 40 x 30 mm
     tab.fields["MOUNT_OVERHANG_MM"].setValue(10)
     assert window.save()
+    tab.wait(lambda: tab.idle() and not view.busy)
+    checks, check_fit = [], layout._check_fit
+    monkeypatch.setattr(layout, "_check_fit", lambda *a: checks.append(1) or check_fit(*a))
     tab.run("mount_points")
     tab.wait(lambda: tab.idle() and not view.busy)
+    assert not checks and view.grid.tiles[0].fits is not None
     holes, count = view.items["mount_points"], len(gpd.read_file(project.folder / "interim" / "mount_points.gpkg"))
     assert count >= 8
     assert tab.items["mount_points"].text(1) == "up to date" and holes.isVisible() and window.errors == []

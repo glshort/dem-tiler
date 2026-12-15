@@ -148,11 +148,12 @@ class Grid(NamedTuple):
     connected: bool                # they are switched on
     unconnected: list              # (label, label) of neighbours without one
     unchecked: str                 # why it isn't known what fits
+    fits_why: tuple | None = None  # for the next check, see check_grid
 
 
-def read_grid(path, crs, id_field=None, settings=None, ocean=None, holes=None):
+def read_grid(path, crs, id_field=None, settings=None, ocean=None, holes=None, fits_why=None):
     """The tile grid, checked by the tiler's own rules if the project's settings file and the ocean border are given. holes: the mounting
-    holes, which the connectors keep clear of."""
+    holes, which the connectors keep clear of. fits_why: from the last check, if only the holes have changed since."""
     good = _features(path, crs)
     column = tile_id_column([c for c in good.columns if c != good.geometry.name], id_field)
     labels = {i: tile_label(None if column is None else good.at[i, column], i) for i in good.index}
@@ -161,7 +162,7 @@ def read_grid(path, crs, id_field=None, settings=None, ocean=None, holes=None):
     if ocean and len(good):
         try:
             cfg = load_config(settings, OCEAN_PATH=str(ocean), GRID_PATH=str(path), MOUNT_POINTS_PATH=holes and str(holes))
-            check, on = check_grid(cfg, good, ocean), cfg.DOVETAIL_ENABLED
+            check, on = check_grid(cfg, good, ocean, fits_why), cfg.DOVETAIL_ENABLED
         except (Exception, SystemExit) as e:                         # the core reports bad settings with SystemExit
             unchecked = str(e) or type(e).__name__
     tiles = []
@@ -169,7 +170,8 @@ def read_grid(path, crs, id_field=None, settings=None, ocean=None, holes=None):
         at = g.centroid if g.contains(g.centroid) else g.representative_point()
         tiles.append(Tile(_path(_polygons([g])), (at.x, -at.y), labels[i], check and check.fits[i], check.why.get(i, "") if check else "", tags[i]))
     return Grid(tiles, [_path([p]) for p in check.connectors] if check else [], on,
-                [(labels[a], labels[b]) for a, b in check.unconnected] if check else [], unchecked)
+                [(labels[a], labels[b]) for a, b in check.unconnected] if check else [], unchecked,
+                (check.fits, check.why) if check else None)
 
 
 def read_holes(path, crs, settings=None, ocean=None):
@@ -491,6 +493,7 @@ class Preview(QWidget):
         self._spin.timeout.connect(self._turn)
         self._pool = ThreadPoolExecutor(1)
         self._copying = threading.Lock()
+        self._fits_why = None, None                                 # (all it depends on, what the last check of the grid found); for the thread
         self.loaded.connect(self._loaded)
 
         self.view = MapView()
@@ -584,7 +587,7 @@ class Preview(QWidget):
         if holes is not None and (not holes.is_file() or self._state(layer)):
             holes = None
         template = self.project.to_path(self.project.get("BAMBU_TEMPLATE_3MF"))
-        return settings, border, self.project.get("TILE_ID_FIELD"), holes, tuple(_stamp(p) for p in (settings, border, template, holes) if p)
+        return settings, border, self.project.get("TILE_ID_FIELD"), holes, tuple(p and _stamp(p) for p in (settings, border, template, holes))
 
     @property
     def grid(self):
@@ -693,19 +696,22 @@ class Preview(QWidget):
 
     # ---------------------------------------------------------------- reading
     def _read(self, job):
-        layer, path, crs, _stamp_, check = job
+        layer, path_, crs, _stamp_, check = job
         result, error = None, ""
         try:
             if self.jobs.get(layer.name) == job:                    # else replaced by a newer one while it waited
                 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-                    path = self._copy(path, layer.name, tmp)
+                    path = self._copy(path_, layer.name, tmp)
                     if path is None:                                # its stage is about to run: see _loaded
                         self.loaded.emit(job, None, "")
                         return
                     if layer.name == "tile_grid":
-                        settings, ocean, id_field, holes, _stamps = check
+                        settings, ocean, id_field, holes, stamps = check
+                        same = path_, crs, _stamp_, settings, ocean, stamps[:3]             # all but the holes
                         result = read_grid(path, crs, id_field, settings, ocean and self._copy(ocean, "ocean_border", tmp),
-                                           holes and self._copy(holes, "mount_points", tmp))
+                                           holes and self._copy(holes, "mount_points", tmp),
+                                           self._fits_why[1] if self._fits_why[0] == same else None)
+                        self._fits_why = same, result.fits_why
                     elif layer.name == "mount_points":
                         settings, ocean, *_rest = check
                         result = read_holes(path, crs, settings, ocean and self._copy(ocean, "ocean_border", tmp))

@@ -5,9 +5,11 @@ import zipfile
 
 import numpy as np
 import pytest
+import shapely
 from shapely.geometry import box
 
 from synthetic import ROOT, make_project
+from tiler.core import layout
 from tiler.core.build_tiles import dual_zone_x, find_prime_tower_spot, write_bambu_project
 from tiler.core.config import load_config, read_toml
 
@@ -66,6 +68,17 @@ def test_tiles_are_centred_where_both_nozzles_reach(tmp_path):
         with zipfile.ZipFile(path) as z:
             xml = z.read("3D/3dmodel.model").decode()
         assert float(re.search(r'<item [^>]*transform="([^"]+)"', xml)[1].split()[9]) == left
+
+
+def test_tower_search_skips_only_hopeless_shifts(tmp_path, monkeypatch):
+    """The shortcut for convex outlines finds the same spot as trying every shift."""
+    cfg = load(tmp_path)
+    outlines = [box(175 - w / 2, 160 - d / 2, 175 + w / 2, 160 + d / 2).buffer(-20).buffer(20) for w, d in ((222, 252), (219, 290), (270, 230), (285, 305))]
+    find = lambda: [layout.find_prime_tower_spot(cfg, [o], 350, 320, 60, 60, 8, {0}) for o in outlines]
+    quick = find()
+    monkeypatch.setattr(layout.shapely, "convex_hull", lambda g: box(0, 0, 1e4, 1e4))          # nothing counts as convex: no shortcut
+    assert quick == find()
+    assert any(s[2:4] != (0, 0) for s in quick) and not quick[-1][4]
 
 
 def test_shipped_configs_have_every_key():
