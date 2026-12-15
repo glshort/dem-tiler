@@ -189,4 +189,4 @@ MOUNT_OVERHANG_MM = 40.0           # how far a part of a tile may stick out beyo
 # Leave out this section to use a file of your own (OVERHANG_PATH in project.toml), or if you don't need the layout.
 # Output: interim/layout_border.gpkg.
 [layout_border]
-LAYOUT_SETBACK_MM = 4.0            # distance from the ocean border, on the print
+LAYOUT_SETBACK_MM = 10.0            # distance from the ocean border, on the print
