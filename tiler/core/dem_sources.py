@@ -17,7 +17,7 @@ from tiler.core.sources import is_packed, split
 SUFFIXES = {".tif", ".tiff", ".img", ".hgt", ".dt0", ".dt1", ".dt2", ".bil", ".flt", ".asc", ".jp2", ".vrt"}
 ESRI_GRID = "w001001.adf"              # an Esri grid is a folder; this is the file with its cells
 # what comes along with the heights in some downloads: error and count layers, pictures. Masks are found by their type (bytes)
-NOT_HEIGHTS = ("_hem", "_num", "_mad", "_count", "_hillshade", "_browse", "_slope", "_aspect", "_mindate", "_maxdate")
+NOT_HEIGHTS = ("_hem", "_num", "_mad", "_count", "_countmt", "_datamask", "_hillshade", "_browse", "_slope", "_aspect", "_mindate", "_maxdate")
 
 
 class Layer(NamedTuple):
