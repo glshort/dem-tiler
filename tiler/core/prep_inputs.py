@@ -54,6 +54,7 @@ from tiler.core.tile_grid import largest_tile_mm, make_grid
 from tiler.core.config import load_config as load_tiler_config
 from tiler.core.layout import EDGE_TOL_MM, grid_clip_box, load_outline, place_dovetails
 from tiler.core.mount_holes import place_holes
+from tiler.core import fetch
 from tiler.core import print_sizes
 from tiler.core import sources
 from tiler.core.dem_sources import dem_layers, files_in
@@ -372,6 +373,9 @@ def source_path(C, key, kinds=sources.VECTORS):
 def need_source(C, key):
     if not C[key]:
         raise SystemExit(f"{key} is not set in the prep config")
+    gone = [f for p in (C[key] if isinstance(C[key], list) else [C[key]]) for f in fetch.not_there(p)]
+    if gone:
+        raise SystemExit(f"{key}: {gone[0]}{f' and {len(gone) - 1} more files are' if len(gone) > 1 else ' is'} not downloaded yet (Sources tab, or python -m tiler.core.fetch)")
 
 
 def need_result(path, label, stage):
@@ -1480,8 +1484,8 @@ def _line_sizes():
 
 
 def plan_water(C, create=False):
-    if not C["WATER_LINES_SOURCE"]:                       # one of the two will do
-        need_source(C, "WATER_SOURCE")
+    for key in [k for k in ("WATER_SOURCE", "WATER_LINES_SOURCE") if C[k]] or ["WATER_SOURCE"]:         # one of the two will do
+        need_source(C, key)
     folder = Path(C["INTERIM_FOLDER"])
     land_path = folder / "land_mask.gpkg"
     need_ocean(C, "Surface water")

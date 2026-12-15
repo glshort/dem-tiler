@@ -5,8 +5,10 @@ and can be made again; your own files (hand edits) are in the project folder. On
 
 Format, for people and for the tiler: each `## ` heading is a path in this folder (a folder ends in `/`, and gives what its files have in
 common), followed by `- key: value` lines:
-- `url`: direct download. `page`: where to find it by hand. `login`: an account is needed (download it by hand).
-- `size` (bytes) and `sha256`: to check a download. `downloaded`: date.
+- `url`: direct download. `page`: where to find it by hand, what to look for there in brackets.
+- `login`: an account is needed, or `manual`: another reason why a program can't download it. The tiler then says how to get it by hand.
+- `size` (bytes) and `sha256`: to check a download. `varies`: why they may differ the next time; then they aren't checked.
+- `downloaded`: date.
 - `what`, `used by`, `licence`, `cite`, `note`: for people.
 
 ## state/cb_2023_us_state_500k.zip
@@ -175,25 +177,25 @@ common), followed by `- key: value` lines:
 
 ## nlcd/nlcd_2021_wcs/nlcd2021_00.tif
 - url: https://www.mrlc.gov/geoserver/mrlc_download/wcs?service=WCS&version=2.0.1&request=GetCoverage&coverageId=mrlc_download__NLCD_2021_Land_Cover_L48&format=image/geotiff&subset=X(-62025,215025)&subset=Y(1927995,2113005)
-- note: made by the service on request: the same request may not give the same bytes
+- varies: made by the service on request: the same request may not give the same bytes
 - size: 64753476
 - sha256: 5c6518eee905db23b9c4df5543995cc83dba6065f80951eb6310469a49ca5a51
 
 ## nlcd/nlcd_2021_wcs/nlcd2021_01.tif
 - url: https://www.mrlc.gov/geoserver/mrlc_download/wcs?service=WCS&version=2.0.1&request=GetCoverage&coverageId=mrlc_download__NLCD_2021_Land_Cover_L48&format=image/geotiff&subset=X(-62025,215025)&subset=Y(2113005,2298015)
-- note: made by the service on request: the same request may not give the same bytes
+- varies: made by the service on request: the same request may not give the same bytes
 - size: 64753476
 - sha256: 704c88d9c48f990ff1d2132f79951d3bff98df32b1e3c158f717125d24225d58
 
 ## nlcd/nlcd_2021_wcs/nlcd2021_10.tif
 - url: https://www.mrlc.gov/geoserver/mrlc_download/wcs?service=WCS&version=2.0.1&request=GetCoverage&coverageId=mrlc_download__NLCD_2021_Land_Cover_L48&format=image/geotiff&subset=X(215025,492075)&subset=Y(1927995,2113005)
-- note: made by the service on request: the same request may not give the same bytes
+- varies: made by the service on request: the same request may not give the same bytes
 - size: 64753476
 - sha256: 69bd199daf9fc3fd638ac7400fb57d57a873347cc9b2a561ea0aa7464be639d4
 
 ## nlcd/nlcd_2021_wcs/nlcd2021_11.tif
 - url: https://www.mrlc.gov/geoserver/mrlc_download/wcs?service=WCS&version=2.0.1&request=GetCoverage&coverageId=mrlc_download__NLCD_2021_Land_Cover_L48&format=image/geotiff&subset=X(215025,492075)&subset=Y(2113005,2298015)
-- note: made by the service on request: the same request may not give the same bytes
+- varies: made by the service on request: the same request may not give the same bytes
 - size: 64753476
 - sha256: f5486220c62b948c2d30d02ddff8fbe9637e2403fa404f294f228f820b615329
 

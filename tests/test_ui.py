@@ -54,13 +54,14 @@ def test_changes_leave_the_rest_of_the_file_alone(tmp_path):
         assert not p.modified and not p.has("prep")
         p.set("PRINT_SIZE_MM", p.get("PRINT_SIZE_MM"))
         assert not p.modified
-        p.set("N_WORKERS", 3)
+        n = p.get("N_WORKERS") + 1                                  # whatever the user has there
+        p.set("N_WORKERS", n)
         assert p.modified
         p.save()
         assert not p.modified
         before, after = original.split(b"\n"), path.read_bytes().split(newline)
         diff = [(a, b) for a, b in zip(before, after, strict=True) if a != b]
-        assert len(diff) == 1 and diff[0][1].startswith(b"N_WORKERS = 3 ") and diff[0][1].split(b"#")[1] == diff[0][0].split(b"#")[1]
+        assert len(diff) == 1 and diff[0][1].startswith(b"N_WORKERS = %d " % n) and diff[0][1].split(b"#")[1] == diff[0][0].split(b"#")[1]
 
 
 def test_new_project_works_with_the_core(tmp_path):

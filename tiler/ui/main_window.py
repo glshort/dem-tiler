@@ -10,6 +10,7 @@ from tiler.ui.generate_tab import GenerateTab
 from tiler.ui.prep_tab import PrepTab
 from tiler.ui.project import PROJECTS, Project, ProjectError, list_projects
 from tiler.ui.project_tab import ProjectTab
+from tiler.ui.sources_tab import SourcesTab
 
 APP_NAME = "DEM Tiler"
 
@@ -41,7 +42,10 @@ class MainWindow(QMainWindow):
         self.project_tab.changed.connect(self._update)
         self.tabs = QTabWidget()
         self.tabs.addTab(self.project_tab, "Project")
+        self.sources_tab = SourcesTab(self)
+        self.tabs.addTab(self.sources_tab, "Sources")
         self.prep_tab = PrepTab(self)
+        self.sources_tab.arrived.connect(self.prep_tab.refresh)
         self.prep_tab.changed.connect(self._update)
         self.tabs.addTab(self.prep_tab, "Prep")
         self.generate_tab = GenerateTab(self)
@@ -127,6 +131,7 @@ class MainWindow(QMainWindow):
     # ---------------------------------------------------------------- what is on screen
     def _show_start(self):
         self.project = None
+        self.sources_tab.show_project(None)
         self.prep_tab.show_project(None)
         self.generate_tab.show_project(None)
         self.list.clear()
@@ -140,6 +145,7 @@ class MainWindow(QMainWindow):
     def _show_project(self, project):
         self.project = project
         self.project_tab.show_project(project)
+        self.sources_tab.show_project(project)
         self.prep_tab.show_project(project)
         self.generate_tab.show_project(project)
         self.tabs.setCurrentIndex(0)
@@ -183,6 +189,10 @@ class MainWindow(QMainWindow):
         if self.generate_tab.running:
             if not self.ask("Tiles are still being built.", "Stop? Finished tiles are kept; those being built now have to start all over.", "Stop"):
                 return False
+        if self.sources_tab.running:
+            if not self.ask("Source data is still being downloaded.", "Stop? What is here already is kept: the next download goes on from there.", "Stop"):
+                return False
+        self.sources_tab.stop()
         self.prep_tab.stop()
         self.generate_tab.stop()
         return True

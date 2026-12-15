@@ -37,9 +37,13 @@ alternative (not tested).
 ## Run (from this folder, environment activated)
 
 ```
+python -m tiler.core.fetch projects/Alaska                        # download the raw sources
 python -m tiler.core.prep_inputs projects/Alaska/prep.toml        # raw sources -> interim layers
 python -m tiler.core.build_tiles projects/Alaska/project.toml     # interim layers -> one 3MF per tile
 ```
+
+`fetch` gets what is listed in the project's `sources/SOURCES.md` and isn't there yet, checks it, and says how to get by hand what a program can't
+download (an account is needed, for instance). Stopped downloads go on where they were. `--status` only says what is there, `--only` picks datasets.
 
 `prep_inputs` with `--status` only says which stages are out of date.
 
@@ -52,7 +56,7 @@ To screw the tiles to a board, the `[mount_points]` stage places a few holes in 
 through, one plate per tile in `layout.3mf`. Its outline comes from the `[layout_border]` stage; tick Layout in the app's list of tiles, or run
 `build_tiles` with `--tiles layout`.
 
-Or use the app: it creates projects, edits their settings, runs the prep stages and builds the tiles you pick from a list or the map. Double-click
+Or use the app: it creates projects, downloads their source data, edits their settings, runs the prep stages and builds the tiles you pick from a list or the map. Double-click
 `DEM Tiler.bat` (Windows) or `DEM Tiler.command` (macOS, and Linux if the file manager runs scripts), or:
 
 ```
@@ -71,7 +75,7 @@ when copying, or the prep stages run again.
 
 | Path | Contents |
 |---|---|
-| `tiler/core/` | `prep_inputs.py`, `build_tiles.py`, `config.py` (tiler settings), `common.py` (shared rules) |
+| `tiler/core/` | `fetch.py` (source data), `prep_inputs.py`, `build_tiles.py`, `config.py` (tiler settings), `common.py` (shared rules) |
 | `tiler/ui/` | the desktop app (PySide6) |
 | `configs/defaults.toml` | every tiler setting, project-specific ones left empty; what a new project starts with (`prep_defaults.toml`: the same for the prep stages, `prep_optional.toml`: the ones a map may not need) |
 | `assets/` | Bambu Studio projects (H2D) the tile files take their printer, filament and print settings from; shared by all projects |

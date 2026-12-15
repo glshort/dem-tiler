@@ -1,0 +1,537 @@
+"""Download a project's source data, as listed in its sources/SOURCES.md.
+
+  python -m tiler.core.fetch projects/Iowa              # download what is missing; say how to get what can't be downloaded by a program
+  python -m tiler.core.fetch projects/Iowa --status     # only say what is there and what isn't
+
+SOURCES.md has one `## path` heading per file, then `- key: value` lines (explained at its top). A heading that ends in / is a folder: what it
+says goes for the files listed below it, and they count as one dataset. Any other file is a dataset of its own.
+
+A file being downloaded is called x.part until it is complete and checked, so a stopped download is never taken for a finished one, and the next
+run goes on where it stopped. Files that are there already are never touched."""
+import argparse
+import errno
+import hashlib
+import json
+import os
+import re
+import shutil
+import ssl
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from collections import deque
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from dataclasses import dataclass, field
+from http.client import HTTPException
+from pathlib import Path, PurePosixPath
+
+from tiler.core.common import utf8_output
+
+LIST = "SOURCES.md"
+AT_ONCE = 3                        # files downloaded side by side
+TRIES, PAUSE_S, TIMEOUT_S = 5, 2, 60                      # attempts in a row that bring nothing; the pause doubles each time
+CLIENT = "file-download/1.0"       # some servers turn Python's own name away
+SPARE_BYTES = 500 * 2**20          # room to leave on the disk
+PAGE_TYPES = ("text/html", "application/xhtml", "application/xml", "text/xml", "application/json")    # an error message, if a data file was asked for
+
+
+class Problem(SystemExit):
+    """Something the user has to see to; the text says what."""
+
+
+# ---------------------------------------------------------------- the list
+@dataclass
+class File:
+    path: str                      # below sources/, always with /
+    info: dict
+    folder: dict                   # what its folder's heading says
+
+    def get(self, key):
+        return self.info.get(key) or self.folder.get(key) or ""
+
+    @property
+    def size(self):
+        """Bytes it must have; None if not known, or if it may differ."""
+        return int(self.info["size"]) if self.info.get("size") and not self.get("varies") else None
+
+    @property
+    def about_size(self):
+        """Bytes to expect."""
+        return int(self.info["size"]) if self.info.get("size") else None
+
+    @property
+    def sha256(self):
+        return self.info.get("sha256", "").lower() if not self.get("varies") else ""
+
+    @property
+    def by_hand(self):
+        """Why a program can't download it; "" if it can."""
+        if login := self.get("login"):
+            return f"an account is needed ({login})"
+        return self.get("manual") or ("" if self.info.get("url") else "there is no direct download")
+
+
+@dataclass
+class Dataset:
+    path: str                      # the heading
+    info: dict
+    files: list = field(default_factory=list)
+
+
+def parse(text):
+    """The datasets of a SOURCES.md, in its order."""
+    entries = {}
+    info = None
+    for line in text.splitlines():
+        if line.startswith("## "):
+            path = line[3:].strip()
+            parts = PurePosixPath(path).parts
+            if not parts or path.startswith("/") or ".." in parts or any(c in path for c in '\\:*?"<>|'):      # nothing outside sources/
+                raise Problem(f"{LIST}: {path!r} can't be used as a path below the sources folder")
+            if path in entries:
+                raise Problem(f"{LIST}: {path} is listed twice")
+            info = entries[path] = {}
+        elif info is not None and (m := re.match(r"- ([a-z0-9 ]+):\s+(.*\S)", line)):
+            info[m[1]] = m[2]
+    folders = {p: Dataset(p, i) for p, i in entries.items() if p.endswith("/")}
+    out = []
+    for path, info in entries.items():
+        if path in folders:
+            out.append(folders[path])
+            continue
+        if info.get("size") and not info["size"].isdecimal():
+            raise Problem(f"{LIST}: the size of {path} has to be a number of bytes, not {info['size']!r}")
+        if info.get("url") and not re.match(r"https?://", info["url"]):
+            raise Problem(f"{LIST}: the url of {path} has to start with https:// or http://")
+        home = max((f for f in folders if path.startswith(f)), key=len, default=None)
+        if home is None:
+            out.append(Dataset(path, info, [File(path, info, {})]))
+        else:
+            folders[home].files.append(File(path, info, folders[home].info))
+    return out
+
+
+def read(root):
+    """The datasets listed in this sources folder; None if it has no list."""
+    try:
+        return parse((Path(root) / LIST).read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError) as e:
+        raise Problem(f"{Path(root) / LIST} can't be read: {e}")
+
+
+# ---------------------------------------------------------------- what is there
+def part_of(root, f):
+    return Path(root) / (f.path + ".part")
+
+
+def to_load(root, ds):
+    """Files a program can get and that aren't there."""
+    return [f for f in missing(root, ds) if not f.by_hand]
+
+
+def _size(path):
+    try:
+        return path.stat().st_size if path.is_file() else None
+    except OSError:
+        return None
+
+
+def missing(root, ds):
+    return [f for f in ds.files if not (Path(root) / f.path).is_file()]
+
+
+def size_text(n):
+    for unit, step in (("GB", 2**30), ("MB", 2**20), ("KB", 2**10)):
+        if n >= step:
+            return f"{n / step:,.{0 if n >= 100 * step else 1}f} {unit}"
+    return f"{n} bytes"
+
+
+def status(root, ds):
+    """state: current (all there), problem (a file is not what the list says), new (can be downloaded), manual (has to be got by hand)."""
+    root, gone = Path(root), missing(root, ds)
+    sizes = [f.about_size for f in ds.files]
+    out = {"dataset": ds.path, "size": sum(sizes) if sizes and None not in sizes else None}
+    if not ds.files:                                       # only a folder: anything in it will do
+        there = (root / ds.path).is_dir() and any(p.is_file() and p.suffix != ".part" for p in (root / ds.path).rglob("*"))
+        return out | ({"state": "current", "text": "there"} if there else {"state": "manual", "text": "to get by hand"})
+    wrong = [(f, n) for f in ds.files if f.size is not None and (n := _size(root / f.path)) not in (None, f.size)]
+    if wrong:
+        f, n = wrong[0]
+        more = f" (and {len(wrong) - 1} more)" if len(wrong) > 1 else ""
+        return out | {"state": "problem", "text": f"{PurePosixPath(f.path).name} has {n:,} bytes instead of {f.size:,}{more}"}
+    if not gone:
+        return out | {"state": "current", "text": "there"}
+    count = f"{len(gone)} of {len(ds.files)} files " if len(ds.files) > 1 else ""
+    load = [f for f in gone if not f.by_hand]
+    if not load:
+        return out | {"state": "manual", "text": f"{count}to get by hand"}
+    part = sum(_size(part_of(root, f)) or 0 for f in load)
+    return out | {"state": "new", "text": f"{count}to download" + (f", {size_text(part)} of it here already" if part else "")}
+
+
+def split_page(page):
+    """'https://... (what to look for)' -> (address, what to look for)."""
+    address, _, hint = page.partition(" ")
+    hint = hint.strip()
+    return address, hint[1:-1] if hint.startswith("(") and hint.endswith(")") else hint
+
+
+def instructions(root, ds, failed=False):
+    """(why, [steps]) for getting what is missing by hand; None if there is nothing to do. failed: also what a program should have been able to get."""
+    gone = missing(root, ds)
+    files = gone if failed else [f for f in gone if f.by_hand]
+    if not files and (ds.files or status(root, ds)["state"] == "current"):
+        return None
+    first = files[0] if files else File(ds.path, ds.info, ds.info)
+    why = first.by_hand or "the download did not work"
+    page, hint = split_page(first.get("page"))
+    links = [f.info["url"] for f in files if f.info.get("url")]
+    steps = []
+    if page:
+        steps.append(f"Open {page}" + (f" and look for: {hint}" if hint else ""))
+    if links:
+        steps.append(("Or open the direct link in a browser: " if page else "Open the direct link in a browser: ") + links[0]
+                     + (f" (and {len(links) - 1} more, listed in {LIST})" if len(links) > 1 else ""))
+    if first.get("login"):
+        steps.append(f"Sign in there: {first.get('login')}")
+    if first.get("what"):
+        steps.append(f"Download: {first.get('what')}")
+    if files:
+        names = [PurePosixPath(f.path).name + (f" ({size_text(f.about_size)})" if f.about_size else "") for f in files]
+        folder = Path(root) / PurePosixPath(files[0].path).parent
+        steps.append(f"Put {'this file' if len(names) == 1 else 'these files'}, as downloaded, into {folder}: {', '.join(names[:8])}"
+                     + (f" and {len(names) - 8} more" if len(names) > 8 else ""))
+    else:
+        steps.append(f"Put the files, as downloaded, into {Path(root) / ds.path}")
+    if note := first.get("note"):
+        steps.append(f"Note: {note}")
+    return why, steps
+
+
+def not_there(source):
+    """Files a source setting needs that are on its folder's list but not there: a half-filled folder of tiles would go unnoticed."""
+    source = Path(source)
+    for root in source.parents:
+        if (root / LIST).is_file():
+            break
+    else:
+        return []
+    try:
+        datasets = read(root) or []
+    except Problem:
+        return []                                          # says so where it matters, when downloading
+    mine = source.relative_to(root).as_posix()
+    stem = mine[:-4] + "." if mine.lower().endswith(".shp") else None
+    return [f.path for ds in datasets for f in missing(root, ds)
+            if f.path == mine or f.path.startswith(mine + "/") or mine.startswith(f.path + "/") or (stem and f.path.startswith(stem))]
+
+
+# ---------------------------------------------------------------- download
+class Failed(Exception):
+    """This file can't be downloaded; trying again right away won't help."""
+
+
+class Stopped(Exception):
+    pass
+
+
+def _context():
+    ctx = ssl.create_default_context()
+    try:                                                   # Python on macOS may come without certificates of its own
+        import certifi
+        ctx.load_verify_locations(certifi.where())
+    except (ImportError, OSError):
+        pass
+    return ctx
+
+
+class Fetch:
+    """One run. The threads only write to `have` and `checking`, one entry per file; progress is put together from those."""
+
+    def __init__(self, root, datasets, say=print, event=lambda **what: None, at_once=AT_ONCE):
+        self.root, self.say, self.event, self.at_once = Path(root), say, event, at_once
+        self.jobs = [(ds, f) for ds in datasets for f in to_load(root, ds)]
+        self.datasets = list({id(ds): ds for ds, _ in self.jobs}.values())
+        by_hand = {f.path for ds in self.datasets for f in missing(root, ds) if f.by_hand}                      # these won't come now
+        self.files = {ds.path: [f for f in ds.files if f.path not in by_hand] for ds in self.datasets}
+        files = [f for fs in self.files.values() for f in fs]
+        self.have = {f.path: _size(self.root / f.path) or _size(part_of(root, f)) or 0 for f in files}
+        self.total = {f.path: f.about_size or _size(self.root / f.path) for f in files}
+        self.checking, self.errors = set(), {}
+        self.stopping = threading.Event()
+        self.context = _context()
+        self._past = deque([(time.monotonic(), sum(self.have.values()))])
+
+    def check_space(self):
+        need = sum(max(0, (f.about_size or 0) - self.have[f.path]) for _, f in self.jobs)
+        free = shutil.disk_usage(self.root).free
+        if need + SPARE_BYTES > free:
+            raise Problem(f"not enough room on the disk: {size_text(need)} to download, {size_text(free)} free")
+
+    def run(self):
+        """{dataset: what went wrong} of those that failed."""
+        self.check_space()
+        left = {ds.path: sum(d is ds for d, _ in self.jobs) for ds in self.datasets}
+        with ThreadPoolExecutor(self.at_once) as pool:
+            futures = {pool.submit(self._get, f): (ds, f) for ds, f in self.jobs}
+            waiting = set(futures)
+            try:
+                while waiting:
+                    done, waiting = wait(waiting, timeout=0.3, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        ds, f = futures[future]
+                        try:
+                            future.result()
+                        except Failed as e:
+                            self.errors.setdefault(ds.path, f"{PurePosixPath(f.path).name}: {e}")
+                            self.say(f"{f.path}: {e}")
+                        else:
+                            self.say(f"{f.path}: done ({size_text(self.have[f.path])})")
+                        left[ds.path] -= 1
+                        if not left[ds.path]:
+                            self.event(event="fetched", dataset=ds.path, error=self.errors.get(ds.path, ""))
+                    self.event(**self.progress())
+            except BaseException:                          # Ctrl+C: what is here already stays, for the next time
+                self.stopping.set()
+                for future in waiting:
+                    future.cancel()
+                raise
+        return self.errors
+
+    def progress(self):
+        now, done = time.monotonic(), sum(self.have.values())
+        if done < self._past[-1][1]:                       # a file was started all over
+            self._past.clear()
+        self._past.append((now, done))
+        while len(self._past) > 2 and now - self._past[0][0] > 8:
+            self._past.popleft()
+        seconds = now - self._past[0][0]
+
+        def total(files):
+            sizes = [self.total[f.path] for f in files]
+            return None if None in sizes else sum(sizes)
+        parts = {path: {"done": sum(self.have[f.path] for f in files), "total": total(files),
+                        "checking": any(f.path in self.checking for f in files)} for path, files in self.files.items()}
+        return {"event": "progress", "datasets": parts, "done": done, "total": total([f for files in self.files.values() for f in files]),
+                "rate": (done - self._past[0][1]) / seconds if seconds > 1 else None}
+
+    # ---------------------------------------------------------------- one file, in a thread
+    def _get(self, f):
+        target, part, origin = self.root / f.path, part_of(self.root, f), self.root / (f.path + ".part.from")
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            resumed = bool(_size(part))
+            self._load(f, part, origin)
+            if resumed and f.sha256 and self._sha256(f, part) != f.sha256:
+                part.unlink()                              # the first piece may have been from an older version: all of it again
+                resumed = False
+                self._load(f, part, origin)
+            if not resumed and f.sha256 and self._sha256(f, part) != f.sha256:
+                part.unlink()
+                raise Failed(f"what came is not the file on the list (another sha256). {self._renewed(f)}")
+            if target.exists():                            # put there by hand meanwhile
+                raise Failed("there is a file of that name now; it was left alone")
+            os.replace(part, target)
+            origin.unlink(missing_ok=True)
+        except OSError as e:
+            raise Failed(f"can't be written: {e}")
+        finally:
+            self.checking.discard(f.path)
+
+    def _renewed(self, f):
+        return f"Try again; if the publisher has a new version and you want it, delete the size and sha256 lines of {f.path} in {LIST}"
+
+    def _sha256(self, f, path):
+        self.checking.add(f.path)
+        h = hashlib.sha256()
+        with open(path, "rb") as fh:
+            while block := fh.read(1 << 22):
+                h.update(block)
+                if self.stopping.is_set():
+                    raise Stopped
+        self.checking.discard(f.path)
+        return h.hexdigest()
+
+    def _load(self, f, part, origin):
+        """Bring `part` to its full length, however many connections it takes."""
+        failures = 0
+        while True:
+            before = _size(part) or 0
+            try:
+                return self._connect(f, part, origin)
+            except urllib.error.HTTPError as e:
+                e.close()
+                if e.code == 416:                          # nothing after what is here: it was another version
+                    part.unlink(missing_ok=True)
+                elif e.code in (401, 403):
+                    raise Failed(f"the server turns programs away (error {e.code}): get it by hand")
+                elif e.code != 429 and e.code < 500:
+                    raise Failed(f"the server says: error {e.code}, {e.reason}" + (". The address may have changed" if e.code in (404, 410) else ""))
+                problem = f"error {e.code}, {e.reason}"
+            except (OSError, HTTPException) as e:          # urllib's errors are OSErrors, too
+                reason = getattr(e, "reason", None) or e
+                if isinstance(reason, ssl.SSLCertVerificationError):
+                    raise Failed(f"the server can't prove who it is ({reason.verify_message})")
+                if isinstance(e, PermissionError) or getattr(e, "errno", None) in (errno.ENOSPC, errno.EROFS):
+                    raise
+                problem = str(reason) or type(reason).__name__
+            failures = 1 if (_size(part) or 0) > before else failures + 1
+            if failures >= TRIES:
+                raise Failed(f"the connection failed {TRIES} times in a row ({problem}). What is here already is kept for the next time")
+            if self.stopping.wait(PAUSE_S * 2 ** (failures - 1)):
+                raise Stopped
+
+    def _connect(self, f, part, origin):
+        url, have = f.info["url"], _size(part) or 0
+        if f.size is not None and have > f.size:
+            have = 0
+        if have and have == f.size:
+            return
+        request = urllib.request.Request(url, headers={"User-Agent": CLIENT})
+        if have:
+            try:
+                was = json.loads(origin.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                was = {}
+            if was.get("url") == url and was.get("version"):
+                request.add_header("If-Range", was["version"])         # all of it again if it changed there
+            elif not f.sha256:
+                have = 0                                   # no telling whether the rest would fit
+            if have:
+                request.add_header("Range", f"bytes={have}-")
+        with urllib.request.urlopen(request, timeout=TIMEOUT_S, context=self.context if url.startswith("https") else None) as answer:
+            start = re.match(r"bytes (\d+)-", answer.headers.get("Content-Range", "")) if answer.status == 206 else None
+            if have and not (start and int(start[1]) == have):
+                if answer.status == 206:
+                    part.unlink()
+                    raise ConnectionError("the server sent another piece than asked for")
+                have = 0
+            kind = answer.headers.get_content_type()
+            if kind in PAGE_TYPES and not f.path.lower().endswith((".html", ".xml", ".json", ".geojson", ".gml", ".kml")):
+                raise Failed(f"the server sent a page or message ({kind}) instead of the file")
+            length = answer.headers.get("Content-Length")
+            total = have + int(length) if length else None
+            if f.size is not None and total not in (None, f.size):
+                raise Failed(f"the server's file has {total:,} bytes, the one on the list {f.size:,}. {self._renewed(f)}")
+            if total:
+                self.total[f.path] = total
+            tag = answer.headers.get("ETag", "")
+            version = tag if tag.startswith('"') else answer.headers.get("Last-Modified", "")
+            origin.write_text(json.dumps({"url": url, "version": version}), encoding="utf-8")
+            with open(part, "ab" if have else "wb") as out:
+                self.have[f.path] = have
+                while block := answer.read1(1 << 18):
+                    out.write(block)
+                    have += len(block)
+                    self.have[f.path] = have
+                    if self.stopping.is_set():
+                        raise Stopped
+        if total is not None and have < total:
+            raise ConnectionError("the connection was cut off")
+        if not have or (f.size is not None and have != f.size):
+            part.unlink()
+            raise Failed(f"the server sent {have:,} bytes" + (f", the file on the list has {f.size:,}. {self._renewed(f)}" if f.size is not None else ""))
+        self.total[f.path] = have
+
+
+# ---------------------------------------------------------------- command line
+def time_text(s):
+    s = int(s)
+    return f"{s} s" if s < 60 else f"{s // 60} min" if s < 3600 else f"{s // 3600} h {s % 3600 // 60:02d} min"
+
+
+def progress_text(p):
+    """'3.1 of 17.3 GB, 45 MB/s, 5 min left'"""
+    out = size_text(p["done"]) + (f" of {size_text(p['total'])}" if p["total"] else "")
+    if p["rate"]:
+        out += f", {size_text(int(p['rate']))}/s"
+        if p["total"] and p["done"] < p["total"]:
+            out += f", {time_text((p['total'] - p['done']) / p['rate'])} left"
+    return out
+
+
+def percent(p):
+    """Never 100 before it is."""
+    return int(100 * p["done"] / p["total"]) if p["total"] else None
+
+
+def _terminal_line(p):
+    def share(d):
+        return "checking" if d["checking"] else f"{percent(d)}%" if d["total"] else size_text(d["done"])
+    busy = [f"{name.rstrip('/').rsplit('/', 1)[-1][:24]} {share(d)}" for name, d in p["datasets"].items() if not d["total"] or d["done"] < d["total"] or d["checking"]]
+    return " | ".join([f"All: {progress_text(p)}" + (f" ({percent(p)}%)" if p["total"] else ""), *busy])
+
+
+def sources_folder(project):
+    p = Path(project)
+    return (p.parent if p.is_file() else p) / "sources"
+
+
+def main():
+    utf8_output()
+    ap = argparse.ArgumentParser(description="Download a project's source data, as listed in its sources/SOURCES.md.")
+    ap.add_argument("project", help="project folder, or a file in it")
+    ap.add_argument("--only", nargs="+", metavar="DATASET", help="only these (headings in SOURCES.md)")
+    ap.add_argument("--status", action="store_true", help="only say what is there; downloads nothing")
+    ap.add_argument("--at-once", type=int, default=AT_ONCE, help=f"files to download side by side (default {AT_ONCE})")
+    ap.add_argument("--events", action="store_true", help="also write the progress in a form the app can read")
+    a = ap.parse_args()
+    if a.at_once < 1:
+        ap.error("--at-once must be at least 1")
+    root = sources_folder(a.project)
+    datasets = read(root)
+    if datasets is None:
+        raise Problem(f"there is no list of sources: {root / LIST}")
+    if a.only:
+        unknown = set(a.only) - {ds.path for ds in datasets}
+        if unknown:
+            raise Problem(f"not in {LIST}: {', '.join(sorted(unknown))}. It has: {', '.join(ds.path for ds in datasets)}")
+        datasets = [ds for ds in datasets if ds.path in a.only]
+    if a.status:
+        for ds in datasets:
+            s = status(root, ds)
+            print(f"{ds.path}: {s['text']}" + (f" ({size_text(s['size'])})" if s["size"] else ""))
+        return
+
+    tty, width = sys.stdout.isatty() and not a.events, shutil.get_terminal_size().columns - 1
+
+    def say(text):
+        print(("\r" + " " * width + "\r" if tty else "") + text, flush=True)
+
+    def event(**what):
+        if a.events:
+            print("\x1e" + json.dumps(what), flush=True)   # as in prep_inputs.py
+        elif tty and what["event"] == "progress":
+            print("\r" + _terminal_line(what)[:width].ljust(width), end="", flush=True)
+
+    errors = {}
+    fetch = Fetch(root, datasets, say, event, a.at_once)
+    if fetch.jobs:
+        say(f"Downloading {len(fetch.jobs)} file{'s' if len(fetch.jobs) > 1 else ''} into {root}")
+        try:
+            errors = fetch.run()
+        except KeyboardInterrupt:
+            say("Stopped. The next run goes on from here.")
+            sys.exit(1)
+    for ds in datasets:
+        s = status(root, ds)
+        if s["state"] == "problem":
+            say(f"\n{ds.path}: {s['text']}. Move it away to have it downloaded again, or correct {LIST}")
+        elif todo := instructions(root, ds, ds.path in errors):
+            why, steps = todo
+            say(f"\n{ds.path}: to get by hand, because {why}" if ds.path not in errors else f"\n{ds.path}: {errors[ds.path]}\n  To get it by hand:")
+            for i, step in enumerate(steps, 1):
+                say(f"  {i}. {step}")
+    if errors:
+        sys.exit(1)
+    if all(status(root, ds)["state"] == "current" for ds in datasets):
+        say("All sources are there.")
+
+
+if __name__ == "__main__":
+    main()

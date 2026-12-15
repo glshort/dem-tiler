@@ -5,8 +5,10 @@ and can be made again; your own files (hand edits, the tile grid `alaska_tiles.g
 
 Format, for people and for the tiler: each `## ` heading is a path in this folder (a folder ends in `/`, and gives what its files have in
 common), followed by `- key: value` lines:
-- `url`: direct download. `page`: where to find it by hand. `login`: an account is needed (download it by hand).
-- `size` (bytes) and `sha256`: to check a download. `downloaded`: date.
+- `url`: direct download. `page`: where to find it by hand, what to look for there in brackets.
+- `login`: an account is needed, or `manual`: another reason why a program can't download it. The tiler then says how to get it by hand.
+- `size` (bytes) and `sha256`: to check a download. `varies`: why they may differ the next time; then they aren't checked.
+- `downloaded`: date.
 - `what`, `used by`, `licence`, `cite`, `note`: for people.
 
 ## arcticdem/arcticdem_mosaic_100m_v4.1.tar.gz
@@ -24,7 +26,16 @@ common), followed by `- key: value` lines:
 - downloaded: 2026-12-01
 - what: Alaska DNR coastline, "Alaska excluding small islands 1:63,360" (polygons)
 - used by: LAND_SOURCE, and through it the ocean border
-- note: the map service has no file to download: this is an export of its layer 0, kept as it was saved
+- manual: the map service has no file to download
+- note: export layer 0 of the service as a shapefile of this name (in QGIS: Layer > Add ArcGIS REST Server Layer, then Export); the .xml and .cpg files that were saved with ours aren't needed
+
+## Alaska_excluding_small_islands/Alaska_excluding_small_islands.shp
+
+## Alaska_excluding_small_islands/Alaska_excluding_small_islands.shx
+
+## Alaska_excluding_small_islands/Alaska_excluding_small_islands.dbf
+
+## Alaska_excluding_small_islands/Alaska_excluding_small_islands.prj
 
 ## canada/lpr_000b21a_e.zip
 - url: https://www12.statcan.gc.ca/census-recensement/2021/geo/sip-pis/boundary-limites/files-fichiers/lpr_000b21a_e.zip
@@ -33,7 +44,7 @@ common), followed by `- key: value` lines:
 - used by: UNMAPPED_SOURCE, with UNMAPPED_WHERE = "PRUID IN ('59', '60')" (British Columbia, Yukon)
 - licence: Statistics Canada Open Licence
 - downloaded: 2026-12-03
-- note: the site refuses scripted downloads: get it in a browser
+- manual: the site refuses scripted downloads
 - size: 133730024
 - sha256: d28bbb15d7b49e3d1828755a5f1b4ebcee699ad70efe8b0f1b902d29ebffd20b
 
