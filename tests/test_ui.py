@@ -222,7 +222,7 @@ def test_add_and_remove_stages(tmp_path):
         if p.has_stage(stage):
             p.remove_stage(stage)
         p.set(STAGE_RESULTS[stage][0], own)
-    for stage in ("mount_points", "layout_border"):
+    for stage in ("mount_points",):
         if not p.has_stage(stage):
             p.set(STAGE_RESULTS[stage][0], "", section="paths")
             p.add_stage(stage)
@@ -241,13 +241,12 @@ def test_add_and_remove_stages(tmp_path):
     for stage in in_use:
         p.remove_stage(stage)
     assert "stages 4 and 5" not in p._doc["prep"].as_string()
-    for stage in ("layout_border", "mount_points", "tile_grid", "water", "forest", "ocean_border", "unmapped", "ice", "crops", "all_veg"):
+    for stage in ("mount_points", "tile_grid", "water", "forest", "ocean_border", "unmapped", "ice", "crops", "all_veg"):
         p.add_stage(stage)
     p.save()
     with open(tmp_path / "prep.toml", "rb") as fh:
         saved = tomllib.load(fh)
-    assert list(saved) == ["general", "ocean_border", "land_mask", "unmapped", "dem", "all_veg", "forest", "crops", "ice", "water", "tile_grid", "mount_points",
-                           "layout_border"]
+    assert list(saved) == ["general", "ocean_border", "land_mask", "unmapped", "dem", "all_veg", "forest", "crops", "ice", "water", "tile_grid", "mount_points"]
     assert p.get("OCEAN_PATH") == "ocean_border.gpkg" and not p.tiler_uses("ocean_border")       # their own file stays until asked
     assert saved["water"]["WATER_SOURCE"] == "" and p.get("SURFACE_WATER_PATH") == "interim/water_mask.gpkg"
     p.set("SURFACE_ICE_PATH", "my_ice.gpkg")                         # someone's own file: not touched
@@ -372,8 +371,7 @@ def test_queue_runs_side_by_side_in_the_right_order(queue):
     tab.wait(lambda: tab.running)
     assert tab.going() == {"ocean_border"} and tab.items["dem"].text(1) == "in the queue, after Ocean border and Land mask and Unmapped land"
     tab.end("ocean_border")
-    assert tab.going() == {"land_mask", "tile_grid", "layout_border"}
-    tab.end("layout_border")
+    assert tab.going() == {"land_mask", "tile_grid"}
     tab.at_once.setValue(3)
     tab.end("land_mask")
     assert tab.going() == {"tile_grid", "unmapped", "all_veg"} and tab.progress_text.text() == "3 running, 6 waiting"
@@ -395,7 +393,7 @@ def test_an_error_only_stops_what_depends_on_it(queue):
     for name in ("ocean_border", "land_mask"):
         tab.end(name)
     tab.end("unmapped", ok=False)
-    assert "dem" not in tab._queue and tab.going() == {"tile_grid", "all_veg", "crops", "forest", "ice", "water", "layout_border"} and "DEM is left out" in tab.log.toPlainText()
+    assert "dem" not in tab._queue and tab.going() == {"tile_grid", "all_veg", "crops", "forest", "ice", "water"} and "DEM is left out" in tab.log.toPlainText()
     assert "stopped by an error" in tab.items["unmapped"].text(1)
     tab.run("unmapped")                                              # it can be tried again
     tab.run("dem")
@@ -598,7 +596,6 @@ def test_border_and_grid_are_made_unless_given(window, prep_tab, tmp_path):
     """A project with its own files uses them; the stages can take over, and a refined grid stays when it gets out of date."""
     tab, project = prep_tab, window.project
     assert tab.items["ocean_border"].text(1) == tab.items["tile_grid"].text(1) == "your own file"
-    project.set("OVERHANG_PATH", "")
     select(tab, "tile_grid")
     assert tab.fields["GRID_PATH"].edit.text() == "tiles.gpkg"
     tab.fields["GRID_PATH"].edit.setText("")
@@ -965,7 +962,7 @@ def test_what_is_up_to_date_is_asked_about(window, generate, monkeypatch):
 
 
 def test_layout_in_the_list(window, generate):
-    """Last in the list, not ticked by itself, and not to be had without its outline, which a prep stage makes."""
+    """Last in the list, not ticked by itself; its outline is the ocean border."""
     tab, project = generate, window.project
     tab.wait(lambda: not tab.preview.busy and tab.preview.grid)
     assert list(tab.items)[-1] == "layout" and "layout" not in tab.ticked and tab.tiles["layout"]["state"] == "new"
@@ -973,24 +970,6 @@ def test_layout_in_the_list(window, generate):
     assert tab.build_button.text() == "Build 4 tiles + layout"
     tab.tick(["layout"])
     assert tab.build_button.text() == "Build layout"
-    project.set("OVERHANG_PATH", "")
-    assert window.save()
-    tab.check()
-    tab.wait(tab.idle)
-    assert tab.items["layout"].isDisabled() and "Layout border" in tab.items["layout"].text(1) and tab.ticked == []
-    tab.all_button.click()
-    assert "layout" not in tab.ticked
-
-    window.tabs.setCurrentWidget(window.prep_tab)
-    select(window.prep_tab, "layout_border")
-    window.prep_tab.add_stage()
-    window.prep_tab.fields["LAYOUT_SETBACK_MM"].setValue(2)
-    assert window.save()
-    window.prep_tab.run("layout_border")
-    tab.wait(lambda: not window.prep_tab.running and window.prep_tab._check is None)
-    window.tabs.setCurrentWidget(tab)
-    tab.wait(tab.idle)
-    tab.tick(["layout"])
     tab.fields["TEMPLATES_HEIGHT_MM"].setValue(3)
     tab.build()
     tab.wait(tab.idle)

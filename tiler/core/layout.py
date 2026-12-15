@@ -322,7 +322,7 @@ def place_dovetails(cfg, grid, ocean_union, ov_geom, mount_points=(), each=iter)
         fit_zone = fit_zone.difference(_holes.buffer(cfg.DOVETAIL_EDGE_MARGIN_MM * cfg.MM_TO_M, join_style=1))
     shapely.prepare(fit_zone)
     # Where a shared edge ends for centering purposes: the edge is cut off at the solid border passed in
-    # (the ocean border for tiles, overhang border for templates). Not eroded: this is the true end of the edge.
+    # (the ocean border). Not eroded: this is the true end of the edge.
     solid_zone = ov_geom.intersection(ocean_union).buffer(0.02 * cfg.MM_TO_M)
     shapely.prepare(solid_zone)
 

@@ -191,7 +191,7 @@ def test_packed_file_with_several_choices(tmp_path):
 def test_area_of_a_bigger_file_is_the_border(tmp_path):
     """A map without a coast: one area picked out of a file of several (LAND_WHERE) is the border itself (OCEAN_MARGIN_MM = 0)."""
     from test_pipeline import load_config
-    cfg, prep = make_project(tmp_path, overrides={"paths": {"OCEAN_PATH": "interim/ocean_border.gpkg", "OVERHANG_PATH": "interim/ocean_border.gpkg"}})
+    cfg, prep = make_project(tmp_path, overrides={"paths": {"OCEAN_PATH": "interim/ocean_border.gpkg"}})
     cx, cy = CENTRE
     area, other = Point(cx, cy).buffer(11_000), box(cx + 11_000, cy - 5_000, cx + 30_000, cy + 5_000)
     gpd.GeoDataFrame({"code": ["IA", "NE"]}, geometry=[area, other], crs=CRS).to_crs(4326).to_file(tmp_path / "land_source.gpkg")

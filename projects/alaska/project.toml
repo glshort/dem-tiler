@@ -20,7 +20,6 @@ ALL_VEG_PATH = "interim/all_veg_mask.gpkg"   # built by prep_inputs.py; all vege
 FOREST_PATH = "interim/forest_mask.gpkg"   # built by prep_inputs.py; forest painted FOREST_FILAMENT over the all-vegetation layer (see [vegetation]); omit = none
 UNMAPPED_PATH = "interim/unmapped_mask.gpkg"   # built by prep_inputs.py; unmapped land (e.g. Canada): real DEM terrain, counts as land, painted UNMAPPED_FILAMENT (see [unmapped]); omit = none
 GRID_PATH = "alaska_tiles.gpkg"
-OVERHANG_PATH = "overhang_border.gpkg"   # used only by the mounting templates (tiles are bounded by OCEAN_PATH)
 #MOUNT_POINTS_PATH = "mount_points.gpkg"   # point layer: one mounting hole per point; omit = no mounting holes
 OUTPUT_FOLDER = "alaska_tiles"
 
@@ -203,7 +202,7 @@ BAMBU_TEMPLATE_3MF = "../../assets/bambu_template.3mf"   # optional (omit = none
 
 # ---------------------------------------------------------------- dovetail connectors (pockets open to the bed, one per shared tile edge)
 # A double-ended dovetail key ("bow-tie"): wide at both ends, narrowest at the seam, half in each tile.
-# Pockets are only placed where the whole pocket sits inside the ocean border (tiles) or the overhang border (templates),
+# Pockets are only placed where the whole pocket sits inside the ocean border,
 # at least DOVETAIL_EDGE_MARGIN_MM away from its edge.
 [dovetail]
 DOVETAIL_ENABLED = true
@@ -265,8 +264,8 @@ CUT_TOP_MM = 60.0                  # cutters reach this height (above any terrai
 
 
 # ---------------------------------------------------------------- mounting templates (separate 3MF, one tile per plate)
-# Each tile's grid cell clipped to overhang_border.gpkg and extruded straight up: plain vertical walls, no bevel, no chamfer,
-# no marks; the bow-tie pockets are cut straight through. ALWAYS uses overhang_border, even if you answer "n" to the overhang prompt. Oriented like the
+# Each tile's grid cell clipped to the ocean border and extruded straight up: plain vertical walls, no bevel, no chamfer,
+# no marks; the bow-tie pockets are cut straight through. Oriented like the
 # matching tile. Single colour, so no prime tower and no variable layer height; print settings come from the template 3MF below.
 [mounting_templates]
 #TEMPLATES_3MF = "alaska_tiles_templates.3mf"   # omit = skip the templates

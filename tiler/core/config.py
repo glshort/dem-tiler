@@ -37,11 +37,11 @@ OPTIONAL_KEYS = (                  # may be omitted in the file -> None (or the 
     "TARGET_PRINTER", "DUAL_X_MM", "OVERHANG_PATH",
 )
 PATH_KEYS = (                      # relative paths are resolved against the config file's folder
-    "DEM_PATH", "GRID_PATH", "OCEAN_PATH", "OVERHANG_PATH", "OUTPUT_FOLDER", "BAMBU_TEMPLATE_3MF",
+    "DEM_PATH", "GRID_PATH", "OCEAN_PATH", "OUTPUT_FOLDER", "BAMBU_TEMPLATE_3MF",
     "TEMPLATES_BAMBU_TEMPLATE_3MF", "MOUNT_POINTS_PATH", "SURFACE_ICE_PATH", "LAND_MASK_PATH", "SURFACE_WATER_PATH",
     "UNMAPPED_PATH", "ALL_VEG_PATH", "FOREST_PATH", "CROPS_PATH",
 )
-UNUSED_KEYS = ("COMBINED_3MF", "KEYS_PLATE_WIDTH_MM", "TEMPLATES_3MF")   # still accepted, but no longer do anything
+UNUSED_KEYS = ("COMBINED_3MF", "KEYS_PLATE_WIDTH_MM", "TEMPLATES_3MF", "OVERHANG_PATH")   # still accepted, but no longer do anything
 
 
 class Config:

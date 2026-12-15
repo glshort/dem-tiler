@@ -318,20 +318,18 @@ def test_layout(tmp_path, capsys):
     old = path.read_bytes()
     build(load_config(cfg), tiles=[LAYOUT])
     assert state()[2] == "current" and path.read_bytes() != old
-    key = re.search(r"(?m)^OVERHANG_PATH.*\n", text)[0]
-    cfg.write_text(text.replace(key, ""), encoding="utf-8")
+    cfg.write_text(re.sub(r'(?m)^MOUNT_POINTS_PATH = .*$', 'MOUNT_POINTS_PATH = "gone.gpkg"', text), encoding="utf-8")   # a file it needs is not there
     assert state()[2] == "unavailable"
-    with pytest.raises(SystemExit, match="layout_border"):
+    with pytest.raises(SystemExit, match="MOUNT_POINTS_PATH not found"):
         build(load_config(cfg), tiles=[LAYOUT])
 
 
 def test_holes_at_the_edge_of_the_layout(tmp_path, capsys):
-    """A warning for those too close to it and for those outside, only if there are holes."""
-    cfg, _ = project(tmp_path, overrides={"paths": {"OVERHANG_PATH": "inner.gpkg"}})
+    """A warning for those too close to its edge (the ocean border) and for those outside, only if there are holes."""
+    cfg, _ = project(tmp_path)
     c = load_config(cfg)
     ocean, mm = gpd.read_file(c.OCEAN_PATH), c.MM_TO_M
-    inner = ocean.buffer(-5 * mm)
-    inner.to_file(tmp_path / "inner.gpkg")
+    inner = ocean
     build(c, tiles=[LAYOUT])
     assert "mounting hole" not in capsys.readouterr().out
     x, _, _, _ = inner.total_bounds
@@ -347,14 +345,10 @@ def test_holes_at_the_edge_of_the_layout(tmp_path, capsys):
         assert n == 1 and f"1 mounting hole {what}" in out, (edge, out)
 
 
-def test_layout_border_and_tiles(tmp_path, capsys):
-    """The prep stage sets the outline back by so many mm on the print; tiles and layout in one run, each out of date on its own."""
-    cfg, prep = make_project(tmp_path, overrides={"paths": {"OVERHANG_PATH": "interim/layout_border.gpkg"}})
-    prep.write_text(prep.read_text(encoding="utf-8") + "\n[layout_border]\nLAYOUT_SETBACK_MM = 4.0\n", encoding="utf-8")
-    assert "Layout border 4 mm inside" in run("tiler.core.prep_inputs", prep)
+def test_layout_and_tiles(tmp_path, capsys):
+    """Tiles and layout in one run, each out of date on its own."""
+    cfg, prep = project(tmp_path)
     c = load_config(cfg)
-    inner, ocean = (gpd.read_file(p).union_all() for p in (c.OVERHANG_PATH, c.OCEAN_PATH))
-    assert inner.within(ocean) and inner.boundary.distance(ocean.boundary) == pytest.approx(4 * c.MM_TO_M, rel=1e-3)
     build(c, tiles=["1", LAYOUT])
     out = capsys.readouterr().out
     assert "1 built" in out and "Building the layout" in out and "FAILED" not in out, out
@@ -363,9 +357,6 @@ def test_layout_border_and_tiles(tmp_path, capsys):
     assert tile_states(cfg) == ["current", "new", "new", "new"]
     build(load_config(cfg))                                          # an old layout doesn't stop a run for the tiles
     assert tile_states(cfg) == ["current"] * 4
-    prep.write_text(prep.read_text(encoding="utf-8").replace("SETBACK_MM = 4.0", "SETBACK_MM = 500"), encoding="utf-8")
-    with pytest.raises(AssertionError, match="lower LAYOUT_SETBACK_MM"):
-        run("tiler.core.prep_inputs", prep, "--only", "layout_border")
 
 
 def test_moved_project_and_rebuild(tmp_path, capsys):
@@ -430,7 +421,7 @@ def test_status_changes_nothing_and_agrees_with_a_run(tmp_path):
     files = sorted(tmp_path.rglob("*"))
     waiting, new, off, problem, current = (("waiting", False), ("new", False), ("off", False), ("problem", False), ("current", False))
     assert states(prep) == {"land_mask": new, "unmapped": waiting, "dem": waiting, "all_veg": off, "crops": off, "forest": off, "ice": problem, "water": off,
-                            "ocean_border": off, "tile_grid": off, "mount_points": off, "layout_border": off}
+                            "ocean_border": off, "tile_grid": off, "mount_points": off}
     out = run("tiler.core.prep_inputs", prep, "--status")
     assert "Land mask: not run yet" in out and "DEM: waiting for Land mask" in out and "Glaciers: ICE_SOURCE is not set" in out
     assert sorted(tmp_path.rglob("*")) == files                       # no edits file, no interim folder
@@ -445,7 +436,7 @@ def test_status_changes_nothing_and_agrees_with_a_run(tmp_path):
     land.assign(geometry=land.buffer(-100)).to_file(mask, layer="land_mask", driver="GPKG")
     assert states(prep) | {"ice": None} == {"land_mask": ("current", True), "unmapped": ("outdated", False), "dem": ("outdated", False),
                                             "all_veg": off, "crops": off, "forest": off, "ice": None, "water": off,
-                                            "ocean_border": off, "tile_grid": off, "mount_points": off, "layout_border": off}
+                                            "ocean_border": off, "tile_grid": off, "mount_points": off}
     prep.write_text(prep.read_text(encoding="utf-8").replace("LAND_CLIP_PAD_KM = 20.0", "LAND_CLIP_PAD_KM = 10.0"), encoding="utf-8")
     assert states(prep)["land_mask"] == ("outdated", True)
     run("tiler.core.prep_inputs", prep, "--only", "land_mask", "--overwrite-edits-of", "land_mask")
