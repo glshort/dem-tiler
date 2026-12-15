@@ -9,6 +9,7 @@
 
 # ---------------------------------------------------------------- paths
 [paths]
+CROPS_PATH = "interim/crops_mask.gpkg"
 MOUNT_POINTS_PATH = "interim/mount_points.gpkg"
 DEM_PATH = "interim/dem.tif"           # built by prep_inputs.py (was the hand-made "Alaska_DEM_250m.tif")
 OCEAN_PATH = "interim/ocean_border.gpkg"
@@ -140,6 +141,7 @@ SURFACE_ICE_FILAMENT = 5           # glacier colour (required when SURFACE_ICE_P
 # Big triangles are cut along the outlines and every border is painted as a subdivision tree, like water and ice.
 # ALL_VEG_PATH / FOREST_PATH are set in [paths]; reprojected to CRS, invalid rings repaired, simplified by SIMPLIFY_MM.
 [vegetation]
+CROPS_FILAMENT = 7
 ALL_VEG_FILAMENT = 3
 FOREST_FILAMENT = 2
 
