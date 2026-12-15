@@ -55,6 +55,7 @@ from tiler.core.config import load_config as load_tiler_config
 from tiler.core.layout import EDGE_TOL_MM, grid_clip_box, load_outline, place_dovetails
 from tiler.core.mount_holes import place_holes
 from tiler.core import print_sizes
+from tiler.core import sources
 from tiler.core.dem_sources import dem_layers, files_in
 from tiler.core.common import parse_crs, crs_label, check_print_settings, print_scale, cell_size_m, map_extent_m, file_bytes_id, tile_id_column, tile_label, utf8_output
 
@@ -76,7 +77,7 @@ _OPTIONAL_STAGES = {"ocean_border": ("OCEAN_MARGIN_MM", "OCEAN_CLOSE_GAPS_MM", "
                     "forest": tuple(f"FOREST_{k}" for k in _COVER_NEEDED),
                     "ice": ("ICE_SOURCE",),
                     "water": ("WATER_SOURCE",)}
-_OPTIONAL = ("VERBOSE", "OCEAN_EDITS", "LAND_SOURCE_LAYER", "LAND_EDITS", "UNMAPPED_SOURCE_LAYER", "UNMAPPED_WHERE", "UNMAPPED_EASE_RATIO", "UNMAPPED_EASE_MAX_M",
+_OPTIONAL = ("VERBOSE", "OCEAN_EDITS", "LAND_SOURCE_LAYER", "LAND_WHERE", "LAND_EDITS", "UNMAPPED_SOURCE_LAYER", "UNMAPPED_WHERE", "UNMAPPED_EASE_RATIO", "UNMAPPED_EASE_MAX_M",
              "UNMAPPED_EDITS", "DEM_RES_M",
              "ALL_VEG_EDITS", "CROPS_EDITS", "FOREST_EDITS", "ICE_SOURCE_LAYER", "ICE_EDITS",
              "WATER_SOURCE_LAYER", "WATER_WHERE", "WATER_JOIN_BY", "WATER_EDITS",
@@ -289,6 +290,11 @@ def _file_stamp(p, exact=False):
     an ERDAS .img the .ige that holds its pixels, a gpkg the changes still in its -wal.
     Times are in whole seconds, because copying a project may round them; exact: as fine as the system keeps them."""
     p = Path(p)
+    packed = sources.stamp(p)
+    if packed:                                            # the packed file holds the sidecars too
+        return [packed if exact else (*packed[:2], packed[2] // 10**9)]
+    if p.is_dir():                                        # a folder of tiles
+        return [s for f in files_in(p) for s in _file_stamp(f, exact)]
     files = sorted(p.parent.glob(p.stem + ".*"), key=lambda f: f.name) if p.suffix.lower() == ".shp" else [p]
     wal = Path(str(p) + "-wal")
     if p.suffix.lower() == ".gpkg" and wal.exists() and wal.stat().st_size:
@@ -351,6 +357,16 @@ class Waiting(SystemExit):
     def __init__(self, text, stage):
         super().__init__(text)
         self.stage = stage
+
+
+def unpacked(C):
+    """Where packed sources are unpacked; see sources.py."""
+    return Path(C["INTERIM_FOLDER"]) / "unpacked"
+
+
+def source_path(C, key, kinds=sources.VECTORS):
+    """The path of a source to open, unpacked first if it is packed."""
+    return sources.local(C[key], unpacked(C), kinds, info)
 
 
 def need_source(C, key):
@@ -488,15 +504,12 @@ READ_FEATURES = 50_000             # polygons held in memory at a time while rea
 
 def read_union(path, crs, layer=None, where=None, touching=None, min_km2=0.0, in_blocks=False, join_by=None):
     """All polygons of a vector file, reprojected, repaired and dissolved into one geometry.
-    where: SQL filter on the attributes; touching: only features that intersect this geometry (in crs); min_km2: only features at least
+    layer: one layer's name, or a list of names (their features all count); where: SQL filter on the attributes; touching: only features that intersect this geometry (in crs); min_km2: only features at least
     this big; in_blocks: faster, but rings may start at another point, and the ocean border's smoothing depends on that (it moved by km).
     join_by: attribute that says which polygons belong together (a river's name or number): min_km2 counts for all of them as one.
     Returns (geometry, number of features used)."""
-    kept, areas, names, lines, start = [], [], [], 0, 0
-    while True:                                           # in portions: of a million lakes only the big ones are needed
-        gdf = gpd.read_file(path, skip_features=start, max_features=READ_FEATURES,
-                            **{k: v for k, v in (("layer", layer), ("where", where)) if v})
-        n, start = len(gdf), start + READ_FEATURES
+    kept, areas, names, lines = [], [], [], 0
+    for gdf, n in _portions(path, layer, where):        # in portions: of a million lakes only the big ones are needed
         gdf = gdf[gdf.geometry.notna() & ~gdf.geometry.is_empty]
         if gdf.crs is None:
             raise SystemExit(f"{path} has no CRS; set one in QGIS (Layer Properties -> Source) and save again")
@@ -512,8 +525,6 @@ def read_union(path, crs, layer=None, where=None, touching=None, min_km2=0.0, in
         elif min_km2 > 0:
             gdf = gdf[gdf.area >= min_km2 * 1e6]
         kept.append(np.array(gdf.geometry.values))
-        if n < READ_FEATURES:
-            break
     geoms = np.concatenate(kept)
     if areas:
         area, total = np.concatenate(areas), {}
@@ -527,21 +538,30 @@ def read_union(path, crs, layer=None, where=None, touching=None, min_km2=0.0, in
     return polys_only((union_in_blocks if in_blocks else shapely.union_all)(shapely.make_valid(geoms))), len(geoms)
 
 
+def _portions(path, layer, where):
+    """(features, number read) of a vector file, READ_FEATURES at a time. layer: a name, or a list of names whose features are all read."""
+    for one in (layer if isinstance(layer, list) else [layer]):
+        start = 0
+        while True:
+            gdf = gpd.read_file(path, skip_features=start, max_features=READ_FEATURES,
+                                **{k: v for k, v in (("layer", one), ("where", where)) if v})
+            n, start = len(gdf), start + READ_FEATURES
+            yield gdf, n
+            if n < READ_FEATURES:
+                break
+
+
 def read_lines(path, crs, layer=None, where=None, touching=None):
-    """All lines of a vector file, reprojected, as an array of single lines. where, touching: as in read_union."""
-    kept, start = [], 0
-    while True:
-        gdf = gpd.read_file(path, skip_features=start, max_features=READ_FEATURES,
-                            **{k: v for k, v in (("layer", layer), ("where", where)) if v})
-        n, start = len(gdf), start + READ_FEATURES
+    """All lines of a vector file, reprojected, as an array of single lines. layer, where, touching: as in read_union."""
+    kept = []
+    for gdf, n in _portions(path, layer, where):
         if gdf.crs is None:
             raise SystemExit(f"{path} has no CRS; set one in QGIS (Layer Properties -> Source) and save again")
         gdf = gdf[gdf.geometry.notna() & ~gdf.geometry.is_empty & gdf.geom_type.isin(LINE_TYPES)].to_crs(crs)
         if touching is not None:
             gdf = gdf[gdf.intersects(shapely.box(*touching.bounds))]
         kept.append(shapely.get_parts(shapely.force_2d(np.array(gdf.geometry.values, dtype=object))))
-        if n < READ_FEATURES:
-            return np.concatenate(kept)
+    return np.concatenate(kept)
 
 
 def connected(geoms):
@@ -676,13 +696,11 @@ def plan_ocean(C, create=False):
     need_source(C, "LAND_SOURCE")
     keys = _OPTIONAL_STAGES["ocean_border"]
     need_numbers(C, keys)
-    if C["OCEAN_MARGIN_MM"] == 0:
-        raise SystemExit("config: OCEAN_MARGIN_MM must be above 0")
     if type(C["OCEAN_SMOOTH_PASSES"]) is not int or C["OCEAN_SMOOTH_PASSES"] > 6:
         raise SystemExit("config: OCEAN_SMOOTH_PASSES must be a whole number from 0 to 6 (each pass doubles the points)")
     if not C["FIXED_SCALE"] and C["PRINT_SIZE_MM"] <= 2 * C["OCEAN_MARGIN_MM"]:
         raise SystemExit("config: PRINT_SIZE_MM must be more than twice OCEAN_MARGIN_MM")
-    params = {k: C[k] for k in (*keys, "LAND_SOURCE_LAYER", "PRINT_SIZE_MM", "PRINT_SIZE_AXIS", "FIXED_SCALE", "CRS_WKT")}
+    params = {k: C[k] for k in (*keys, "LAND_SOURCE_LAYER", "PRINT_SIZE_MM", "PRINT_SIZE_AXIS", "FIXED_SCALE", "CRS_WKT")} | _land_where(C)
     params["edits"] = edits_id(C, "OCEAN_EDITS", create)
     return Plan(stage_signature("ocean_border", OCEAN_VERSION, params, [C["LAND_SOURCE"]]), out, [out.with_name("ocean_border_debug.gpkg")])
 
@@ -699,9 +717,9 @@ def stage_ocean(C, force):
     out, (dbg,), crs = plan.out, plan.others, C["CRS"]
     info(f"Ocean border around the land in {os.path.basename(C['LAND_SOURCE'])}")
     with step("Reading and dissolving the land polygons"):
-        land, _ = read_union(C["LAND_SOURCE"], crs, C["LAND_SOURCE_LAYER"])
+        land, _ = read_union(source_path(C, "LAND_SOURCE"), crs, C["LAND_SOURCE_LAYER"], C["LAND_WHERE"])
     if land.is_empty:
-        raise SystemExit(f"there are no polygons in {C['LAND_SOURCE']}")
+        raise SystemExit(f"there are no polygons in {C['LAND_SOURCE']}" + (" that match LAND_WHERE" if C["LAND_WHERE"] else ""))
 
     def scale_of(g):
         if C["FIXED_SCALE"]:
@@ -711,7 +729,9 @@ def stage_ocean(C, force):
         return real * 1000.0 / (C["PRINT_SIZE_MM"] - 2 * C["OCEAN_MARGIN_MM"])
     with step("Drawing the outline"):
         scale = scale_of(land)
-        for _ in range(3):                                # again when far-off land is left out: the same print size then covers less
+        if C["OCEAN_MARGIN_MM"] == 0:                     # the land's own outline (a state, a country without a coast): all of it, as it is
+            line, report = land, {"straight": [], "dropped": []}
+        for _ in range(3 if C["OCEAN_MARGIN_MM"] else 0):                                # again when far-off land is left out: the same print size then covers less
             mm = scale / 1000.0
             line, report = map_outline(land, C["OCEAN_MARGIN_MM"] * mm, C["OCEAN_CLOSE_GAPS_MM"] * mm, C["OCEAN_SMOOTH_MM"] * mm,
                                        C["OCEAN_SMOOTH_PASSES"], C["OCEAN_STRAIGHT_MIN_MM"] * mm, 0.25 * mm, C["OCEAN_MIN_PART_PERCENT"] / 100.0)
@@ -725,7 +745,8 @@ def stage_ocean(C, force):
         straight = gpd.GeoDataFrame({"length_km": [g.length / 1000 for g in report["straight"]]}, geometry=report["straight"], crs=crs)
         write_layers(dbg, {"left_out": parts_gdf(report["dropped"], crs), "straight_edges": straight, "edits_added": parts_gdf(shapely.get_parts(added), crs),
                            "edits_removed": parts_gdf(shapely.get_parts(removed), crs)}, crs)
-    info(f"  {len(parts)} outline{'s' if len(parts) != 1 else ''}, {line.area / 1e6:,.0f} km2, about {C['OCEAN_MARGIN_MM'] * scale / 1e6:,.0f} km off the coast"
+    info(f"  {len(parts)} outline{'s' if len(parts) != 1 else ''}, {line.area / 1e6:,.0f} km2, "
+         + (f"about {C['OCEAN_MARGIN_MM'] * scale / 1e6:,.0f} km off the coast" if C["OCEAN_MARGIN_MM"] else "the land's own outline")
          + edits_note(added, removed))
     for g in report["straight"]:
         x0, y0, x1, y1 = g.bounds
@@ -743,11 +764,16 @@ def stage_ocean(C, force):
 LAND_VERSION = "land-mask-v2"
 
 
+def _land_where(C):
+    """In a signature only when set, so projects without it stay up to date."""
+    return {"LAND_WHERE": C["LAND_WHERE"]} if C["LAND_WHERE"] else {}
+
+
 def plan_land_mask(C, create=False):
     need_source(C, "LAND_SOURCE")
     need_ocean(C, "Land mask")
     own, made = ocean_input(C)
-    params = {k: C[k] for k in ("LAND_SOURCE_LAYER", "LAND_MIN_ISLAND_KM2", "LAND_FILL_HOLES_KM2", "LAND_CLIP_PAD_KM", "CRS_WKT")}
+    params = {k: C[k] for k in ("LAND_SOURCE_LAYER", "LAND_MIN_ISLAND_KM2", "LAND_FILL_HOLES_KM2", "LAND_CLIP_PAD_KM", "CRS_WKT")} | _land_where(C)
     params["edits"] = edits_id(C, "LAND_EDITS", create)
     folder = Path(C["INTERIM_FOLDER"])
     return Plan(stage_signature("land_mask", LAND_VERSION, params, [C["LAND_SOURCE"], *own], made),
@@ -762,7 +788,7 @@ def stage_land_mask(C, force):
     info(f"Land mask from {os.path.basename(C['LAND_SOURCE'])}")
     crs = C["CRS"]
     with step("Reading and dissolving the land polygons"):
-        land, n_src = read_union(C["LAND_SOURCE"], crs, C["LAND_SOURCE_LAYER"])
+        land, n_src = read_union(source_path(C, "LAND_SOURCE"), crs, C["LAND_SOURCE_LAYER"], C["LAND_WHERE"])
     with step("Clipping to the ocean border"):
         aoi = ocean_border(C).buffer(C["LAND_CLIP_PAD_KM"] * 1000.0, join_style=2)
         clipped = [p for p in shapely.get_parts(polys_only(shapely.difference(land, aoi))) if not p.is_empty]
@@ -842,7 +868,7 @@ def stage_unmapped(C, force):
     info(f"Unmapped land from {os.path.basename(C['UNMAPPED_SOURCE'])}")
     crs, border = C["CRS"], ocean_border(C)
     with step("Reading and dissolving the neighbouring land"):
-        near, n_src = read_union(C["UNMAPPED_SOURCE"], crs, C["UNMAPPED_SOURCE_LAYER"], C["UNMAPPED_WHERE"], touching=border)
+        near, n_src = read_union(source_path(C, "UNMAPPED_SOURCE"), crs, C["UNMAPPED_SOURCE_LAYER"], C["UNMAPPED_WHERE"], touching=border)
         near = polys_only(near.intersection(border))
     if near.is_empty:
         warn("no neighbouring land inside the ocean border: check UNMAPPED_SOURCE and UNMAPPED_WHERE")
@@ -981,7 +1007,7 @@ def stage_dem(C, force):
     info(f"DEM: {W:,} x {H:,} cells at {res:g} m ({res * 1000.0 / C['SCALE']:.3f} mm on the print, {C['RES_FROM']}) "
          f"from {len(C['DEM_SOURCES'])} source(s)")
 
-    layers = dem_layers(C["DEM_SOURCES"], ocean_border(C).bounds, rcrs, float(nd), info)
+    layers = dem_layers(C["DEM_SOURCES"], ocean_border(C).bounds, rcrs, float(nd), info, lambda f: sources.unpack(f, unpacked(C), info))
     # ---- 1) mosaic: every source warped onto the grid; the first source with data wins per cell
     windows = list(_windows(W, H))
     counts = [0] * len(layers)
@@ -1214,8 +1240,7 @@ def cover_raster(C, pre, path, force):
     x0, y0 = math.floor((x0 - pad) / res) * res, math.floor((y0 - pad) / res) * res
     W, H = math.ceil((x1 + pad - x0) / res), math.ceil((y1 + pad - y0) / res)
     transform = from_origin(x0, y0 + H * res, res, res)
-    src_path = C[f"{pre}_SOURCE"]
-    sig = stage_signature("cover", COVER_VERSION, {"classes": classes, "grid": [x0, y0, W, H, res], "crs": C["CRS_WKT"]}, [src_path])
+    sig = stage_signature("cover", COVER_VERSION, {"classes": classes, "grid": [x0, y0, W, H, res], "crs": C["CRS_WKT"]}, [C[f"{pre}_SOURCE"]])
     if path.exists() and not force:
         try:
             with rasterio.open(path) as src:
@@ -1224,6 +1249,12 @@ def cover_raster(C, pre, path, force):
                     return src.read(1), transform
         except rasterio.errors.RasterioIOError:
             pass                                          # damaged: made again
+    # a file, or tiles (a folder, a packed file) joined into one virtual raster
+    layers = dem_layers([C[f"{pre}_SOURCE"]], ocean_border(C).bounds, C["RIO_CRS"], -1.0, info, lambda f: sources.unpack(f, unpacked(C), info),
+                        heights=False)
+    if len(layers) > 1:
+        raise SystemExit(f"{pre}_SOURCE: its tiles don't fit together (another projection or cell size): {', '.join(l.label for l in layers)}")
+    src_path, keep = layers[0].path, layers[0].memory           # noqa: F841 (keeps the virtual raster alive)
     out = np.zeros((H, W), dtype=np.float32)
     found = set()
     windows, files = list(_windows(W, H, 1024)), PerThread(lambda: rasterio.open(src_path))
@@ -1231,7 +1262,7 @@ def cover_raster(C, pre, path, force):
         if src.crs is None:
             raise SystemExit(f"{src_path} has no CRS")
         if src.crs.is_projected and src.crs.linear_units in ("metre", "meter") and max(src.res) > res * 1.05:
-            warn(f"{os.path.basename(src_path)} has {max(src.res):g} m cells, coarser than {pre}_RES_M = {res:g}")
+            warn(f"{layers[0].label} has {max(src.res):g} m cells, coarser than {pre}_RES_M = {res:g}")
         cells = (1024 * res / max(src.res)) ** 2 if src.crs.is_projected else 1e8           # of the source in a window, about 10 bytes each
     threads = max(1, min(THREADS, int(2e9 / (10 * cells))))
 
@@ -1264,7 +1295,7 @@ def cover_raster(C, pre, path, force):
                 out[win.row_off:win.row_off + win.height, win.col_off:win.col_off + win.width] = part
     absent = [c for c in classes if c not in found]
     if absent:
-        warn(f"{pre}_CLASSES: {', '.join(map(str, absent))} not found in {os.path.basename(src_path)} on this map")
+        warn(f"{pre}_CLASSES: {', '.join(map(str, absent))} not found in {layers[0].label} on this map")
     tmp = str(path) + ".part.tif"
     with rasterio.open(tmp, "w", **_profile(transform, W, H, None, C["RIO_CRS"])) as dst:
         dst.write(out, 1)
@@ -1410,7 +1441,7 @@ def stage_ice(C, force):
     info(f"Glaciers from {os.path.basename(C['ICE_SOURCE'])}")
     info(size_note(C, "ICE_CLOSE_GAPS_M", "ICE_MIN_AREA_KM2"))
     with step("Reading and dissolving the glaciers"):
-        ice, n_src = read_union(C["ICE_SOURCE"], crs, C["ICE_SOURCE_LAYER"], touching=ocean_border(C), in_blocks=True)
+        ice, n_src = read_union(source_path(C, "ICE_SOURCE"), crs, C["ICE_SOURCE_LAYER"], touching=ocean_border(C), in_blocks=True)
     parts = [p for p in shapely.get_parts(ice) if not p.is_empty]
     if not parts:
         warn("no glaciers on this map: check ICE_SOURCE")
@@ -1470,7 +1501,7 @@ def plan_water(C, create=False):
 
 def river_lines(C, land):
     """The lines of WATER_LINES_SOURCE on land that belong to something long enough, and how many lines there were."""
-    lines = read_lines(C["WATER_LINES_SOURCE"], C["CRS"], C["WATER_LINES_SOURCE_LAYER"], C["WATER_LINES_WHERE"], touching=ocean_border(C))
+    lines = read_lines(source_path(C, "WATER_LINES_SOURCE"), C["CRS"], C["WATER_LINES_SOURCE_LAYER"], C["WATER_LINES_WHERE"], touching=ocean_border(C))
     n = len(lines)
     # a river comes in many pieces, from one confluence to the next: what counts is the length of everything that hangs together
     group = connected(lines)
@@ -1498,7 +1529,7 @@ def stage_water(C, force):
     with step("Reading and dissolving the lakes and rivers"):
         water, n_src, lines, n_lines = Polygon(), 0, [], 0
         if C["WATER_SOURCE"]:
-            water, n_src = read_union(C["WATER_SOURCE"], crs, C["WATER_SOURCE_LAYER"], C["WATER_WHERE"], touching=ocean_border(C),
+            water, n_src = read_union(source_path(C, "WATER_SOURCE"), crs, C["WATER_SOURCE_LAYER"], C["WATER_WHERE"], touching=ocean_border(C),
                                       min_km2=C["WATER_MIN_SOURCE_KM2"], in_blocks=True, join_by=C["WATER_JOIN_BY"])
             water = polys_only(shapely.force_2d(water))
     if C["WATER_SOURCE"] and water.is_empty:

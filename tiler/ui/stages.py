@@ -9,7 +9,7 @@ from tiler.core.print_sizes import SIZES, is_set
 class Setting(NamedTuple):
     key: str
     label: str
-    kind: str                      # vector, raster, rasters (a list), edits, text, number, whole, classes or one of CHOICES
+    kind: str                      # vector, raster, rasters (a list), edits, text, layers, number, whole, classes or one of CHOICES
     help: str = ""
     unit: str = ""
     zero: str = ""                 # what 0 means, shown instead of it
@@ -35,11 +35,12 @@ CHOICES = {"resampling": ("average", "bilinear", "cubic", "cubic_spline", "lancz
 
 
 def _layer(prefix):
-    return Setting(f"{prefix}_SOURCE_LAYER", "Layer", "text", "Name of the layer, for a file with several; empty = the first one")
+    return Setting(f"{prefix}_SOURCE_LAYER", "Layer", "layers",
+                   "Name of the layer, for a file with several; more than one: separate them with commas; empty = the first one")
 
 
-def _where(prefix):
-    return Setting(f"{prefix}_WHERE", "Filter", "text", "SQL filter on the attributes, e.g. kind IN ('Lake', 'River'); empty = everything")
+def _where(prefix, example=""):
+    return Setting(f"{prefix}_WHERE", "Filter", "text", example or "SQL filter on the attributes, e.g. kind IN ('Lake', 'River'); empty = everything")
 
 
 def _edits(prefix, more=""):
@@ -65,7 +66,7 @@ def shown(stage, project):
 
 
 def _cover(prefix):
-    return (Setting(f"{prefix}_SOURCE", "Land cover", "raster", "Raster with a class number in every cell"),
+    return (Setting(f"{prefix}_SOURCE", "Land cover", "raster", "Raster with a class number in every cell, or a folder of its tiles"),
             Setting(f"{prefix}_CLASSES", "Classes", "classes", "Numbers of the classes that count, separated by commas"),
             *_size(f"{prefix}_RES_M", "Cell size", "The land cover is averaged to cells of this size", "", 250),
             Setting(f"{prefix}_MIN_COVER", "Share of a cell", "number", "A cell counts when at least this share of it is covered (0.5 = half)",
@@ -83,7 +84,9 @@ STAGES = (
     Stage("ocean_border", "Ocean border", "The outline of the whole map: a smooth line around the land polygons of the land mask, which bridges bays "
           "and follows straight land borders exactly. You can change the result by hand. Sizes are on the print.",
           "ocean_border.gpkg", "ocean_border_debug.gpkg",
-          (Setting("OCEAN_MARGIN_MM", "Distance from the coast", "number", "", "mm"),
+          (Setting("OCEAN_MARGIN_MM", "Distance from the coast", "number",
+                   "None: the land's own outline is the border, as it is (a state, a country without a coast); the settings below are not used then",
+                   "mm", "none, the land's outline"),
            Setting("OCEAN_CLOSE_GAPS_MM", "Bridge bays", "number", "Bays and straits up to twice this wide are bridged", "mm", "none"),
            Setting("OCEAN_SMOOTH_MM", "Even out bends below", "number", "Smaller bends in the line disappear", "mm", "none"),
            Setting("OCEAN_SMOOTH_PASSES", "Smoothing passes", "whole", "Each pass rounds the corners and doubles the points", "", "none", maximum=6),
@@ -94,8 +97,8 @@ STAGES = (
            _edits("OCEAN")), after=(), own="OCEAN_PATH", meant_to_be_edited=True),
     Stage("land_mask", "Land mask", "What is land and what is sea: the land polygons, clipped to the ocean border.",
           "land_mask.gpkg", "land_mask_debug.gpkg",
-          (Setting("LAND_SOURCE", "Land polygons", "vector", "A coastline file"),
-           _layer("LAND"),
+          (Setting("LAND_SOURCE", "Land polygons", "vector", "A coastline file, or the area itself for a map without a coast"),
+           _layer("LAND"), _where("LAND", "SQL filter on the attributes, e.g. STUSPS = 'IA' for one state of a national file; empty = everything"),
            Setting("LAND_MIN_ISLAND_KM2", "Smallest island", "number", "Smaller islands are dropped", "km²", "keep all"),
            Setting("LAND_FILL_HOLES_KM2", "Fill holes below", "number", "Smaller holes (lagoons, lakes) are filled", "km²", "none"),
            Setting("LAND_CLIP_PAD_KM", "Margin", "number", "Land is kept up to this far outside the ocean border", "km"),
@@ -113,7 +116,8 @@ STAGES = (
            _edits("UNMAPPED", "The land mask still wins."))),
     Stage("dem", "DEM", "The terrain: the height rasters on one grid, 0 m at sea, holes on land filled.",
           "dem.tif", "dem_debug.gpkg",
-          (Setting("DEM_SOURCES", "Height rasters", "rasters", "Files, or folders of tiles (subfolders count too). The first one with data wins; the next ones fill its gaps"),
+          (Setting("DEM_SOURCES", "Height rasters", "rasters",
+                   "Files, or folders of tiles (subfolders and packed downloads in them count too). The first one with data wins; the next ones fill its gaps"),
            Setting("DEM_RES_M", "Cell size", "number", "Normally worked out from the print size and the nozzle", "m", "from the print size"),
            Setting("DEM_RESAMPLING", "Resampling", "resampling", "Average is best when the source is finer than the print"),
            Setting("DEM_FILL_MAX_DIST_KM", "Fill holes up to", "number", "Holes are filled up to this far from the nearest data", "km"),

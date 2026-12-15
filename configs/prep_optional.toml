@@ -11,10 +11,11 @@
 # A smooth line around the land in LAND_SOURCE: buffered out and partly back in, so bays and straits are bridged, then simplified and rounded.
 # Where the land ends in a long straight border (as Alaska does along 141 W), the line runs exactly parallel to it, with sharp corners.
 # Far-off islands are left out. All sizes are millimetres on the print, so they suit any map. LAND_EDITS are not used here.
-# Leave out this section to use a border of your own (OCEAN_PATH in project.toml).
+# OCEAN_MARGIN_MM = 0: the border is the land's own outline, all of it, with nothing else done (a state or a country without a coast; then
+# LAND_SOURCE is the area itself, LAND_WHERE can pick it out of a bigger file). Leave out this section to use a border of your own (OCEAN_PATH in project.toml).
 # Output: interim/ocean_border.gpkg, interim/ocean_border_debug.gpkg (what was left out, the straight edges).
 [ocean_border]
-OCEAN_MARGIN_MM = 20.0             # from the coast to the border
+OCEAN_MARGIN_MM = 20.0             # from the coast to the border; 0 = the land's outline is the border (the other settings here are not used then)
 OCEAN_CLOSE_GAPS_MM = 55.0         # bays and straits up to twice this wide are bridged; 0 = none
 OCEAN_SMOOTH_MM = 5.0              # bends smaller than this are evened out; 0 = none
 OCEAN_SMOOTH_PASSES = 4            # corner rounding passes (Chaikin); each one doubles the number of points; 0 = none
@@ -52,7 +53,7 @@ UNMAPPED_EDITS = "unmapped_edits.gpkg"   # your own changes, like LAND_EDITS. Th
 # NLCD classes: 41 deciduous, 42 evergreen, 43 mixed forest, 90 woody wetlands; 51 dwarf scrub, 52 shrub, 71 grassland, 72 sedge, 74 moss,
 # 95 herbaceous wetlands; 81 pasture, 82 crops, 21 developed open space. Not vegetation: 11 water, 12 ice, 22-24 developed, 31 barren.
 [all_veg]
-ALL_VEG_SOURCE = ""                # land cover raster
+ALL_VEG_SOURCE = ""                # land cover raster, or a folder of its tiles
 ALL_VEG_CLASSES = [21, 41, 42, 43, 51, 52, 71, 72, 74, 81, 82, 90, 95]
 ALL_VEG_RES_MM = ""                # cell size the land cover is averaged to (mm; 0.13)
 ALL_VEG_MIN_COVER = 0.5            # a cell counts when at least this share of it is covered
@@ -70,7 +71,7 @@ ALL_VEG_EDITS = "all_veg_edits.gpkg"   # your own changes, like LAND_EDITS. Noth
 # Output: interim/forest_mask.gpkg, interim/forest_mask_debug.gpkg. Leave out this section if the map doesn't need this layer.
 # NLCD classes: 41 deciduous, 42 evergreen, 43 mixed forest, 90 woody wetlands.
 [forest]
-FOREST_SOURCE = ""                 # land cover raster
+FOREST_SOURCE = ""                 # land cover raster, or a folder of its tiles
 FOREST_CLASSES = [41, 42, 43, 90]
 FOREST_RES_MM = ""                 # cell size the land cover is averaged to (mm; 0.08)
 FOREST_MIN_COVER = 0.5             # a cell counts when at least this share of it is covered
@@ -89,7 +90,7 @@ FOREST_EDITS = "forest_edits.gpkg" # your own changes, like LAND_EDITS. Nothing 
 # Output: interim/crops_mask.gpkg, interim/crops_mask_debug.gpkg. Leave out this section if the map doesn't need this layer.
 # NLCD classes: 81 pasture and hay, 82 cultivated crops. ESA WorldCover: 40 cropland.
 [crops]
-CROPS_SOURCE = ""                  # land cover raster
+CROPS_SOURCE = ""                  # land cover raster, or a folder of its tiles
 CROPS_CLASSES = [81, 82]
 CROPS_RES_MM = ""                  # cell size the land cover is averaged to (mm; 0.13)
 CROPS_MIN_COVER = 0.5             # a cell counts when at least this share of it is covered
@@ -124,7 +125,7 @@ ICE_EDITS = "ice_edits.gpkg"       # your own changes, like LAND_EDITS. Nothing 
 # Output: interim/water_mask.gpkg, interim/water_mask_debug.gpkg (source water on land, dropped pieces, filled islands).
 [water]
 WATER_SOURCE = ""                  # lake and river polygons; "" if you only have rivers drawn as lines
-# WATER_SOURCE_LAYER = ""          # layer name inside a multi-layer gpkg; omit = first layer
+# WATER_SOURCE_LAYER = ""          # layer name inside a multi-layer gpkg, or a list of them (["NHDWaterbody", "NHDArea"]); omit = first layer
 # WATER_WHERE = ""                 # SQL filter on the attributes, e.g. "kind IN ('Lake', 'River')"; omit = every feature
 WATER_MIN_SOURCE_MM2 = ""          # only source polygons at least this big (mm2; 4.4); 0 = all
 WATER_JOIN_BY = ""                 # attribute with a river's name or number: polygons that share it count as one for that size; "" = each for itself

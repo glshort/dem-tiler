@@ -3,6 +3,9 @@
 # Prep configuration (tiler/core/prep_inputs.py): rebuilds the tiler's input layers from the raw source data.
 #
 # - Relative paths are resolved against THIS file's folder.
+# - Sources can stay packed as they were downloaded: a path can name a .zip or .tar.gz (it must then hold one file of the kind needed, or a
+#   folder of tiles), or a file inside one, like "sources/states.zip/states.shp". They are unpacked once, into INTERIM_FOLDER/unpacked.
+#   Keep the downloads in sources/ as they came, and note where they came from in sources/SOURCES.md.
 # - The projection (CRS), print size, nozzle, OCEAN_PATH and NODATA are read from the tiler's config (BUILD_CONFIG), so they are
 #   set in one place only. The DEM cell size follows from them: CELL_NOZZLE_RATIO x NOZZLE_MM on the print.
 # - Every stage writes its result to INTERIM_FOLDER, plus a *_debug.gpkg with what it changed, so you can inspect it in QGIS.
@@ -29,6 +32,7 @@ VERBOSE = false
 [land_mask]
 LAND_SOURCE = ""                   # land polygons (a coastline file)
 # LAND_SOURCE_LAYER = ""           # layer name inside a multi-layer gpkg; omit = first layer
+# LAND_WHERE = ""                  # SQL filter on the attributes, e.g. "STUSPS = 'IA'" for one state of a national file; omit = every feature
 LAND_MIN_ISLAND_KM2 = 0.0          # drop land polygons smaller than this (km2); 0 = keep all
 LAND_FILL_HOLES_KM2 = 0.0          # fill holes (lagoons, lakes cut out of the coastline) smaller than this (km2); 0 = keep all holes
 LAND_CLIP_PAD_KM = 20.0            # clip to the ocean border grown by this much (the tiler never looks further out)
@@ -45,7 +49,7 @@ LAND_EDITS = "land_mask_edits.gpkg"   # your own changes, applied on every run: 
 #    DEM_FILL_MAX_DIST_KM. Cells farther than that from any data stay empty and are reported.
 # Output: interim/dem_mosaic.tif (after step 1), interim/dem.tif (finished), interim/dem_debug.gpkg (filled / still empty areas).
 [dem]
-DEM_SOURCES = []   # first = highest priority; each a raster file or a folder of tiles (subfolders count too)
+DEM_SOURCES = []   # first = highest priority; each a raster file, or a folder of tiles (subfolders and packed files in it count too)
 # DEM_RES_M = 500.0                # fixed output cell size (m); omit = from the print size and nozzle in project.toml (the usual way)
 DEM_RESAMPLING = "average"         # average (best when coarsening), bilinear, cubic, nearest, ...
 DEM_FILL_MAX_DIST_KM = 25.0        # fill holes up to this far from the nearest data

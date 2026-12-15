@@ -1,7 +1,8 @@
-"""Height rasters for the DEM stage: single files, and folders of tiles as most agencies hand them out.
+﻿"""Height rasters for the DEM stage: single files, and folders of tiles as most agencies hand them out.
 
 The tiles of a folder that fit together (same projection and cell size) are joined into one virtual raster first. Warped one by one, every
-tile would leave a seam: a cell of the print that lies across two of them would only see one."""
+tile would leave a seam: a cell of the print that lies across two of them would only see one. Land cover comes in tiles too (heights=False).
+Packed downloads (.zip, .tar.gz) count as folders: `unpack` turns one into the folder it was unpacked into."""
 import os
 from pathlib import Path
 from typing import NamedTuple
@@ -10,6 +11,8 @@ from xml.sax.saxutils import escape, quoteattr
 import rasterio
 from rasterio.io import MemoryFile
 from rasterio.warp import transform_bounds
+
+from tiler.core.sources import is_packed, split
 
 SUFFIXES = {".tif", ".tiff", ".img", ".hgt", ".dt0", ".dt1", ".dt2", ".bil", ".flt", ".asc", ".jp2", ".vrt"}
 ESRI_GRID = "w001001.adf"              # an Esri grid is a folder; this is the file with its cells
@@ -23,17 +26,26 @@ class Layer(NamedTuple):
     memory: object = None              # keeps that one alive
 
 
-def files_in(source):
-    """The raster files of a source, sorted by name: the file itself, or everything in a folder and its subfolders."""
+def files_in(source, unpack=None):
+    """The raster files of a source, sorted by name: the file itself, or everything in a folder and its subfolders. Packed files count as
+    folders; without `unpack` they are listed as they are (enough to tell whether anything changed)."""
     p = Path(source)
+    packed, inner = split(p)
+    if packed is not None and not inner:
+        return [str(p)] if unpack is None else files_in(unpack(p), unpack)
     if not p.is_dir():
         return [str(p)]                # also if it is not there: the caller says so
     every = [f for f in p.rglob("*") if f.is_file()]
     found = [f for f in every if f.suffix.lower() in SUFFIXES or f.name.lower() == ESRI_GRID]
     found = [f for f in found if f.suffix.lower() != ".vrt"] or found          # usually an index of the tiles next to it
+    packs = [f for f in every if is_packed(f)]
+    if packs and unpack is not None:
+        found += [Path(g) for f in packs for g in files_in(unpack(f), unpack)]
+    elif packs:
+        found += packs
     if not found:
-        zips = sum(f.suffix.lower() in (".zip", ".gz", ".tgz", ".7z") for f in every)
-        raise SystemExit(f"no height rasters in {p}" + (f", only {zips} packed files (.zip and the like): unpack them first" if zips else ""))
+        other = sum(f.suffix.lower() in (".7z", ".rar", ".gz") for f in every)
+        raise SystemExit(f"no rasters in {p}" + (f", only {other} packed files of a kind this can't unpack (.7z, .rar): unpack them first" if other else ""))
     return [str(f) for f in sorted(found, key=lambda f: (f.name.lower(), str(f)))]
 
 
@@ -80,14 +92,14 @@ def _join(tiles, nodata):
     return MemoryFile("".join(out).encode("utf-8"), ext=".vrt")
 
 
-_GDAL_TYPES = {"int8": "Int8", "int16": "Int16", "uint16": "UInt16", "int32": "Int32", "uint32": "UInt32", "float32": "Float32", "float64": "Float64"}
+_GDAL_TYPES = {"uint8": "Byte", "int8": "Int8", "int16": "Int16", "uint16": "UInt16", "int32": "Int32", "uint32": "UInt32", "float32": "Float32", "float64": "Float64"}
 
 
-def _folder_layers(folder, bounds, crs, nodata, info):
+def _folder_layers(folder, bounds, crs, nodata, info, unpack, heights):
     name, groups, off_map, left_out = os.path.basename(os.path.normpath(folder)), {}, 0, []
-    files = files_in(folder)
+    files = files_in(folder, unpack)
     for path in files:
-        if Path(path).stem.lower().endswith(NOT_HEIGHTS):
+        if heights and Path(path).stem.lower().endswith(NOT_HEIGHTS):
             left_out.append(path)
             continue
         try:
@@ -95,7 +107,7 @@ def _folder_layers(folder, bounds, crs, nodata, info):
         except rasterio.errors.RasterioIOError as e:
             raise SystemExit(f"{path} can't be read: {e}. Download it again, or take it out of the folder")
         with src:
-            if src.count > 1 or src.dtypes[0] not in _GDAL_TYPES:              # a picture or a mask
+            if src.count > 1 or src.dtypes[0] not in _GDAL_TYPES or (heights and src.dtypes[0] == "uint8"):     # a picture or a mask
                 left_out.append(path)
                 continue
             if src.crs is None:
@@ -112,7 +124,7 @@ def _folder_layers(folder, bounds, crs, nodata, info):
                                                "metres": _metres(src)})
     used = sum(map(len, groups.values()))
     info(f"  {name}: {used:,} of {len(files):,} rasters are on the map" + (f", {off_map:,} are not" if off_map else "")
-         + (f"; left out {len(left_out):,} that hold no heights ({', '.join(os.path.basename(p) for p in left_out[:3])}{', ...' if len(left_out) > 3 else ''})"
+         + (f"; left out {len(left_out):,} that hold no {'heights' if heights else 'classes'} ({', '.join(os.path.basename(p) for p in left_out[:3])}{', ...' if len(left_out) > 3 else ''})"
             if left_out else ""))
     layers = []
     for tiles in sorted(groups.values(), key=lambda g: g[0]["metres"]):        # the finest first; within a group a later name (often a date) wins
@@ -124,11 +136,21 @@ def _folder_layers(folder, bounds, crs, nodata, info):
     return layers
 
 
-def dem_layers(sources, bounds, crs, nodata, info):
-    """What to read, the first with data wins. bounds: of the map, in crs."""
+def dem_layers(sources, bounds, crs, nodata, info, unpack, heights=True):
+    """What to read, the first with data wins. bounds: of the map, in crs. unpack(packed file) -> the folder it was unpacked into."""
     layers = []
     for s in sources:
-        layers += _folder_layers(s, bounds, crs, nodata, info) if os.path.isdir(s) else [Layer(os.path.basename(s), s)]
+        packed, inner = split(s)
+        if packed is not None and inner:
+            path = str(unpack(packed) / inner)
+            if not os.path.isdir(path):
+                layers.append(Layer(f"{packed.name}/{inner}", path))
+                continue
+            s = path
+        if os.path.isdir(s) or packed is not None:
+            layers += _folder_layers(s, bounds, crs, nodata, info, unpack, heights)
+        else:
+            layers.append(Layer(os.path.basename(s), s))
     if not layers:
         raise SystemExit("none of the height rasters in DEM_SOURCES is on this map")
     return layers

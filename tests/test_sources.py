@@ -1,4 +1,7 @@
-"""Source data as it is handed out around the world: heights in folders of tiles, rivers as lines, rivers cut into pieces."""
+"""Source data as it is handed out around the world: heights in folders of tiles, rivers as lines, rivers cut into pieces, packed downloads."""
+import tarfile
+import zipfile
+
 import geopandas as gpd
 import numpy as np
 import pytest
@@ -6,7 +9,7 @@ import rasterio
 import shapely
 from rasterio.transform import from_origin
 from rasterio.warp import Resampling, calculate_default_transform, reproject
-from shapely.geometry import LineString, box
+from shapely.geometry import LineString, Point, box
 
 from synthetic import CENTRE, CRS, make_project
 from test_pipeline import run
@@ -82,9 +85,10 @@ def test_tiles_in_several_projections(tmp_path):
 
 
 def test_folders_without_heights(tmp_path):
-    (tmp_path / "a.zip").write_bytes(b"")
-    with pytest.raises(SystemExit, match="unpack"):
+    (tmp_path / "a.7z").write_bytes(b"")
+    with pytest.raises(SystemExit, match="unpack them first"):
         files_in(tmp_path)
+    (tmp_path / "a.7z").unlink()
     (tmp_path / "grid").mkdir()
     for name in ("b.tif", "A.hgt", "b.tif.aux.xml", "index.vrt", "grid/w001001.adf", "grid/hdr.adf"):
         (tmp_path / name).write_bytes(b"")
@@ -121,3 +125,93 @@ def test_polygons_that_belong_together(tmp_path, capsys):
     gpd.GeoDataFrame(geometry=[LineString([(0, 0), (9, 9)])], crs=CRS).to_file(path)
     prep_core.read_union(path, CRS)
     assert "1 lines in w.gpkg are not used" in capsys.readouterr().out
+
+
+def packed(path, files, inner=""):
+    """A zip, or a tar.gz, of these files, in a folder `inner` inside it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.name.endswith(".zip"):
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+            for f in files:
+                z.write(f, f"{inner}{f.name}")
+    else:
+        with tarfile.open(path, "w:gz") as tar:
+            for f in files:
+                tar.add(f, f"{inner}{f.name}")
+
+
+def test_packed_downloads_give_the_same_results(tmp_path):
+    """Every source packed as it might come: the results are the same, unpacked once; a changed download is noticed."""
+    _, prep = make_project(tmp_path, variant="veg")
+    run("tiler.core.prep_inputs", prep)
+    interim = tmp_path / "interim"
+    before = {n: gpd.read_file(interim / f"{n}_mask.gpkg").union_all() for n in ("land", "all_veg", "forest", "ice", "water")}
+    whole = dem(tmp_path)
+    src = tmp_path / "sources"
+    packed(src / "land.zip", [tmp_path / "land_source.gpkg"], "land/")
+    packed(src / "lakes.zip", [tmp_path / "lakes.gpkg", tmp_path / "glaciers.gpkg"])
+    packed(src / "heights.tar.gz", [tmp_path / "dem_source.tif"], "dem/")
+    tiles = tmp_path / "cover_tiles"
+    cut_into_tiles(tmp_path / "land_cover.tif", tiles, 70)                           # land cover in tiles, the tiles packed one by one
+    for i, f in enumerate(sorted(tiles.rglob("*.tif"))):
+        packed(src / "cover" / f"part{i}.zip", [f])
+    set_line(prep, "LAND_SOURCE", '"sources/land.zip"')                               # the one vector file in it
+    set_line(prep, "WATER_SOURCE", '"sources/lakes.zip/lakes.gpkg"')                  # two in it: named
+    set_line(prep, "ICE_SOURCE", '"sources/lakes.zip/glaciers.gpkg"')
+    set_line(prep, "DEM_SOURCES", '["sources/heights.tar.gz"]')
+    for key in ("ALL_VEG_SOURCE", "FOREST_SOURCE"):
+        set_line(prep, key, '"sources/cover"')
+    for f in (tmp_path / "land_source.gpkg", tmp_path / "lakes.gpkg", tmp_path / "glaciers.gpkg", tmp_path / "dem_source.tif", tmp_path / "land_cover.tif"):
+        f.unlink()
+    out = run("tiler.core.prep_inputs", prep, "--force")
+    assert out.count("unpacking") == 3 + len(list((src / "cover").iterdir())), out
+    assert np.array_equal(dem(tmp_path), whole)
+    for n, g in before.items():
+        assert gpd.read_file(interim / f"{n}_mask.gpkg").union_all().symmetric_difference(g).area < 1, n
+    again = run("tiler.core.prep_inputs", prep)
+    assert "unpacking" not in again and "out of date" not in run("tiler.core.prep_inputs", prep, "--status")
+    packed(src / "land.zip", [tmp_path / "interim" / "land_mask.gpkg"], "land/")    # a new download
+    status = run("tiler.core.prep_inputs", prep, "--status")
+    assert "Land mask: out of date" in status, status
+
+
+def test_packed_file_with_several_choices(tmp_path):
+    a, b = tmp_path / "a.gpkg", tmp_path / "b.gpkg"
+    for f in (a, b):
+        gpd.GeoDataFrame(geometry=[box(0, 0, 1, 1)], crs=CRS).to_file(f)
+    packed(tmp_path / "x.zip", [a, b])
+    from tiler.core.sources import local
+    with pytest.raises(SystemExit, match="holds 2 files.*x.zip/a.gpkg"):
+        local(tmp_path / "x.zip", tmp_path / "unpacked")
+    assert local(tmp_path / "x.zip" / "b.gpkg", tmp_path / "unpacked").endswith("b.gpkg")
+    with pytest.raises(SystemExit, match="holds no c.gpkg"):
+        local(tmp_path / "x.zip" / "c.gpkg", tmp_path / "unpacked")
+
+
+def test_area_of_a_bigger_file_is_the_border(tmp_path):
+    """A map without a coast: one area picked out of a file of several (LAND_WHERE) is the border itself (OCEAN_MARGIN_MM = 0)."""
+    from test_pipeline import load_config
+    cfg, prep = make_project(tmp_path, overrides={"paths": {"OCEAN_PATH": "interim/ocean_border.gpkg", "OVERHANG_PATH": "interim/ocean_border.gpkg"}})
+    cx, cy = CENTRE
+    area, other = Point(cx, cy).buffer(11_000), box(cx + 11_000, cy - 5_000, cx + 30_000, cy + 5_000)
+    gpd.GeoDataFrame({"code": ["IA", "NE"]}, geometry=[area, other], crs=CRS).to_crs(4326).to_file(tmp_path / "land_source.gpkg")
+    set_line(prep, "LAND_SOURCE", '"land_source.gpkg"\nLAND_WHERE = "code = \'IA\'"')
+    prep.write_text(prep.read_text(encoding="utf-8") + "\n[ocean_border]\nOCEAN_MARGIN_MM = 0\nOCEAN_CLOSE_GAPS_MM = 55.0\nOCEAN_SMOOTH_MM = 5.0\n"
+                    "OCEAN_SMOOTH_PASSES = 4\nOCEAN_STRAIGHT_MIN_MM = 60.0\nOCEAN_MIN_PART_PERCENT = 5.0\n", encoding="utf-8")
+    out = run("tiler.core.prep_inputs", prep)
+    border = gpd.read_file(tmp_path / "interim" / "ocean_border.gpkg").union_all()
+    land = gpd.read_file(tmp_path / "interim" / "land_mask.gpkg").union_all()
+    assert "the land's own outline" in out and border.symmetric_difference(area).area < 1e-3 * area.area
+    assert land.symmetric_difference(border).area < 1
+    x0, _, x1, _ = border.bounds
+    assert (x1 - x0) / load_config(cfg).MM_TO_M == pytest.approx(80)               # all of the print size: no margin
+    assert "Land mask: up to date" in run("tiler.core.prep_inputs", prep)
+
+
+def test_several_layers(tmp_path):
+    """Lakes in one layer, rivers in another (as in NHD): both are read, with one filter for the two."""
+    path = tmp_path / "nhd.gpkg"
+    gpd.GeoDataFrame({"FType": [390, 466]}, geometry=[box(0, 0, 1_000, 1_000), box(5_000, 0, 6_000, 1_000)], crs=CRS).to_file(path, layer="Waterbody")
+    gpd.GeoDataFrame({"FType": [460]}, geometry=[box(2_000, 0, 3_000, 1_000)], crs=CRS).to_file(path, layer="Area")
+    g, n = prep_core.read_union(path, CRS, ["Waterbody", "Area"], "FType IN (390, 460)")
+    assert n == 2 and g.area == pytest.approx(2e6)

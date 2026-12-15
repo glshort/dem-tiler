@@ -4,9 +4,10 @@ from PySide6.QtWidgets import (QComboBox, QDoubleSpinBox, QFileDialog, QFormLayo
                                QVBoxLayout, QWidget)
 
 from tiler.core.common import crs_label, parse_crs
+from tiler.core.sources import split
 from tiler.ui.printers import PRINTERS, current_printer, template_printer
 
-VECTOR_FILTER = "Vector layers (*.gpkg *.shp *.geojson);;All files (*)"
+VECTOR_FILTER = "Vector layers (*.gpkg *.shp *.geojson);;Packed downloads (*.zip *.tar *.gz *.tgz);;All files (*)"
 AXES = (("long", "longer side"), ("width", "width (east-west)"), ("height", "height (north-south)"))
 
 
@@ -47,7 +48,8 @@ class PathField(QWidget):
 
     def _check(self):
         path = self.project.to_path(self.edit.text().strip()) if self.project else None
-        self.note.setText("" if path is None or path.is_file() else self.missing)
+        there = path is None or path.is_file() or path.is_dir() or split(path)[0] is not None      # a folder of tiles; a file in a packed download
+        self.note.setText("" if there else self.missing)
 
 
 class ProjectTab(QWidget):

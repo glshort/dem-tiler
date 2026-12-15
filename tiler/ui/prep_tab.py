@@ -16,7 +16,7 @@ from tiler.ui.project import FILES, STAGE_RESULTS, ProjectError
 from tiler.ui.project_tab import VECTOR_FILTER, PathField
 from tiler.ui.stages import BEFORE, BY_NAME, CHOICES, STAGES, can_run, shown
 
-RASTER_FILTER = "Rasters (*.tif *.tiff *.img *.vrt);;All files (*)"
+RASTER_FILTER = "Rasters (*.tif *.tiff *.img *.vrt);;Packed downloads (*.zip *.tar *.gz *.tgz);;All files (*)"
 COLOURS = {"current": "#2e9e4f", "outdated": "#e0a100", "new": "#e0a100", "waiting": "#e0a100", "problem": "#d03a3a", "running": "#2f7fd6"}
 AT_ONCE_KEY, AT_ONCE = "stages_at_once", 3                          # in the app's settings; the biggest stages take several GB of memory each
 
@@ -172,6 +172,11 @@ def size_unset(key, project):
     return ""
 
 
+def _layers(text):
+    names = [w.strip() for w in text.split(",") if w.strip()]
+    return names if len(names) > 1 else (names[0] if names else "")
+
+
 def make_field(setting, project, change):
     """The field for one setting, filled in; `change` is called with every new value."""
     value = project.get(setting.key, which="prep")
@@ -195,6 +200,9 @@ def make_field(setting, project, change):
     elif setting.kind == "classes":
         field = ClassesField(value)
         field.changed.connect(change)
+    elif setting.kind == "layers":                                  # one name, or several separated by commas (a list in the file)
+        field = QLineEdit(", ".join(value) if isinstance(value, list) else str(value or ""))
+        field.textChanged.connect(lambda text: change(_layers(text)))
     elif setting.kind in CHOICES:
         field = ChoiceField()
         choices = CHOICES[setting.kind]
