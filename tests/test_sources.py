@@ -1,5 +1,8 @@
 """Source data as it is handed out around the world: heights in folders of tiles, rivers as lines, rivers cut into pieces, packed downloads."""
+import subprocess
+import sys
 import tarfile
+import time
 import zipfile
 
 import geopandas as gpd
@@ -173,6 +176,48 @@ def test_packed_downloads_give_the_same_results(tmp_path):
     packed(src / "land.zip", [tmp_path / "interim" / "land_mask.gpkg"], "land/")    # a new download
     status = run("tiler.core.prep_inputs", prep, "--status")
     assert "Land mask: out of date" in status, status
+
+
+UNPACK = "import sys; from tiler.core.sources import unpack; print(unpack(sys.argv[1], sys.argv[2]), flush=True)"
+
+
+def unpacker(path, folder):
+    return subprocess.Popen([sys.executable, "-c", UNPACK, str(path), str(folder)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+
+def big_zip(path, n=400):
+    data = np.random.default_rng(0).integers(0, 255, 300_000, dtype="uint8").tobytes()
+    with zipfile.ZipFile(path, "w") as z:
+        for i in range(n):
+            z.writestr(f"f{i}.bin", data)
+    return {f"f{i}.bin": len(data) for i in range(n)}
+
+
+def test_stages_that_need_the_same_packed_file_at_once(tmp_path):
+    """One unpacks, the others wait for it; nothing is missing afterwards."""
+    files = big_zip(tmp_path / "x.zip")
+    runs = [unpacker(tmp_path / "x.zip", tmp_path / "unpacked") for _ in range(4)]
+    outs = [(*p.communicate(timeout=120), p.returncode) for p in runs]
+    assert all(code == 0 for *_, code in outs), outs
+    assert "".join(o for o, *_ in outs).count("  unpacking x.zip") == 1, outs
+    assert {f.name: f.stat().st_size for f in (tmp_path / "unpacked" / "x.zip").iterdir()} == files
+
+
+def test_stopped_while_unpacking(tmp_path):
+    """Its lock goes with it, and what it left half done is done again."""
+    files = big_zip(tmp_path / "x.zip", 2_000)
+    part = tmp_path / "unpacked" / "x.zip.part"
+    p = unpacker(tmp_path / "x.zip", tmp_path / "unpacked")
+    end = time.monotonic() + 60
+    while not (part / "f0.bin").exists() and time.monotonic() < end:
+        time.sleep(0.005)
+    p.kill()
+    p.communicate()
+    assert part.exists()
+    p = unpacker(tmp_path / "x.zip", tmp_path / "unpacked")
+    out, err = p.communicate(timeout=120)
+    assert p.returncode == 0, err
+    assert not part.exists() and {f.name: f.stat().st_size for f in (tmp_path / "unpacked" / "x.zip").iterdir()} == files
 
 
 def test_packed_file_with_several_choices(tmp_path):

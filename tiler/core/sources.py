@@ -7,8 +7,16 @@ import json
 import os
 import shutil
 import tarfile
+import time
 import zipfile
+from contextlib import contextmanager
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:          # Windows
+    import msvcrt
+    fcntl = None
 
 PACKED = (".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz")
 VECTORS = {".shp", ".gpkg", ".geojson", ".json", ".fgb", ".gdb", ".kml", ".gml", ".sqlite"}
@@ -45,23 +53,61 @@ def _members_ok(names):
             raise SystemExit(f"a file in it has an odd name, so it isn't unpacked: {n}")
 
 
+def _try_lock(f):
+    try:
+        if fcntl:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        else:
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        return True
+    except OSError:
+        return False
+
+
+@contextmanager
+def only_one(path, waiting):
+    """One process at a time gets past this; `waiting` is called once if another one is there. The system lets go of the lock when a process ends,
+    however it ends, so a stopped run blocks nobody. The (empty) file stays: deleting it could let two in."""
+    with open(path, "a+b") as f:
+        if not _try_lock(f):
+            waiting()
+            while not _try_lock(f):
+                time.sleep(0.2)
+        yield                                                  # closing the file lets go of the lock
+
+
 def unpack(packed, folder, info=print):
-    """The folder `packed` is unpacked into, below `folder`; unpacked only if it isn't there yet or the packed file changed since."""
+    """The folder `packed` is unpacked into, below `folder`; unpacked only if it isn't there yet or the packed file changed since.
+    Stages that run at the same time may need the same packed file: the first one unpacks it, the others wait."""
     packed, folder = Path(packed), Path(folder)
     target, record = folder / packed.name, folder / (packed.name + ".json")
     st = packed.stat()
     now = {"size": st.st_size, "time": st.st_mtime_ns}
-    try:
-        if target.is_dir() and json.loads(record.read_text(encoding="utf-8")) == now:
-            return target
-    except (OSError, ValueError):
-        pass
-    part = folder / (packed.name + ".part")
+
+    def ready():
+        try:
+            return target.is_dir() and json.loads(record.read_text(encoding="utf-8")) == now
+        except (OSError, ValueError):
+            return False
+
+    if ready():
+        return target
+    folder.mkdir(parents=True, exist_ok=True)
+    with only_one(folder / (packed.name + ".lock"), lambda: info(f"  waiting for another stage that is unpacking {packed.name}")):
+        if not ready():
+            _unpack(packed, target, st.st_size, info)
+            record.write_text(json.dumps(now), encoding="utf-8")
+    return target
+
+
+def _unpack(packed, target, size, info):
+    part, record = target.with_name(packed.name + ".part"), target.with_name(packed.name + ".json")
+    record.unlink(missing_ok=True)
     shutil.rmtree(part, ignore_errors=True)
     shutil.rmtree(target, ignore_errors=True)
-    record.unlink(missing_ok=True)
-    part.mkdir(parents=True)
-    info(f"  unpacking {packed.name} ({st.st_size / 2**30:,.1f} GB), once: it is used again until it changes")
+    part.mkdir()
+    info(f"  unpacking {packed.name} ({size / 2**30:,.1f} GB), once: it is used again until it changes")
     try:
         if packed.name.lower().endswith(".zip"):
             with zipfile.ZipFile(packed) as z:
@@ -75,8 +121,6 @@ def unpack(packed, folder, info=print):
         shutil.rmtree(part, ignore_errors=True)
         raise SystemExit(f"{packed} can't be unpacked ({e}): download it again")
     os.replace(part, target)
-    record.write_text(json.dumps(now), encoding="utf-8")
-    return target
 
 
 def data_files(folder, kinds):
