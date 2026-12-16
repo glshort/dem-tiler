@@ -1160,3 +1160,48 @@ def test_the_map_is_in_the_open_tab(window, generate):
     window.tabs.setCurrentWidget(window.prep_tab)
     tab.wait(view.isVisible)                                         # Qt shows a moved widget a moment later
     assert window.prep_tab.map_place.isAncestorOf(view) and view.isVisible() and tab.preview.items["tile_grid"].marks is None
+
+
+def test_tile_preview(window, generate):
+    """The tile picked in the list, worked out once; colours and exaggeration show without saving, and a prep run can always replace the files."""
+    tab, view = generate, generate.tile_view
+    tab.wait(lambda: not tab.preview.busy and tab.preview.grid)
+    done = lambda: view._run is None and (view.tile is not None or view.error)
+    assert view.tile is None and view._run is None                   # nothing is read before it is looked at
+    tab.views.setCurrentWidget(view)
+    assert tab.list.currentItem() is tab.items["tile_01"] and "Working out tile 1" in view.text.text()
+    tab.wait(done)
+    first = view.tile
+    assert view.error == "" and view.text.text().startswith("Tile 1: 4") and "north up" in view.text.text() and view._item is not None
+
+    def middle():
+        image = view._item.levels[0]
+        return image.pixelColor(image.width() - 3, 3).getRgb()[:3]   # the island's centre: ice
+    before, text = middle(), view.text.text()
+    tab.fields["BAMBU_TEMPLATE_3MF"].edit.setText("template.3mf")
+    tab.wait(lambda: middle() != before)
+    assert middle()[2] > middle()[0] and view.tile is first and window.isWindowModified()           # the template's blue
+    tab.fields["VERT_EXAG"].setValue(5)
+    tab.wait(lambda: view.text.text() != text)
+    assert view.tile is first and view._run is None
+
+    tab.list.setCurrentItem(tab.items["tile_04"])
+    assert view.tile is None and view._run is not None
+    assert window.may_prep() and view._run is None                   # ended at once
+    tab.check()
+    tab.wait(lambda: tab.idle() and done())
+    assert view.tile is not None and view.tile is not first and tab.list.currentItem() is tab.items["tile_04"]       # still, after the check
+    tab.list.setCurrentItem(tab.items["tile_01"])
+    assert view.tile is first                                        # remembered
+    tab.list.setCurrentItem(tab.items["layout"])
+    assert view.tile is None and "Pick a tile" in view.text.text()
+
+    window.project.set("BULLNOSE_ENABLED", True, section="top_edge")
+    assert window.save()
+    tab.list.setCurrentItem(tab.items["tile_01"])
+    tab.wait(lambda: tab.idle() and done())
+    assert view.tile.size_mm > first.size_mm                         # read again: with the rounded edge
+    window.project.set("FOREST_PATH", "gone.gpkg")
+    assert window.save()
+    tab.wait(lambda: tab.idle() and view._run is None and view.error)
+    assert "FOREST_PATH not found" in view.text.text() and window.errors == []

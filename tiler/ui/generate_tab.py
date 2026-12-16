@@ -8,15 +8,17 @@ from typing import NamedTuple
 from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPlainTextEdit,
-                               QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter, QStyle, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+                               QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter, QStyle, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from tiler.core.common import LAYOUT
 from tiler.core.layout import parse_template_settings, read_template_raw
 from tiler.ui.prep_process import BuildProcess
 from tiler.ui.prep_tab import COLOURS, NumberField, _dot, add_text, capital
+from tiler.ui.preview import LAYERS
 from tiler.ui.project import FILES
 from tiler.ui.project_tab import AXES, PathField
 from tiler.ui.stages import Setting
+from tiler.ui.tile_view import TileView
 
 TO_BUILD = ("new", "outdated", "refit", "failed")                   # states of tiles that a build does something for
 DOTS = {**COLOURS, "empty": "", "unknown": "", "unavailable": "", "refit": COLOURS["outdated"], "failed": COLOURS["problem"]}
@@ -52,6 +54,18 @@ def template_colours(project):
     """The filament colours of the slicer template (a Bambu Studio project), in order; [] if there is no template or it doesn't say."""
     colours = parse_template_settings(read_template_raw(project.to_path(project.get("BAMBU_TEMPLATE_3MF")))).get("filament_colour")
     return [str(c) for c in colours] if isinstance(colours, list) else []
+
+
+def tile_colours(project):
+    """{setting of a colour: (r, g, b)}: the filament in its slot, or the colour on the map if the template doesn't say."""
+    filaments, on_map = template_colours(project), {la.key: la.fill for la in LAYERS} | {"": "#c9bfa5"}
+    out = {}
+    for c in PAINTS:
+        slot = project.get(c.key) or (project.get(c.same_as) if c.same_as else None)
+        known = isinstance(slot, int) and 0 < slot <= len(filaments)
+        colour = QColor(filaments[slot - 1][:7] if known else on_map["OCEAN_PATH"] if c.key == "BAMBU_SEA_FILAMENT" else on_map.get(c.file, "#808080"))
+        out[c.key] = colour.red(), colour.green(), colour.blue()
+    return out
 
 
 def count_text(tags):
@@ -107,7 +121,7 @@ class GenerateTab(QWidget):
         self.list.header().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         self.list.itemChanged.connect(self._ticked)
         self.list.itemDoubleClicked.connect(lambda item: self.open_tile())
-        self.list.currentItemChanged.connect(lambda: self._show_running())
+        self.list.currentItemChanged.connect(self._current_changed)
         self.note = QLabel()
         self.note.setWordWrap(True)
         self.note.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -139,6 +153,12 @@ class GenerateTab(QWidget):
         self.panel.setFrameShape(QFrame.Shape.NoFrame)
         self.map_place = QWidget()
         QVBoxLayout(self.map_place).setContentsMargins(0, 0, 0, 0)
+        self.tile_view = TileView(lambda: not window.prep_tab.running)
+        self.views = QTabWidget()
+        self.views.addTab(self.map_place, "Map")
+        self.views.addTab(self.tile_view, "Tile preview")
+        self.views.setTabToolTip(1, "The tile picked in the list, from above, in its filament colours: worked out from the layers, before it is built")
+        self.views.currentChanged.connect(lambda _i: self._show_tile())
 
         def row(*widgets):
             line = QHBoxLayout()
@@ -164,7 +184,7 @@ class GenerateTab(QWidget):
         column.addWidget(self.log, 1)
         left, right = QSplitter(Qt.Orientation.Vertical), QSplitter(Qt.Orientation.Vertical)
         split = QSplitter(Qt.Orientation.Horizontal)
-        for splitter, parts, sizes in ((left, (upper, lower), (400, 300)), (right, (self.panel, self.map_place), (300, 400)), (split, (left, right), (400, 700))):
+        for splitter, parts, sizes in ((left, (upper, lower), (400, 300)), (right, (self.panel, self.views), (300, 400)), (split, (left, right), (400, 700))):
             for i, part in enumerate(parts):
                 splitter.addWidget(part)
                 splitter.setStretchFactor(i, sizes[i])
@@ -181,6 +201,7 @@ class GenerateTab(QWidget):
         self.stop()
         self.project, self.tiles, self.problem, self._stale, self.heights = project, {}, "", True, None
         self.log.clear()
+        self.tile_view.show_project(project, lambda: (tile_colours(project), self.fields["VERT_EXAG"].value()))
         self._fill_list()
         self._show_settings()
         self.show_saved()
@@ -190,6 +211,7 @@ class GenerateTab(QWidget):
         if self.project and not self._filling:
             self.project.set(key, value, section=section)
             self.changed.emit()
+            self.tile_view.redraw()
 
     # ---------------------------------------------------------------- settings
     def _show_settings(self):
@@ -340,11 +362,27 @@ class GenerateTab(QWidget):
             self.tick(set(self.ticked) ^ {tag})
             self.list.setCurrentItem(self.items[tag])
 
+    def _current_changed(self):
+        if not self._filling:
+            self._show_running()
+            self._show_tile()
+
+    def _show_tile(self):
+        """The current line of the list in the tile preview; the first one if there is none."""
+        if self.views.currentWidget() is self.tile_view:
+            if self.list.currentItem() is None and self.items:
+                self.list.setCurrentItem(next(iter(self.items.values())))           # comes back here
+                return
+            item = self.list.currentItem()
+            tag = item.data(0, Qt.ItemDataRole.UserRole) if item else None
+            self.tile_view.show_tile(None if tag == LAYOUT else tag, item.text(0) if item else "")
+
     def _fill_list(self):
         """One line for each tile, the layout last. Ticks stay; at first, what isn't built or is out of date is ticked, but not a new layout:
         not everybody wants one."""
         ticked = set(self.ticked)
         before = set(self.items)
+        current = self.list.currentItem() and self.list.currentItem().data(0, Qt.ItemDataRole.UserRole)
         self._filling = True
         self.list.clear()
         self.items = {}
@@ -358,8 +396,11 @@ class GenerateTab(QWidget):
                                    "their screws go on the wall")
             item.setCheckState(0, Qt.CheckState.Checked if on else Qt.CheckState.Unchecked)
             self.list.addTopLevelItem(item)
+        if current in self.items:
+            self.list.setCurrentItem(self.items[current])
         self._filling = False
         self._show_tiles()
+        self._show_tile()
 
     def _show_tiles(self):
         unfit = {t.tag: t.why_not for t in self.preview.grid.tiles if t.fits is False} if self.preview.grid else {}
@@ -489,6 +530,7 @@ class GenerateTab(QWidget):
             self._fill_list()
         check.deleteLater()
         self.preview.refresh()
+        self.tile_view.refresh()
         self.show_saved()
         self._show_running()
         if asked and ok:
@@ -607,6 +649,7 @@ class GenerateTab(QWidget):
         """End whatever runs, without a word."""
         self._asked = None
         self.stop_check()
+        self.tile_view.stop()
         if self._run:
             self._run.stop()
             self._run.deleteLater()

@@ -177,6 +177,7 @@ class MainWindow(QMainWindow):
             self.error("The stages can't run now", "Tiles are being built from their results. Wait until that is done, or stop it in the Generate tab")
             return False
         self.generate_tab.stop_check()
+        self.generate_tab.tile_view.stop()
         return True
 
     def may_build(self):
