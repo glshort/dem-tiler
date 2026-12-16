@@ -190,7 +190,7 @@ def fill(project, states, print_mm, sea_mm=0):
             project.set(key, value, "prep", section)
 
     def source(path):
-        return project.to_setting(shared_folder() / path)
+        return project.to_setting(shared_folder(project.folder) / path)
     codes = ", ".join(f"'{s}'" for s in states)
     prep("ocean_border", OCEAN_MARGIN_MM=0.0, OCEAN_JOIN_ISLANDS_MM=2.0, OCEAN_MIN_PART_MM2=25.0)
     if sea_mm:

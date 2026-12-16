@@ -1,16 +1,17 @@
-"""The main window: a start page with the projects, then one project with its tabs."""
+"""The main window: a list of the projects, then one project with its tabs; the settings of the app are a tab next to both."""
 from pathlib import Path
 
 from PySide6.QtCore import QSettings, Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
-                               QPushButton, QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
+                               QPushButton, QTabWidget, QVBoxLayout, QWidget)
 
 from tiler.ui import us_states
+from tiler.ui.app_tab import AppTab
 from tiler.ui.generate_tab import GenerateTab
 from tiler.ui.new_project import NewProjectDialog
 from tiler.ui.prep_tab import PrepTab
-from tiler.ui.project import PROJECTS, Project, ProjectError, list_projects
+from tiler.ui.project import Project, ProjectError, list_projects
 from tiler.ui.project_tab import ProjectTab
 from tiler.ui.sources_tab import SourcesTab
 
@@ -18,10 +19,10 @@ APP_NAME = "DEM Tiler"
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, projects=PROJECTS, settings=None):
-        """projects: folder new projects go in; settings: where the window remembers its size (tests pass their own)."""
+    def __init__(self, projects=None, settings=None):
+        """projects: folder new projects go in, None = where the App settings tab says; settings: where the app keeps its settings (tests pass their own)."""
         super().__init__()
-        self.projects_folder = Path(projects)
+        self._projects = projects and Path(projects)
         self.settings = settings if settings is not None else QSettings()
         self.project = None
 
@@ -34,15 +35,19 @@ class MainWindow(QMainWindow):
         buttons.addWidget(new)
         buttons.addWidget(other)
         buttons.addStretch(1)
-        start = QWidget()
-        column = QVBoxLayout(start)
-        column.addWidget(QLabel("Projects (double-click to open)"))
+        self.list_title = QLabel()
+        self.start = QWidget()
+        column = QVBoxLayout(self.start)
+        column.addWidget(self.list_title)
         column.addWidget(self.list, 1)
         column.addLayout(buttons)
 
         self.project_tab = ProjectTab()
         self.project_tab.changed.connect(self._update)
+        self.app_tab = AppTab(self)
+        self.app_tab.moved.connect(self._storage_changed)
         self.tabs = QTabWidget()
+        self.tabs.addTab(self.start, "Projects")                    # this one or those of a project are there, see _show_tabs
         self.tabs.addTab(self.project_tab, "Project")
         self.sources_tab = SourcesTab(self)
         self.tabs.addTab(self.sources_tab, "Sources")
@@ -54,11 +59,8 @@ class MainWindow(QMainWindow):
         self.generate_tab.changed.connect(self._update)
         self.prep_tab.ran.connect(self.generate_tab.refresh)
         self.tabs.addTab(self.generate_tab, "Generate")
-
-        self.pages = QStackedWidget()
-        self.pages.addWidget(start)
-        self.pages.addWidget(self.tabs)
-        self.setCentralWidget(self.pages)
+        self.tabs.addTab(self.app_tab, "App settings")
+        self.setCentralWidget(self.tabs)
 
         menu = self.menuBar().addMenu("&File")
         menu.addAction("&New project...", QKeySequence.StandardKey.New, self.ask_new)
@@ -78,6 +80,25 @@ class MainWindow(QMainWindow):
         self._show_start()
 
     # ---------------------------------------------------------------- projects
+    @property
+    def projects_folder(self):
+        return self._projects or self.app_tab.projects_folder
+
+    def _storage_changed(self):
+        """Another place for projects and sources. An open project stays open; it uses the new sources only if it lies outside all such places."""
+        self._list_projects()
+        if self.project:
+            self.sources_tab.refresh()
+            self.prep_tab.refresh()
+
+    def _list_projects(self):
+        self.list_title.setText(f"Projects in {self.projects_folder} (double-click to open)")
+        self.list.clear()
+        for folder in list_projects(self.projects_folder):
+            item = QListWidgetItem(folder.name)
+            item.setData(Qt.ItemDataRole.UserRole, str(folder))
+            self.list.addItem(item)
+
     def ask_new(self):
         dialog = NewProjectDialog(self.projects_folder, self)
         if dialog.exec():
@@ -143,13 +164,16 @@ class MainWindow(QMainWindow):
         self.sources_tab.show_project(None)
         self.prep_tab.show_project(None)
         self.generate_tab.show_project(None)
-        self.list.clear()
-        for folder in list_projects(self.projects_folder):
-            item = QListWidgetItem(folder.name)
-            item.setData(Qt.ItemDataRole.UserRole, str(folder))
-            self.list.addItem(item)
-        self.pages.setCurrentIndex(0)
+        self._list_projects()
+        self._show_tabs(self.start)
         self._update()
+
+    def _show_tabs(self, first):
+        """Those of a project, or the list of projects, with this one in front. It comes first: hiding the tab in front would open its neighbour."""
+        self.tabs.setTabVisible(self.tabs.indexOf(first), True)
+        self.tabs.setCurrentWidget(first)
+        for tab in (self.start, self.project_tab, self.sources_tab, self.prep_tab, self.generate_tab):
+            self.tabs.setTabVisible(self.tabs.indexOf(tab), (tab is self.start) == (first is self.start))
 
     def _show_project(self, project):
         self.project = project
@@ -157,8 +181,7 @@ class MainWindow(QMainWindow):
         self.sources_tab.show_project(project)
         self.prep_tab.show_project(project)
         self.generate_tab.show_project(project)
-        self.tabs.setCurrentIndex(0)
-        self.pages.setCurrentIndex(1)
+        self._show_tabs(self.project_tab)
         self._update()
 
     def _update(self):
@@ -171,6 +194,10 @@ class MainWindow(QMainWindow):
         self.generate_tab.show_saved()
 
     # ---------------------------------------------------------------- one after the other
+    @property
+    def running(self):
+        return self.sources_tab.running or self.prep_tab.running or self.generate_tab.running
+
     # The tiler reads the layers the prep stages make, all the time it runs, and on Windows a file that is being read can't be replaced.
     def may_prep(self):
         if self.generate_tab.running:

@@ -108,7 +108,7 @@ def test_paths_are_written_the_same_on_every_system(tmp_path):
 # ---------------------------------------------------------------- window
 def test_create_edit_save_reopen(window, tmp_path):
     window.new_project("Island")
-    assert window.pages.currentIndex() == 1 and not window.isWindowModified() and not window.save_action.isEnabled()
+    assert window.tabs.currentWidget() is window.project_tab and not window.isWindowModified() and not window.save_action.isEnabled()
     tab = window.project_tab
     assert tab.size.text() == "not set" and "Needed" in tab.crs_note.text()
     tab.crs.setText("4326")
@@ -366,7 +366,7 @@ def queue(prep_tab, window, monkeypatch):
             FakeCore.states[name] = "current"
         tab._runs[name].ended.emit(ok)
     tab.end, tab.going = end, lambda: set(tab._runs)
-    tab.at_once.setValue(9)
+    tab.window_.app_tab.stages.setValue(9)
     tab.check()
     tab.wait(tab.idle)
     yield tab
@@ -381,10 +381,10 @@ def test_queue_runs_side_by_side_in_the_right_order(queue):
     tab.end("ocean_border")
     assert tab.going() == {"land_mask", "tile_grid", "layout_border"}
     tab.end("layout_border")
-    tab.at_once.setValue(3)
+    tab.window_.app_tab.stages.setValue(3)
     tab.end("land_mask")
     assert tab.going() == {"tile_grid", "unmapped", "all_veg"} and tab.progress_text.text() == "3 running, 7 waiting"
-    tab.at_once.setValue(4)                                          # takes effect at once
+    tab.window_.app_tab.stages.setValue(4)                                          # takes effect at once
     assert tab.going() == {"tile_grid", "unmapped", "all_veg", "crops"}
     tab.end("unmapped")
     assert "dem" in tab.going()
@@ -449,7 +449,7 @@ def test_a_stage_others_are_reading(queue):
     """Running it makes the rest out of date; what is running from its old result is stopped or allowed to finish, as the user likes."""
     tab, window, asked = queue, queue.window_, []
     FakeCore.states = dict.fromkeys(FakeCore.states, "current") | {"forest": "outdated", "ice": "outdated", "water": "outdated"}
-    tab.at_once.setValue(2)
+    tab.window_.app_tab.stages.setValue(2)
     tab.run()
     tab.wait(lambda: tab.running)
     assert tab.going() == {"forest", "ice"} and set(tab._queue) == {"water"}
@@ -523,7 +523,7 @@ def test_hand_edited_result_is_asked_about(window, prep_tab, tmp_path):
 def test_stop(window, prep_tab, tmp_path):
     tab, interim = prep_tab, tmp_path / "projects" / "isle" / "interim"
     tab.run()
-    tab.at_once.setValue(1)
+    tab.window_.app_tab.stages.setValue(1)
     tab.wait(lambda: "all_veg" in tab._runs or tab.idle())
     assert tab.running
     window.ask = lambda *a: False
@@ -937,6 +937,7 @@ def generate(window, app, tmp_path):
     _, prep = make_project(tmp_path / "projects" / "isle", n_workers=2)
     prep_inputs_run(prep)
     tab = window.generate_tab
+    window.app_tab.tiles.setValue(4)
     tab.idle = lambda: not tab.running and tab._check is None and tab._asked is None
 
     def wait(condition):
@@ -977,7 +978,7 @@ def test_build_from_the_generate_tab(window, generate):
     assert sorted(p.name for p in folder.glob("*.3mf")) == ["tile_01.3mf", "tile_03.3mf"]
     assert {"Queued", "Running: Painting"} <= seen and any(t.startswith("Done: ") for t in seen), seen
     log = tab.log.toPlainText()
-    assert "\x1e" not in log and "Building 2 tiles on 2 workers" in log and tab.progress.isHidden()
+    assert "\x1e" not in log and "Building 2 tiles on 4 workers" in log and tab.progress.isHidden()
 
     tab.tick(tab.due_button.click() or tab.ticked)
     assert tab.ticked == ["tile_02", "tile_04", "layout"]
@@ -1015,7 +1016,7 @@ def test_what_is_up_to_date_is_asked_about(window, generate, monkeypatch):
     monkeypatch.setattr("tiler.ui.generate_tab.BuildProcess", Fake)
     tab.tiles["tile_02"] |= {"state": "current", "text": "up to date"}
     tab.tick(["tile_01", "tile_02"])
-    for answer, args in ((None, None), (0, ["--tiles", "tile_01"]), (1, ["--tiles", "tile_01", "tile_02", "--rebuild"])):
+    for answer, args in ((None, None), (0, ["--workers", "4", "--tiles", "tile_01"]), (1, ["--workers", "4", "--tiles", "tile_01", "tile_02", "--rebuild"])):
         window.choose = lambda *a, answer=answer: asked.append(a[0]) or answer
         Fake.made.clear()
         tab.build()
@@ -1170,8 +1171,7 @@ def test_settings_of_the_tiler(window, generate):
     assert "DOVETAIL_ENABLED" not in tab.fields                      # a prep stage
     tab.fields["OUTPUT_FOLDER"].setText("")
     assert project.get("OUTPUT_FOLDER") == "isle_tiles" == tab.fields["OUTPUT_FOLDER"].placeholderText()
-    tab.at_once.setValue(3)
-    assert project.get("N_WORKERS") == 3 and window.save()
+    assert window.save()
     read_toml(project.folder / "project.toml")
 
 
@@ -1320,7 +1320,7 @@ def test_tile_preview_queue(window, generate, monkeypatch):
     monkeypatch.setattr(view, "_start", start)
     monkeypatch.setattr(view, "stop", lambda: None)
     tags = ["tile_01", "tile_02", "tile_03", "tile_04"]
-    monkeypatch.setattr(tile_view, "AT_ONCE", 1)
+    window.app_tab.tiles.setValue(1)
     view._kept.clear()
     view.update_all(tags)
     view.show_tile("tile_03", "3")

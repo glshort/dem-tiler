@@ -2473,7 +2473,7 @@ def run_jobs(cfg, job, fn, indices, label, verb, report):
                 queue.put(None)
                 listener.join()
         except Exception as e:
-            warn(f"a worker stopped ({e!r}), most likely out of memory. Lower N_WORKERS and re-run; "
+            warn(f"a worker stopped ({e!r}), most likely out of memory. Lower N_WORKERS (in the app: App settings) and re-run; "
                  f"finished tiles are skipped because RESUME is on.")
             raise
     else:
@@ -3054,12 +3054,15 @@ def main(argv=None):
                     "With --tiles: build those again even if they are up to date, and leave the others alone")
     ap.add_argument("--tiles", nargs="+", metavar="TILE", help="build only these tiles (3 or tile_03), also if they are out of date; the others stay as they are. "
                     "layout = the layout templates, bowties = the keys of the bow-tie connectors")
+    ap.add_argument("--workers", type=int, metavar="N", help="tiles built side by side, instead of N_WORKERS in the project file")
     ap.add_argument("--status", action="store_true", help="only say which tiles are built and up to date; changes nothing")
     ap.add_argument("--events", action="store_true", help="also write the status and progress in a form the app can read")
     a = ap.parse_args(argv)
     utf8_output()
     _TELL = _tell_app if a.events else None
-    cfg = load_config(Path(a.config).resolve())
+    if a.workers is not None and a.workers < 1:
+        ap.error("--workers must be at least 1")
+    cfg = load_config(Path(a.config).resolve(), **({"N_WORKERS": a.workers} if a.workers else {}))
     if a.status:
         tiles, problem = tile_status(cfg)
         found = relief.suggest(cfg.DEM_PATH, cfg.SCALE)

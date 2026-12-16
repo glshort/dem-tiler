@@ -10,6 +10,8 @@ from pathlib import Path
 import tomlkit
 from tomlkit.exceptions import TOMLKitError
 
+from tiler.core.sources import home_of
+
 ROOT = Path(__file__).resolve().parents[2]   # repository folder
 PROJECTS = ROOT / "projects"
 FILES = {"project": "project.toml", "prep": "prep.toml"}
@@ -302,9 +304,9 @@ class Project:
 
     def to_setting(self, path):
         """A file as it is written in the settings: relative to the project folder if it is inside it, or if both are in the
-        repository (then a copy of that works anywhere), always with / ."""
+        repository or in the same DEM-Tiler folder (then a copy of that works anywhere), always with / ."""
         path = Path(path).resolve()
-        if path.is_relative_to(ROOT) and self.folder.is_relative_to(ROOT):
+        if any(path.is_relative_to(both) and self.folder.is_relative_to(both) for both in (ROOT, home_of(self.folder)) if both):
             return Path(os.path.relpath(path, self.folder)).as_posix()
         return (path.relative_to(self.folder) if path.is_relative_to(self.folder) else path).as_posix()
 

@@ -1,4 +1,4 @@
-"""Download a project's source data, as listed in its SOURCES.md, into the folder all projects share (`sources` in the repository).
+"""Download a project's source data, as listed in its SOURCES.md, into the folder all projects share (see sources.py).
 
   python -m tiler.core.fetch projects/Iowa              # download what is missing; say how to get what can't be downloaded by a program
   python -m tiler.core.fetch projects/Iowa --status     # only say what is there and what isn't
@@ -10,7 +10,7 @@ folder: a file that is there already, for whatever project, is not downloaded ag
 A file being downloaded is called x.part until it is complete and checked, so a stopped download is never taken for a finished one, and the next
 run goes on where it stopped. Files that are there already are never touched.
 
-Several downloads may run at once, for the same project or for others. Each file has a lock (in sources/.locks) for as long as it is being
+Several downloads may run at once, for the same project or for others. Each file has a lock (in .locks, in the shared folder) for as long as it is being
 downloaded; a run that finds a file locked gets on with its other files and looks again until the file is there, or takes over if the other run
 was stopped."""
 import argparse
@@ -239,16 +239,16 @@ def instructions(root, ds, failed=False):
     return why, steps
 
 
-def _in_shared(source):
+def _in_shared(project, source):
     """Where a source is below the shared folder, as in a SOURCES.md; None if it isn't there."""
-    root, source = shared_folder(), Path(source)
+    root, source = shared_folder(project), Path(source)
     return source.relative_to(root).as_posix() if root in source.parents else None
 
 
 def only_listed(project, folder):
     """The files of a folder that this project lists: other projects keep theirs in the same folder. None = all there is: a folder of the user's
     own, or one the list says nothing about in detail."""
-    mine = _in_shared(folder)
+    mine = _in_shared(project, folder)
     if mine is None:
         return None
     datasets = read(project) or []
@@ -259,7 +259,7 @@ def only_listed(project, folder):
 
 def not_there(project, source):
     """Files a source setting needs that are on the project's list but not there: a half-filled folder of tiles would go unnoticed."""
-    root, mine = shared_folder(), _in_shared(source)
+    root, mine = shared_folder(project), _in_shared(project, source)
     if mine is None:
         return []
     try:
@@ -588,7 +588,8 @@ def main():
     a = ap.parse_args()
     if a.at_once < 1:
         ap.error("--at-once must be at least 1")
-    root, project = shared_folder(), project_folder(a.project)
+    project = project_folder(a.project)
+    root = shared_folder(project)
     datasets = read(project)
     if datasets is None:
         raise Problem(f"there is no list of sources: {project / LIST}")

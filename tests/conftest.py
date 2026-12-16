@@ -7,6 +7,7 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def shared_sources(tmp_path, monkeypatch):
+    monkeypatch.setenv("DEM_TILER_STORAGE", str(tmp_path / "DEM-Tiler"))             # the app sets it; put back after each test
     monkeypatch.setenv("DEM_TILER_SOURCES", str(tmp_path / "sources"))
     return tmp_path / "sources"
 

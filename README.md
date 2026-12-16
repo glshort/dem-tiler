@@ -47,7 +47,7 @@ python -m tiler.core.build_tiles projects/Alaska/project.toml     # interim laye
 `fetch` gets what is listed in the project's `SOURCES.md` and isn't there yet, checks it, and says how to get by hand what a program can't
 download (an account is needed, for instance). Stopped downloads go on where they were. `--status` only says what is there, `--only` picks datasets.
 
-All projects share one folder for these downloads, `sources/` (not in git), so each file is kept and downloaded once. A project only uses the files on its
+All projects share one folder for these downloads, `sources` next to `projects` (not in git), so each file is kept and downloaded once. A project only uses the files on its
 own list, also where its settings name a whole folder of tiles. If two downloads need the same file at the same time, one gets it and the other waits.
 Before you delete anything in there, look whether another project's `SOURCES.md` lists it.
 
@@ -75,12 +75,16 @@ Or use the app: it creates projects, downloads their source data, edits their se
 python -m tiler.ui
 ```
 
+The app keeps new projects and their sources in a folder called `DEM-Tiler`, with `Projects` and `Sources` in it. It is made in your own (home) folder unless you pick
+another place in the tab App settings; pick this repository's folder to work with the projects in here. How many downloads, stages and tiles run side by side is set
+there, too. The commands above find the sources by themselves: next to the folder the project lies in.
+
 `build_tiles --status` says which tiles are built and up to date; `--tiles 3 7` builds only those and leaves the others as they are.
 
 If settings or inputs changed since the tiles in `OUTPUT_FOLDER` were built, `build_tiles` without `--tiles` stops. Run it with `--rebuild` to
 delete that whole folder and build every tile again. (`RESUME = false` in `project.toml` does that on every run, without asking.)
 
-A project folder can be copied to another place or computer (as `projects/<name>` in a copy of the repository; its sources are downloaded again, or copy
+A project folder can be copied to another place or computer (as `projects/<name>` in a copy of the repository, or `Projects/<name>` in a `DEM-Tiler` folder; its sources are downloaded again, or copy
 `sources/` too). Finished tiles are still recognised; keep the files' modification times
 when copying, or the prep stages run again.
 
@@ -88,7 +92,7 @@ when copying, or the prep stages run again.
 
 | Path | Contents |
 |---|---|
-| `tiler/core/` | `fetch.py` (source data), `prep_inputs.py`, `build_tiles.py`, `config.py` (tiler settings), `common.py` (shared rules) |
+| `tiler/core/` | `sources.py` (where projects and sources are), `fetch.py` (source data), `prep_inputs.py`, `build_tiles.py`, `config.py` (tiler settings), `common.py` (shared rules) |
 | `tiler/ui/` | the desktop app (PySide6) |
 | `configs/defaults.toml` | every tiler setting, project-specific ones left empty; what a new project starts with (`prep_defaults.toml`: the same for the prep stages, `prep_optional.toml`: the ones a map may not need) |
 | `assets/` | Bambu Studio projects (H2D) the tile files take their printer, filament and print settings from; shared by all projects |

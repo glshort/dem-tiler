@@ -1,6 +1,7 @@
 """Source files kept as they were downloaded: packed (.zip, .tar.gz, ...) or not.
 
-All projects share one folder for them, `sources` in the repository (`shared_folder`), so that each file is kept once.
+All projects share one folder for them (`shared_folder`), so that each file is kept once. It lies next to the folder of the projects: Projects and
+Sources in a folder called DEM-Tiler, wherever the user wants that, or projects and sources in the repository.
 
 A source path can name a packed file (`sources/x.zip`) or a file inside one (`sources/x.zip/folder/y.shp`). Packed files are unpacked once, when a
 stage needs them, into the interim folder's `unpacked` folder, and used again until the packed file changes. Reading straight out of one would
@@ -20,14 +21,51 @@ except ImportError:          # Windows
     import msvcrt
     fcntl = None
 
+ROOT = Path(__file__).resolve().parents[2]                     # repository folder
+HOME = "DEM-Tiler"                                             # the folder with Projects and Sources in it
 PACKED = (".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz")
 VECTORS = {".shp", ".gpkg", ".geojson", ".json", ".fgb", ".gdb", ".kml", ".gml", ".sqlite"}
 RASTERS = {".tif", ".tiff", ".img", ".hgt", ".dt0", ".dt1", ".dt2", ".bil", ".flt", ".asc", ".jp2", ".vrt"}
 
 
-def shared_folder():
-    """Where the downloads of all projects are. DEM_TILER_SOURCES (an environment variable) names another place, for the tests."""
-    return Path(os.environ.get("DEM_TILER_SOURCES") or Path(__file__).resolve().parents[2] / "sources").resolve()
+def _known(home):
+    """The repository's folder the way it is written there: on Windows and macOS, dem-tiler and DEM-Tiler are the same one."""
+    home = Path(home).resolve()
+    try:
+        return ROOT if home.samefile(ROOT) else home
+    except OSError:                                            # not there yet
+        return home
+
+
+def home_folder(chosen):
+    """The folder that holds Projects and Sources, for the place the user picked: DEM-Tiler in there, or that folder itself if it is one already."""
+    chosen = _known(chosen)
+    return chosen if chosen == ROOT or chosen.name.casefold() == HOME.casefold() else _known(chosen / HOME)
+
+
+def projects_in(home):
+    return home / ("projects" if home == ROOT else "Projects")
+
+
+def sources_in(home):
+    return home / ("sources" if home == ROOT else "Sources")
+
+
+def home_of(project):
+    """The folder of that kind a project lies in; None if it is somewhere else."""
+    parent = Path(project).resolve().parent
+    home = _known(parent.parent)
+    return home if parent.name.casefold() == "projects" and (home == ROOT or home.name.casefold() == HOME.casefold()) else None
+
+
+def shared_folder(project=None):
+    """Where the downloads are: next to the project's own folder of projects, so a project finds its data whatever the app is set to. For projects
+    somewhere else, and for none: in the folder DEM_TILER_STORAGE names (an environment variable the app sets, for its stages too), else in the
+    repository. DEM_TILER_SOURCES goes before all that; the tests use it."""
+    if fixed := os.environ.get("DEM_TILER_SOURCES"):
+        return Path(fixed).resolve()
+    home = project and home_of(project) or _known(os.environ.get("DEM_TILER_STORAGE") or ROOT)
+    return sources_in(home).resolve()
 
 
 def is_packed(path):

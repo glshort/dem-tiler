@@ -1,0 +1,108 @@
+"""The App settings tab: what goes for all projects on this computer. Kept in the app's own settings (QSettings), not in the projects."""
+import os
+from pathlib import Path
+
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget
+
+from tiler.core import fetch
+from tiler.core.sources import home_folder, projects_in, shared_folder
+from tiler.ui.stages import STAGES
+
+FOLDER_KEY = "storage_folder"
+DOWNLOADS_KEY, DOWNLOADS_MOST = "downloads_at_once", 10             # more would be rude to the servers
+STAGES_KEY, STAGES_AT_ONCE = "stages_at_once", 3                    # the biggest stages take several GB of memory each
+TILES_KEY, TILES_AT_ONCE = "tiles_at_once", 3                       # all of Alaska was built with 3 in 32 GB; with 6 it ran out of memory
+
+
+def default_folder():
+    """The user's own folder, on every system. Not Documents: OneDrive (Windows) and iCloud (macOS) often copy that to the cloud, and the sources
+    are tens of GB. Not the hidden folder for the data of apps either: people open the tiles from here."""
+    return Path.home()
+
+
+class AppTab(QWidget):
+    moved = Signal()                                                # projects and sources have another place
+
+    def __init__(self, window):
+        """window: the main window, for its settings and messages."""
+        super().__init__()
+        self.window_ = window
+
+        self.folder_text = QLineEdit(readOnly=True)
+        browse, self.default_button = QPushButton("Browse..."), QPushButton("Use default")
+        browse.clicked.connect(self.browse)
+        self.default_button.clicked.connect(lambda: self.set_folder(default_folder()))
+        self.default_button.setToolTip(str(default_folder()))
+        line = QHBoxLayout()
+        line.addWidget(self.folder_text, 1)
+        line.addWidget(browse)
+        line.addWidget(self.default_button)
+        self.places = QLabel()
+        self.places.setWordWrap(True)
+        about = QLabel("Files are never moved: what is in the old place stays there. Projects elsewhere can still be opened with File > Open folder.")
+        about.setWordWrap(True)
+
+        self.downloads = self._number(DOWNLOADS_KEY, fetch.AT_ONCE, DOWNLOADS_MOST, "How many files a download brings side by side. Downloads you start while "
+                                      "others are running come on top.\nCounts from the next download you start.")
+        self.stages = self._number(STAGES_KEY, STAGES_AT_ONCE, len(STAGES), "How many prep stages may run side by side. Lower it if the computer runs out of memory.")
+        self.tiles = self._number(TILES_KEY, TILES_AT_ONCE, max(16, os.cpu_count() or 1), "How many tiles are built side by side, and how many previews are worked out "
+                                  "side by side.\nBig tiles take a lot of memory, up to 20 GB each for a map the size of Alaska, their previews up to 4 GB: lower it if "
+                                  "tiles fail.\nCounts from the next build you start.")
+
+        form = QFormLayout()
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        form.addRow("Folder for projects and sources", line)
+        form.addRow("", self.places)
+        form.addRow("", about)
+        for label, field in (("Sources: files downloaded at a time", self.downloads), ("Prep: stages run at a time", self.stages),
+                             ("Generate: tiles and previews at a time", self.tiles)):
+            line = QHBoxLayout()                                    # else the field is as wide as the window
+            line.addWidget(field)
+            line.addStretch(1)
+            form.addRow(label, line)
+        page = QVBoxLayout(self)
+        page.addLayout(form)
+        page.addStretch(1)
+        self._show_folder()
+
+    def _number(self, key, default, most, tip):
+        settings = self.window_.settings
+        field = QSpinBox(minimum=1, maximum=most)
+        field.setToolTip(tip)
+        field.setValue(int(settings.value(key, default)))
+        field.valueChanged.connect(lambda n: settings.setValue(key, n))
+        return field
+
+    # ---------------------------------------------------------------- folder
+    @property
+    def folder(self):
+        """What the user picked; the DEM-Tiler folder is made in there."""
+        return Path(self.window_.settings.value(FOLDER_KEY) or default_folder())
+
+    @property
+    def projects_folder(self):
+        return projects_in(home_folder(self.folder))
+
+    def browse(self):
+        folder = QFileDialog.getExistingDirectory(self, "Folder for projects and sources", str(self.folder))
+        if folder:
+            self.set_folder(folder)
+
+    def set_folder(self, folder):
+        if self.window_.running:
+            self.window_.error("The folder can't be changed now", "Something is still running in the Sources, Prep or Generate tab. Wait until that is done, or stop it")
+            return
+        if Path(folder) == default_folder():
+            self.window_.settings.remove(FOLDER_KEY)
+        else:
+            self.window_.settings.setValue(FOLDER_KEY, str(Path(folder)))
+        self._show_folder()
+        self.moved.emit()
+
+    def _show_folder(self):
+        """On screen, and to the core, also in the processes started from here."""
+        os.environ["DEM_TILER_STORAGE"] = str(home_folder(self.folder))
+        self.folder_text.setText(str(self.folder))
+        self.default_button.setEnabled(self.folder != default_folder())
+        self.places.setText(f"Projects: {self.projects_folder}\nSources: {shared_folder()}")

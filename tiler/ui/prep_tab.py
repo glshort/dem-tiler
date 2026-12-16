@@ -7,7 +7,7 @@ import json
 from PySide6.QtCore import QLocale, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap, QTextCursor
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel,
-                               QLineEdit, QListWidget, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter, QStackedWidget, QStyle,
+                               QLineEdit, QListWidget, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSplitter, QStackedWidget, QStyle,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from tiler.core.print_sizes import SIZES, default_mm, on_ground
@@ -22,7 +22,6 @@ from tiler.ui.stages import BEFORE, BY_NAME, CHOICES, STAGES, can_run, shown
 RASTER_FILTER = "Rasters (*.tif *.tiff *.img *.vrt);;Packed downloads (*.zip *.tar *.gz *.tgz);;All files (*)"
 COLOURS = {"current": "#2e9e4f", "outdated": "#e0a100", "new": "#e0a100", "waiting": "#e0a100", "problem": "#d03a3a", "running": "#2f7fd6"}
 NOT_SAVED_YET = ("PRINT_SIZE_MM", "PRINT_SIZE_AXIS")                 # these count for the states as they are in the window, saved or not
-AT_ONCE_KEY, AT_ONCE = "stages_at_once", 3                          # in the app's settings; the biggest stages take several GB of memory each
 
 
 def _dot(colour):
@@ -115,7 +114,8 @@ class ClassesField(QWidget):
 
 def sources_start(project):
     """Where to start looking for source data."""
-    return shared_folder() if shared_folder().is_dir() else project.folder
+    shared = shared_folder(project.folder)
+    return shared if shared.is_dir() else project.folder
 
 
 class FileListField(QWidget):
@@ -274,10 +274,7 @@ class PrepTab(QWidget):
         self.stop_button.clicked.connect(self.stop_clicked)
         self.check_button = QPushButton("Check again")
         self.check_button.clicked.connect(self.check)
-        self.at_once = QSpinBox(minimum=1, maximum=len(STAGES), prefix="Up to ", suffix=" at a time")
-        self.at_once.setToolTip("How many stages may run side by side. Lower it if the computer runs out of memory.")
-        self.at_once.setValue(int(window.settings.value(AT_ONCE_KEY, AT_ONCE)))
-        self.at_once.valueChanged.connect(self._at_once_changed)
+        window.app_tab.stages.valueChanged.connect(self._at_once_changed)
         self.note = QLabel()                                        # about the whole list: a problem, or unsaved changes
         self.note.setWordWrap(True)
         self.note.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -292,7 +289,7 @@ class PrepTab(QWidget):
         self.log.setPlaceholderText("What the stages say appears here.")
 
         buttons = QHBoxLayout()
-        for b in (self.run_all_button, self.at_once, self.stop_button, self.check_button):
+        for b in (self.run_all_button, self.stop_button, self.check_button):
             buttons.addWidget(b)
         buttons.addStretch(1)
         upper = QWidget()
@@ -651,8 +648,7 @@ class PrepTab(QWidget):
     def running(self):
         return bool(self._runs or self._queue)
 
-    def _at_once_changed(self, n):
-        self.window_.settings.setValue(AT_ONCE_KEY, n)
+    def _at_once_changed(self):
         if self.running:
             self._next()
 
@@ -781,7 +777,7 @@ class PrepTab(QWidget):
         if self._asking:
             return
         for s in STAGES:
-            free = s.name in self._queue and len(self._runs) < self.at_once.value()
+            free = s.name in self._queue and len(self._runs) < self.window_.app_tab.stages.value()
             if free and not any(b in self._queue or b in self._runs for b in BEFORE[s.name]) and not any(s.name in BEFORE[r] for r in self._runs):
                 self._start(s.name)
         if not self.running and (self._finished or self._failed):

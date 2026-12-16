@@ -1,14 +1,13 @@
 """The Generate tab: which tiles are built and up to date, which ones to build now, and the settings only the tiler uses.
 
 The tiles are ticked in the list; the one picked there is shown as it will look. What is built runs as one process, the same as on the command line, with workers of its own."""
-import os
 import re
 from typing import NamedTuple
 
 from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPlainTextEdit,
-                               QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter, QStyle, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+                               QProgressBar, QPushButton, QScrollArea, QSplitter, QStyle, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from tiler.core.common import KEYS, LAYOUT
 from tiler.core.layout import parse_template_settings, read_template_raw
@@ -145,10 +144,6 @@ class GenerateTab(QWidget):
         self.build_button = button("Build", self.build)
         self.stop_button = button("Stop", self.stop_clicked)
         self.check_button = button("Check again", self.check)
-        self.at_once = QSpinBox(minimum=1, maximum=max(16, os.cpu_count() or 1), prefix="Up to ", suffix=" at a time")
-        self.at_once.setToolTip("How many tiles are built side by side (N_WORKERS). Big tiles take a lot of memory, up to 20 GB each for a map the size\n"
-                                "of Alaska: lower it if tiles fail.")
-        self.at_once.valueChanged.connect(lambda n: self._set("N_WORKERS", n, "performance"))
 
         self.progress_text, self.progress = QLabel(), QProgressBar()
         self.log = QPlainTextEdit(readOnly=True, maximumBlockCount=10_000)
@@ -156,7 +151,8 @@ class GenerateTab(QWidget):
         self.panel = QScrollArea()
         self.panel.setWidgetResizable(True)
         self.panel.setFrameShape(QFrame.Shape.NoFrame)
-        self.tile_view = TileView(lambda: not window.prep_tab.running, lambda: self.running)
+        self.tile_view = TileView(lambda: not window.prep_tab.running, lambda: self.running, window.app_tab.tiles.value)
+        window.app_tab.tiles.valueChanged.connect(self.tile_view.go_on)
         self.tile_view.working.connect(self._show_tiles)
 
         def row(*widgets):
@@ -171,7 +167,7 @@ class GenerateTab(QWidget):
         column.addLayout(row(self.all_button, self.none_button, self.due_button))
         column.addWidget(self.list, 1)
         column.addWidget(self.note)
-        column.addLayout(row(self.build_button, self.at_once, self.stop_button))
+        column.addLayout(row(self.build_button, self.stop_button))
         column.addLayout(row(self.open_button, self.folder_button, self.check_button))
         lower = QWidget()
         column = QVBoxLayout(lower)
@@ -297,10 +293,6 @@ class GenerateTab(QWidget):
             field.textChanged.connect(lambda text: self._set("OUTPUT_FOLDER", text.strip() or p.default_output, "paths"))
             form.addRow("Output folder", field)
             self._shown_template = p.get("BAMBU_TEMPLATE_3MF")
-            workers = p.get("N_WORKERS")
-            self._filling = True                                    # more than this computer can do is a change only if the user makes it
-            self.at_once.setValue(workers if isinstance(workers, int) else 1)
-            self._filling = False
         self.panel.setWidget(page)
 
     def _show_heights(self):
@@ -461,7 +453,6 @@ class GenerateTab(QWidget):
         self.build_button.setEnabled(n > 0 and not busy)
         self.stop_button.setEnabled(busy)
         self.check_button.setEnabled(self.project is not None and not busy and self._check is None)
-        self.at_once.setEnabled(self.project is not None and not self.running)
         item = self.list.currentItem()
         self.open_button.setEnabled(item is not None and self._file(item.data(0, Qt.ItemDataRole.UserRole)).is_file())
         self.folder_button.setEnabled(self.project is not None and self._folder().is_dir())
@@ -596,7 +587,7 @@ class GenerateTab(QWidget):
             return
         if self.running or not self.window_.may_build():            # something may have started behind the question
             return
-        self._run = p = BuildProcess(self.project.folder / FILES["project"], ["--tiles", *tags, *options], self)
+        self._run = p = BuildProcess(self.project.folder / FILES["project"], ["--workers", str(self.window_.app_tab.tiles.value()), "--tiles", *tags, *options], self)
         self._todo, self._line = set(tags), ""
         for tag in tags:
             self.tiles[tag] |= {"state_before": self.tiles[tag]["state"], "text_before": self.tiles[tag]["text"], "text": "queued", "warnings": []}

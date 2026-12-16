@@ -7,7 +7,7 @@ import re
 
 from PySide6.QtCore import QEvent, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QHeaderView, QLabel, QPlainTextEdit, QProgressBar, QPushButton, QSpinBox, QSplitter, QTextBrowser,
+from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QHeaderView, QLabel, QPlainTextEdit, QProgressBar, QPushButton, QSplitter, QTextBrowser,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from tiler.core import fetch
@@ -15,7 +15,6 @@ from tiler.core.sources import shared_folder
 from tiler.ui.prep_process import PrepProcess
 from tiler.ui.prep_tab import COLOURS, _dot, add_text
 
-AT_ONCE_KEY, AT_ONCE_MOST = "downloads_at_once", 10                  # in the app's settings; more would be rude to the servers
 ABOUT = (("what", "What"), ("used by", "Used by"), ("licence", "Licence"), ("cite", "Cite"), ("downloaded", "Listed version"), ("note", "Note"))
 
 
@@ -62,12 +61,6 @@ class SourcesTab(QWidget):
         for b in (self.all_button, self.one_button, self.stop_button, self.folder_button):
             buttons.addWidget(b)
         buttons.addStretch(1)
-        self.at_once = QSpinBox(minimum=1, maximum=AT_ONCE_MOST, prefix="Up to ", suffix=" files at a time")
-        self.at_once.setToolTip("How many files a download brings side by side. Downloads you start while others are running come on top.\n"
-                                "Counts from the next download you start.")
-        self.at_once.setValue(int(window.settings.value(AT_ONCE_KEY, fetch.AT_ONCE)))
-        self.at_once.valueChanged.connect(lambda n: window.settings.setValue(AT_ONCE_KEY, n))
-        buttons.addWidget(self.at_once)
 
         self.total_text, self.total = QLabel(), QProgressBar()
         self.details = QTextBrowser()
@@ -104,7 +97,7 @@ class SourcesTab(QWidget):
 
     @property
     def root(self):
-        return shared_folder()
+        return shared_folder(self.project.folder if self.project else None)
 
     @property
     def current(self):
@@ -247,7 +240,7 @@ class SourcesTab(QWidget):
             self.bars[path].setRange(0, 1000)
             self.bars[path].setValue(0)
             self.items[path].setText(3, "")
-        p = FetchProcess(self.project.folder, ["--at-once", str(self.at_once.value()), "--only", *(ds for ds in self.datasets if ds in load)], self)
+        p = FetchProcess(self.project.folder, ["--at-once", str(self.window_.app_tab.downloads.value()), "--only", *(ds for ds in self.datasets if ds in load)], self)
         self._runs[p] = load
         p.text.connect(lambda text: add_text(self.log, text))
         p.event.connect(lambda event: self._heard(p, event))

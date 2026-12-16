@@ -379,7 +379,7 @@ def test_another_download_while_one_is_running(tab, server):
     server.files, server.how = {"/a": DATA, "/b": DATA, "/c": DATA}, {"/a": "slow", "/b": "slow"}
     write_list(tab.project.folder, *(entry(f"{n}.zip", f"{server.url}/{n}", DATA) for n in "abc"))
     tab.refresh()
-    tab.at_once.setValue(1)
+    tab.window_.app_tab.downloads.setValue(1)
     assert int(tab.window_.settings.value("downloads_at_once")) == 1
     for name in ("a.zip", "b.zip"):
         tab.list.setCurrentItem(tab.items[name])

@@ -21,7 +21,6 @@ from tiler.ui.preview import MapView, _stamp
 from tiler.ui.project import FILES
 from tiler.ui.solid import LINE_COLOUR, SHEET, SolidView
 
-AT_ONCE = 4                        # tiles worked out side by side; each takes 1 to 4 GB for some seconds
 CACHE_BYTES = 2_000_000_000        # for the tiles remembered, of all projects opened; about 150 big ones
 BIGGEST = tile_preview.MAX_PIXELS ** 2 * 6         # bytes of the biggest there can be
 # Settings that change nothing about what is read: put on here, or not shown
@@ -71,11 +70,11 @@ class Kept(NamedTuple):
 class TileView(QWidget):
     working = Signal()                                              # what works_on() or is_ready() says has changed
 
-    def __init__(self, may_read, busy):
+    def __init__(self, may_read, busy, at_once):
         """may_read(): False while the files are being replaced. busy(): True while tiles are being built, which needs the memory: then only the
-        tile on screen is worked out."""
+        tile on screen is worked out. at_once(): how many tiles are worked out side by side; each takes 1 to 4 GB for some seconds."""
         super().__init__()
-        self.may_read, self.busy = may_read, busy
+        self.may_read, self.busy, self.at_once = may_read, busy, at_once
         self.project, self.tag, self.label, self.look = None, None, "", None
         self.tile, self.error = None, ""                            # what is on screen, or why nothing is
         self._kept = {}                                             # {(project folder, tag): Kept}, the one used last at the end
@@ -172,7 +171,7 @@ class TileView(QWidget):
     # ---------------------------------------------------------------- reading
     def go_on(self):
         """Start the next ones, as many as may run."""
-        while self._todo and len(self._runs) < AT_ONCE and self.may_read():
+        while self._todo and len(self._runs) < self.at_once() and self.may_read():
             if self._todo[0] != self.tag and (self.busy() or not self._room()):
                 break
             self._start(self._todo.pop(0))
