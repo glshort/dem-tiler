@@ -35,8 +35,8 @@ def test_every_printer_has_templates(printer, key):
 
 def test_what_was_set_by_hand():
     ours = settings(built_in_template(TILES, "P1S"))
-    assert [ours[k] for k in ("enable_support", "support_on_build_plate_only", "wall_generator", "sparse_infill_pattern", "flush_into_infill")] == [
-        "1", "1", "arachne", "gyroid", "1"]
+    assert [ours[k] for k in ("enable_support", "support_on_build_plate_only", "wall_generator", "sparse_infill_pattern", "prime_volume_mode", "flush_into_infill")] == [
+        "1", "1", "arachne", "gyroid", "Saving", "0"]             # no purging into the infill: it printed badly
 
 
 def test_no_files_left_over():
@@ -57,7 +57,9 @@ def test_target_printer_decides(tmp_path):
 
 def test_room_for_a_ribbed_tower():
     """Studio makes these as big as the filaments need, whatever width is set: 35 mm was too little on every printer but the H2D."""
+    one_nozzle = settings(built_in_template(TILES, "P1S"))
     cfg = SimpleNamespace(PRIME_TOWER_AUTOPLACE=True, PRIME_TOWER_DEPTH_MM=45.0)
     assert tower_box(cfg, settings(TEMPLATES[TILES])) == (60.0, 60.0, 3.0)
-    assert tower_box(cfg, settings(built_in_template(TILES, "P1S"))) == (73.5, 73.5, 3.0)
+    assert tower_box(cfg, one_nozzle) == (60.0, 60.0, 3.0)
+    assert tower_box(cfg, one_nozzle | {"prime_volume_mode": "Default"}) == (73.5, 73.5, 3.0)
     assert tower_box(cfg, {"prime_tower_width": "35"}) == (35.0, 45.0, 3.0)                        # plain walls: as set

@@ -184,8 +184,8 @@ def dual_zone_x(cfg, bed_w):
     return cfg.DUAL_X_MM, cfg.DUAL_X_MM + cfg.DUAL_W_MM
 
 
-RIB_TOWER_MM = 60.0                # a ribbed prime tower that clears 5 to 6 filaments in a 0.08 mm layer ...
-RIB_TOWER_MM3 = 30.0               # ... where each needs this much (filament_prime_volume); measured in Studio 02.09.02
+RIB_TOWER_MM = 60.0                # room for a ribbed prime tower: in the Saving mode 7 filaments in a 0.08 mm layer (it is up to 56 mm wide then) ...
+RIB_TOWER_MM3 = 30.0               # ... in the Default one 5, if each needs this much (filament_prime_volume). Measured in Studio 02.09.02
 
 
 def tower_box(cfg, tpl):
@@ -194,8 +194,8 @@ def tower_box(cfg, tpl):
         return None
     w = (_tpl_values(tpl, "prime_tower_width") or [35.0])[0]
     if str(tpl.get("prime_tower_rib_wall", "0")).lower() in ("1", "true"):      # Studio ignores the width then: as big as the filaments need it
-        volume = max(_tpl_values(tpl, "filament_prime_volume") or [RIB_TOWER_MM3])
-        w = max(w, round(RIB_TOWER_MM * (volume / RIB_TOWER_MM3) ** 0.5, 1))
+        volume = 0.0 if tpl.get("prime_volume_mode") == "Saving" else max(_tpl_values(tpl, "filament_prime_volume") or [RIB_TOWER_MM3])
+        w = max(w, RIB_TOWER_MM, round(RIB_TOWER_MM * (volume / RIB_TOWER_MM3) ** 0.5, 1))
     brim = max((_tpl_values(tpl, "prime_tower_brim_width") or [3.0])[0], 3.0)   # template uses -1 for "auto" brim; assume >= 3 mm
     return w, max(cfg.PRIME_TOWER_DEPTH_MM, w), brim
 
