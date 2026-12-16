@@ -934,7 +934,7 @@ def tile_texts(tab):
 def test_build_from_the_generate_tab(window, generate):
     """Ticked tiles are built, with their state in the list and on the map; a changed setting puts them out of date."""
     tab, folder = generate, window.project.folder / "tiles"
-    assert list(tab.items) == ["tile_01", "tile_02", "tile_03", "tile_04", "layout"] and tile_texts(tab) == ["not built yet"] * 4
+    assert list(tab.items) == ["tile_01", "tile_02", "tile_03", "tile_04", "layout"] and tile_texts(tab) == ["Not built yet"] * 4
     assert tab.build_button.text() == "Build 4 tiles" and not window.isWindowModified()
     tab.wait(lambda: not tab.preview.busy and tab.preview.grid)
     tab.tick(["tile_01"])
@@ -944,9 +944,9 @@ def test_build_from_the_generate_tab(window, generate):
     seen = set()
     tab.build()
     tab.wait(lambda: seen.update(tile_texts(tab)) or tab.idle())
-    assert tile_texts(tab) == ["up to date", "not built yet"] * 2 and tab.ticked == []
+    assert tile_texts(tab) == ["Up to date", "Not built yet"] * 2 and tab.ticked == []
     assert sorted(p.name for p in folder.glob("*.3mf")) == ["tile_01.3mf", "tile_03.3mf"]
-    assert {"waiting", "painting"} <= seen and any(t.startswith("done") for t in seen), seen
+    assert {"Queued", "Painting"} <= seen and any(t.startswith("Done: ") for t in seen), seen
     log = tab.log.toPlainText()
     assert "\x1e" not in log and "Building 2 tiles on 2 workers" in log and tab.progress.isHidden()
 
@@ -960,11 +960,11 @@ def test_build_from_the_generate_tab(window, generate):
     tab.build()                                                      # saved, checked, asked, and no
     tab.wait(tab.idle)
     assert questions == ["Tile 1 is there already, built with other settings or input files."] and not window.isWindowModified()
-    assert tile_texts(tab)[0].startswith("out of date") and not tab.running and tab.ticked == ["tile_01"]
+    assert tile_texts(tab)[0].startswith("Out of date") and not tab.running and tab.ticked == ["tile_01"]
     window.ask = lambda *a: True
     tab.build()
     tab.wait(tab.idle)
-    assert tile_texts(tab)[0] == "up to date" and tile_texts(tab)[2].startswith("out of date") and window.errors == []
+    assert tile_texts(tab)[0] == "Up to date" and tile_texts(tab)[2].startswith("Out of date") and window.errors == []
 
 
 def test_what_is_up_to_date_is_asked_about(window, generate, monkeypatch):
@@ -1000,13 +1000,13 @@ def test_what_is_up_to_date_is_asked_about(window, generate, monkeypatch):
     assert "being built" in window.errors.pop() and not window.prep_tab.running
     run = tab._run
     run.event.emit({"event": "tile", "tag": "tile_01", "state": "running", "text": "painting"})
-    assert tab.progress_text.text() == "1 being built, 0 waiting" and tile_texts(tab)[0] == "painting"
+    assert tab.progress_text.text() == "1 being built, 0 waiting" and tile_texts(tab)[0] == "Painting"
     run.event.emit({"event": "tile", "tag": "tile_01", "state": "fail", "text": "MemoryError()", "warnings": []})
     run.ended.emit(True)
     assert tab.tiles["tile_01"]["state"] == "failed" and "tile_01" in tab.ticked
     tab._check.event.emit({"event": "status", "problem": "", "tiles": [{"tag": "tile_01", "label": "1", "state": "new", "text": "not built yet"}]})
     tab._check.ended.emit(True)
-    assert tile_texts(tab) == ["stopped by an error, see below"] and tab.ticked == ["tile_01"]
+    assert tile_texts(tab) == ["Error: see below"] and tab.ticked == ["tile_01"]
 
 
 def test_layout_in_the_list(window, generate):
@@ -1039,7 +1039,7 @@ def test_layout_in_the_list(window, generate):
     tab.fields["TEMPLATES_HEIGHT_MM"].setValue(3)
     tab.build()
     tab.wait(tab.idle)
-    assert tab.items["layout"].text(1) == "up to date" and (project.folder / "tiles" / "layout.3mf").is_file() and window.errors == []
+    assert tab.items["layout"].text(1) == "Up to date" and (project.folder / "tiles" / "layout.3mf").is_file() and window.errors == []
     assert tab._file("layout").name == "layout.3mf" and tab.preview.grid
 
 
@@ -1060,7 +1060,7 @@ def test_stop_building(window, generate):
     window.choose = lambda *a: 0                                     # one may have been finished
     tab.build()
     tab.wait(tab.idle)
-    assert tile_texts(tab) == ["up to date"] * 4
+    assert tile_texts(tab) == ["Up to date"] * 4
 
 
 def test_settings_of_the_tiler(window, generate):

@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFormLay
 from tiler.core.common import LAYOUT
 from tiler.core.layout import parse_template_settings, read_template_raw
 from tiler.ui.prep_process import BuildProcess
-from tiler.ui.prep_tab import COLOURS, NumberField, _dot, add_text
+from tiler.ui.prep_tab import COLOURS, NumberField, _dot, add_text, capital
 from tiler.ui.project import FILES
 from tiler.ui.project_tab import AXES, PathField
 from tiler.ui.stages import Setting
@@ -102,7 +102,7 @@ class GenerateTab(QWidget):
         self.problem = ""
 
         self.list = QTreeWidget()
-        self.list.setHeaderLabels(["Tile", "State"])
+        self.list.setHeaderLabels(["Tile", "Status"])
         self.list.setRootIsDecorated(False)
         self.list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.list.header().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
@@ -353,8 +353,8 @@ class GenerateTab(QWidget):
             t = self.tiles[tag]
             item.setIcon(1, self.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxWarning) if t.get("warnings") or tag in unfit and t["state"] != "running"
                          else _dot(DOTS[t["state"]]))
-            item.setText(1, t["text"] + (", does not fit the printer" if tag in unfit else ""))
-            item.setToolTip(1, "\n".join([t["text"], *t.get("warnings", ()), *([unfit[tag]] if tag in unfit else [])]))
+            item.setText(1, capital(t["text"]) + (", does not fit the printer" if tag in unfit else ""))
+            item.setToolTip(1, "\n".join([capital(t["text"]), *t.get("warnings", ()), *([unfit[tag]] if tag in unfit else [])]))
         self._filling = False
         if self.isVisible():
             ticked = set(self.ticked)
@@ -457,7 +457,7 @@ class GenerateTab(QWidget):
             self.tiles = {t["tag"]: {**t, "warnings": kept.get(t["tag"], []) if t["state"] == "current" else []} for t in event["tiles"]}
             for tag in failed & set(self.tiles):                    # said until it is built, or the app is closed
                 if self.tiles[tag]["state"] in TO_BUILD:
-                    self.tiles[tag] |= {"state": "failed", "text": "stopped by an error, see below"}
+                    self.tiles[tag] |= {"state": "failed", "text": "error: see below"}
             self.problem, self._told = event["problem"], True
             self._fill_list()
 
@@ -530,7 +530,7 @@ class GenerateTab(QWidget):
         self._run = p = BuildProcess(self.project.folder / FILES["project"], ["--tiles", *tags, *options], self)
         self._todo, self._line = set(tags), ""
         for tag in tags:
-            self.tiles[tag] |= {"state_before": self.tiles[tag]["state"], "text_before": self.tiles[tag]["text"], "text": "waiting", "warnings": []}
+            self.tiles[tag] |= {"state_before": self.tiles[tag]["state"], "text_before": self.tiles[tag]["text"], "text": "queued", "warnings": []}
         p.text.connect(self._heard)
         p.event.connect(self._progress)
         p.ended.connect(self._run_ended)
@@ -557,7 +557,7 @@ class GenerateTab(QWidget):
                 self._todo.discard(tag)
                 self.tiles[tag] |= {"ok": {"state": "current", "text": f"done: {event['text']}"},
                                     "skip": {"state": "empty", "text": f"nothing to build: {event['text']}"},
-                                    "fail": {"state": "failed", "text": "stopped by an error, see below"}}[state] | {"warnings": event["warnings"]}
+                                    "fail": {"state": "failed", "text": "error: see below"}}[state] | {"warnings": event["warnings"]}
                 if state != "fail":
                     self._filling = True
                     self.items[tag].setCheckState(0, Qt.CheckState.Unchecked)          # what is left ticked is what is left to do
@@ -572,7 +572,7 @@ class GenerateTab(QWidget):
         self._run.deleteLater()
         self._run = None
         for tag in self._todo:                                      # it ended before they were done: out of memory, a missing file, ...
-            self.tiles[tag] |= {"state": "failed", "text": "stopped by an error, see below"}
+            self.tiles[tag] |= {"state": "failed", "text": "error: see below"}
         failed = sum(t["state"] == "failed" for t in self.tiles.values())
         add_text(self.log, "\n" if ok and not failed else "Stopped by an error, see above.\n\n" if not ok else f"{failed} failed, see above.\n\n")
         self._show_tiles()
