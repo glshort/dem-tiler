@@ -17,7 +17,6 @@ from rasterio.features import rasterize
 from rasterio.transform import from_origin
 from shapely.geometry import box
 
-from tiler.core import build_tiles as tiler
 from tiler.core.common import utf8_output
 from tiler.core.config import load_config
 
@@ -71,6 +70,7 @@ def _between(a, xs, ys, x, y):
 
 def read_tile(cfg, name):
     """TilePicture of one tile, given by its name in the grid or the name of its file."""
+    from tiler.core import build_tiles as tiler                     # not for the app, which only draws: it is big, and can't be loaded without a console
     tiler.input_files(cfg)                                          # stops if one isn't there
     job = tiler.load_grid(cfg)
     idx = tiler.pick_tiles(job, [name])[0]

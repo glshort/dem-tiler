@@ -1205,3 +1205,11 @@ def test_tile_preview(window, generate):
     assert window.save()
     tab.wait(lambda: tab.idle() and view._run is None and view.error)
     assert "FOREST_PATH not found" in view.text.text() and window.errors == []
+
+
+def test_the_app_starts_without_a_console():
+    """Double-clicked on Windows it has no output at all: sys.stdout and sys.stderr are None."""
+    code = ("import sys; out, sys.stdout, sys.stderr = sys.stderr, None, None\n"
+            "try:\n    import tiler.ui.__main__, tiler.ui.main_window\nexcept BaseException as e:\n    out.write(repr(e)); sys.exit(1)")
+    run = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr

@@ -4,7 +4,7 @@ import traceback
 
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from tiler.ui.main_window import APP_NAME, MainWindow
+APP_NAME = "DEM Tiler"
 
 
 def show_error(*error):
@@ -18,6 +18,7 @@ def main():
     app = QApplication(sys.argv)
     if sys.stderr is None:
         sys.excepthook = show_error
+    from tiler.ui.main_window import MainWindow                     # only now, so that an error in there is shown, too
     app.setOrganizationName("dem-tiler")
     app.setApplicationName(APP_NAME)
     window = MainWindow()
