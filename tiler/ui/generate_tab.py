@@ -1,6 +1,6 @@
 """The Generate tab: which tiles are built and up to date, which ones to build now, and the settings only the tiler uses.
 
-The tiles are ticked in the list or on the map. What is built runs as one process, the same as on the command line, with workers of its own."""
+The tiles are ticked in the list; the one picked there is shown as it will look. What is built runs as one process, the same as on the command line, with workers of its own."""
 import os
 import re
 from typing import NamedTuple
@@ -8,7 +8,7 @@ from typing import NamedTuple
 from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPlainTextEdit,
-                               QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter, QStyle, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+                               QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter, QStyle, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from tiler.core.common import LAYOUT
 from tiler.core.layout import parse_template_settings, read_template_raw
@@ -104,7 +104,7 @@ class GenerateTab(QWidget):
     changed = Signal()                                              # a setting
 
     def __init__(self, window):
-        """window: the main window, for saving, for its questions and messages, and for the map it shares with the Prep tab."""
+        """window: the main window, for saving, for its questions and messages, and for the Prep tab's map, which checks what fits the printer."""
         super().__init__()
         self.window_, self.project, self.preview = window, None, window.prep_tab.preview
         self.tiles, self.items = {}, {}                             # {tag: {"label", "state", "text"}}, {tag: its line in the list}
@@ -112,6 +112,7 @@ class GenerateTab(QWidget):
         self._asked = None                                          # tiles to build once the check is done
         self._stale = True                                          # the states on screen may be old
         self._filling = False                                       # ticks being set by the app
+        self._opened = False                                        # the tab was opened, and the previews weren't brought up to date yet
         self.problem = ""
 
         self.list = QTreeWidget()
@@ -151,14 +152,8 @@ class GenerateTab(QWidget):
         self.panel = QScrollArea()
         self.panel.setWidgetResizable(True)
         self.panel.setFrameShape(QFrame.Shape.NoFrame)
-        self.map_place = QWidget()
-        QVBoxLayout(self.map_place).setContentsMargins(0, 0, 0, 0)
-        self.tile_view = TileView(lambda: not window.prep_tab.running)
-        self.views = QTabWidget()
-        self.views.addTab(self.map_place, "Map")
-        self.views.addTab(self.tile_view, "Tile preview")
-        self.views.setTabToolTip(1, "The tile picked in the list, from above, in its filament colours: worked out from the layers, before it is built")
-        self.views.currentChanged.connect(lambda _i: self._show_tile())
+        self.tile_view = TileView(lambda: not window.prep_tab.running, lambda: self.running)
+        self.tile_view.working.connect(self._show_tiles)
 
         def row(*widgets):
             line = QHBoxLayout()
@@ -184,7 +179,7 @@ class GenerateTab(QWidget):
         column.addWidget(self.log, 1)
         left, right = QSplitter(Qt.Orientation.Vertical), QSplitter(Qt.Orientation.Vertical)
         split = QSplitter(Qt.Orientation.Horizontal)
-        for splitter, parts, sizes in ((left, (upper, lower), (400, 300)), (right, (self.panel, self.views), (300, 400)), (split, (left, right), (400, 700))):
+        for splitter, parts, sizes in ((left, (upper, lower), (400, 300)), (right, (self.panel, self.tile_view), (300, 400)), (split, (left, right), (400, 700))):
             for i, part in enumerate(parts):
                 splitter.addWidget(part)
                 splitter.setStretchFactor(i, sizes[i])
@@ -192,7 +187,6 @@ class GenerateTab(QWidget):
             splitter.setChildrenCollapsible(False)
         page = QVBoxLayout(self)
         page.addWidget(split)
-        self.preview.picked.connect(self._picked)
         self.preview.grid_checked.connect(self._show_tiles)
         self._show_running()
 
@@ -356,26 +350,22 @@ class GenerateTab(QWidget):
         if not self._filling and column == 0:
             self._show_tiles()
 
-    def _picked(self, tag):
-        """Clicked on the map, which the Prep tab shows too."""
-        if self.isVisible() and tag in self.items and tag != LAYOUT:
-            self.tick(set(self.ticked) ^ {tag})
-            self.list.setCurrentItem(self.items[tag])
-
     def _current_changed(self):
         if not self._filling:
             self._show_running()
             self._show_tile()
 
     def _show_tile(self):
-        """The current line of the list in the tile preview; the first one if there is none."""
-        if self.views.currentWidget() is self.tile_view:
-            if self.list.currentItem() is None and self.items:
-                self.list.setCurrentItem(next(iter(self.items.values())))           # comes back here
-                return
-            item = self.list.currentItem()
-            tag = item.data(0, Qt.ItemDataRole.UserRole) if item else None
-            self.tile_view.show_tile(None if tag == LAYOUT else tag, item.text(0) if item else "")
+        """The current line of the list in the tile preview."""
+        item = self.list.currentItem()
+        tag = item.data(0, Qt.ItemDataRole.UserRole) if item else None
+        self.tile_view.show_tile(None if tag == LAYOUT else tag, item.text(0) if item else "")
+
+    def _update_previews(self):
+        """Once each time the tab is opened, as soon as the tiles are known and no prep stage is replacing files."""
+        if self._opened and self.isVisible() and not self._check and not self._stale and not self.window_.prep_tab.running:
+            self._opened = False
+            self.tile_view.update_all([tag for tag in self.items if tag != LAYOUT])
 
     def _fill_list(self):
         """One line for each tile, the layout last. Ticks stay; at first, what isn't built or is out of date is ticked, but not a new layout:
@@ -396,8 +386,8 @@ class GenerateTab(QWidget):
                                    "their screws go on the wall")
             item.setCheckState(0, Qt.CheckState.Checked if on else Qt.CheckState.Unchecked)
             self.list.addTopLevelItem(item)
-        if current in self.items:
-            self.list.setCurrentItem(self.items[current])
+        if self.items:                                              # the first one at first
+            self.list.setCurrentItem(self.items[current if current in self.items else next(iter(self.items))])
         self._filling = False
         self._show_tiles()
         self._show_tile()
@@ -407,14 +397,13 @@ class GenerateTab(QWidget):
         self._filling = True
         for tag, item in self.items.items():
             t = self.tiles[tag]
+            if self.tile_view.works_on(tag) and t["state"] != "running" and not (self.running and tag in self._todo):       # building it says more
+                t = {"state": "running", "text": "building preview"}
             item.setIcon(1, self.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxWarning) if t.get("warnings") or tag in unfit and t["state"] != "running"
                          else _dot(DOTS[t["state"]]))
             item.setText(1, capital(t["text"]) + (", does not fit the printer" if tag in unfit else ""))
             item.setToolTip(1, "\n".join([capital(t["text"]), *t.get("warnings", ()), *([unfit[tag]] if tag in unfit else [])]))
         self._filling = False
-        if self.isVisible():
-            ticked = set(self.ticked)
-            self.preview.mark_tiles({tag: (t["state"], tag in ticked) for tag, t in self.tiles.items()})
         self._show_running()
 
     def _file(self, tag):
@@ -469,7 +458,8 @@ class GenerateTab(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
-        self.map_place.layout().addWidget(self.preview)
+        if not event.spontaneous():                                 # not when the window comes back from being minimized
+            self._opened = True
         if self.project:
             self._enable_colours()                                  # the Prep tab may have added or removed layers
             if not self.project.modified:
@@ -477,6 +467,8 @@ class GenerateTab(QWidget):
         self._show_tiles()
         if self._stale:
             self.check()
+        self.preview.refresh(hidden_grid=True)
+        self._update_previews()
 
     def refresh(self):
         """The saved project or its layers may have changed: check now if the tab is open, else when it is."""
@@ -529,12 +521,13 @@ class GenerateTab(QWidget):
             self.tiles = {}
             self._fill_list()
         check.deleteLater()
-        self.preview.refresh()
-        self.tile_view.refresh()
+        self.preview.refresh(hidden_grid=True)
         self.show_saved()
         self._show_running()
         if asked and ok:
             self._start([tag for tag in asked if tag in self.tiles])
+        self._update_previews()                                     # last: a build goes first
+        self.tile_view.go_on()                                      # those that waited for one
 
     # ---------------------------------------------------------------- build
     def build(self):
@@ -616,7 +609,7 @@ class GenerateTab(QWidget):
             else:
                 self._todo.discard(tag)
                 self.tiles[tag] |= {"ok": {"state": "current", "text": f"done: {event['text']}"},
-                                    "skip": {"state": "empty", "text": f"nothing to build: {event['text']}"},
+                                    "skip": {"state": "empty", "text": f"skipped: {event['text']}"},
                                     "fail": {"state": "failed", "text": "error: see below", "seen": None}}[state] | {"warnings": event["warnings"]}
                 if state != "fail":
                     self._filling = True
@@ -640,16 +633,19 @@ class GenerateTab(QWidget):
 
     def stop_clicked(self):
         was_running = self.running
-        self.stop()
+        self._stop_build()
         if was_running:
             add_text(self.log, "\nStopped. Finished tiles are kept.\n\n")
         self.check()
 
     def stop(self):
         """End whatever runs, without a word."""
+        self._stop_build()
+        self.tile_view.stop()
+
+    def _stop_build(self):
         self._asked = None
         self.stop_check()
-        self.tile_view.stop()
         if self._run:
             self._run.stop()
             self._run.deleteLater()

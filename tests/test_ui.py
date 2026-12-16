@@ -931,7 +931,8 @@ def generate(window, app, tmp_path):
     window.open_project(tmp_path / "projects" / "isle")
     assert tab._check is None                                        # nothing is started before the tab is opened
     window.tabs.setCurrentWidget(tab)
-    wait(tab.idle)
+    tab.seen = set()                                                 # statuses until the previews are there
+    wait(lambda: tab.seen.update(tile_texts(tab)) or previews_done(tab))
     yield tab
     tab.stop()
 
@@ -945,19 +946,15 @@ def tile_texts(tab):
 
 
 def test_build_from_the_generate_tab(window, generate):
-    """Ticked tiles are built, with their state in the list and on the map; a changed setting puts them out of date."""
+    """Ticked tiles are built, with their state in the list; a changed setting puts them out of date."""
     tab, folder = generate, window.project.folder / "tiles"
-    assert list(tab.items) == ["tile_01", "tile_02", "tile_03", "tile_04", "layout"] and tile_texts(tab) == ["Not built yet"] * 4
+    assert list(tab.items) == ["tile_01", "tile_02", "tile_03", "tile_04", "layout"] and tile_texts(tab) == ["Pending"] * 4
     assert tab.build_button.text() == "Build 4 tiles" and not window.isWindowModified()
-    tab.wait(lambda: not tab.preview.busy and tab.preview.grid)
-    tab.tick(["tile_01"])
-    place = next(t for t in tab.preview.grid.tiles if t.tag == "tile_03").at
-    tab.preview.view.clicked.emit(QPointF(*place))                   # on the map
-    assert tab.ticked == ["tile_01", "tile_03"] and tab.preview.items["tile_grid"].marks["tile_03"] == ("new", True)
+    tab.tick(["tile_01", "tile_03"])
     seen = set()
     tab.build()
     tab.wait(lambda: seen.update(tile_texts(tab)) or tab.idle())
-    assert tile_texts(tab) == ["Up to date", "Not built yet"] * 2 and tab.ticked == []
+    assert tile_texts(tab) == ["Up to date", "Pending"] * 2 and tab.ticked == []
     assert sorted(p.name for p in folder.glob("*.3mf")) == ["tile_01.3mf", "tile_03.3mf"]
     assert {"Queued", "Running: Painting"} <= seen and any(t.startswith("Done: ") for t in seen), seen
     log = tab.log.toPlainText()
@@ -1017,10 +1014,10 @@ def test_what_is_up_to_date_is_asked_about(window, generate, monkeypatch):
     run.event.emit({"event": "tile", "tag": "tile_01", "state": "fail", "text": "MemoryError()", "warnings": []})
     run.ended.emit(True)
     assert tab.tiles["tile_01"]["state"] == "failed" and "tile_01" in tab.ticked
-    for sig, text in (("a", "Error: see below"), ("a", "Error: see below"), ("b", "Not built yet")):        # until its settings change
+    for sig, text in (("a", "Error: see below"), ("a", "Error: see below"), ("b", "Pending")):        # until its settings change
         if not tab._check:
             tab.check()
-        tab._check.event.emit({"event": "status", "problem": "", "tiles": [{"tag": "tile_01", "label": "1", "state": "new", "text": "not built yet", "sig": sig}]})
+        tab._check.event.emit({"event": "status", "problem": "", "tiles": [{"tag": "tile_01", "label": "1", "state": "new", "text": "pending", "sig": sig}]})
         tab._check.ended.emit(True)
         assert tile_texts(tab) == [text] and tab.ticked == ["tile_01"]
 
@@ -1142,37 +1139,39 @@ def test_generate_says_what_is_missing(window, app, tmp_path):
     assert tab.note.text() and "Traceback" not in tab.note.text() and not tab.build_button.isEnabled() and not window.isWindowModified()
 
 
-def test_the_map_is_in_the_open_tab(window, generate):
-    """Both tabs show the same map; a drag is not a click."""
-    tab, view = generate, generate.preview.view
-    assert tab.map_place.isAncestorOf(view) and view.isVisible()
-    tab.wait(lambda: not tab.preview.busy and tab.preview.grid)
-    assert tab.preview.items["tile_grid"].marks is not None
-    clicks, left = [], Qt.MouseButton.LeftButton
-    view.clicked.connect(clicks.append)
-    for moves in ((), (150, 200)):
-        for kind, x in (("Press", 100), *(("Move", x) for x in moves), ("Release", moves[-1] if moves else 100)):
-            event = QMouseEvent(getattr(QEvent.Type, f"MouseButton{kind}" if kind != "Move" else "MouseMove"), QPointF(x, 50), QPointF(x, 50),
-                                Qt.MouseButton.NoButton if kind == "Move" else left, Qt.MouseButton.NoButton if kind == "Release" else left,
-                                Qt.KeyboardModifier.NoModifier)
-            getattr(view, f"mouse{kind}Event")(event)
-    assert len(clicks) == 1
-    window.tabs.setCurrentWidget(window.prep_tab)
-    tab.wait(view.isVisible)                                         # Qt shows a moved widget a moment later
-    assert window.prep_tab.map_place.isAncestorOf(view) and view.isVisible() and tab.preview.items["tile_grid"].marks is None
+def test_list_says_what_does_not_fit(window, generate):
+    """The map in the Prep tab knows, and it was never on screen."""
+    tab = generate
+    tab.wait(lambda: tab.preview.grid)
+    assert not any("fit the printer" in t for t in tile_texts(tab)) and set(tab.preview.items) == {"tile_grid"}
+    window.project.set("DUAL_W_MM", 20.0)
+    assert window.save()
+    tab.wait(lambda: tab.idle() and all("does not fit the printer" in t for t in tile_texts(tab)))
 
 
-def test_tile_preview(window, generate):
-    """The tile picked in the list, worked out once; colours and exaggeration show without saving, and a prep run can always replace the files."""
+def previews_done(tab):
+    return tab.idle() and not tab._opened and not tab.tile_view._runs and not tab.tile_view._todo
+
+
+def reopen(window, tab):
+    window.tabs.setCurrentWidget(window.project_tab)
+    window.tabs.setCurrentWidget(tab)
+
+
+def test_tile_previews(window, generate, monkeypatch):
+    """Opening the tab works out all tiles, several at once; again only if files or settings changed, and only when it is opened again."""
+    from tiler.ui import tile_view
     tab, view = generate, generate.tile_view
-    tab.wait(lambda: not tab.preview.busy and tab.preview.grid)
-    done = lambda: view._run is None and (view.tile is not None or view.error)
-    assert view.tile is None and view._run is None                   # nothing is read before it is looked at
-    tab.views.setCurrentWidget(view)
-    assert tab.list.currentItem() is tab.items["tile_01"] and "Working out tile 1" in view.text.text()
-    tab.wait(done)
+    started, most = [], []
+    start = tile_view.TileView._start
+    monkeypatch.setattr(tile_view.TileView, "_start", lambda v, tag: (start(v, tag), started.append(tag), most.append(len(v._runs))))
+    tab.wait(lambda: previews_done(tab))
+    kept = lambda tag: view._kept[view._key(tag)]
+    assert tab.seen == {"Pending", "Building preview"} and tile_texts(tab) == ["Pending"] * 4
+    assert len(view._kept) == 4 and all(k.tile and k.state for k in view._kept.values())
+    assert tab.list.currentItem() is tab.items["tile_01"] and view.tile is kept("tile_01").tile     # the first one, without a click
+    assert view.text.text().startswith("Tile 1: 4") and "north up" in view.text.text() and view._item is not None
     first = view.tile
-    assert view.error == "" and view.text.text().startswith("Tile 1: 4") and "north up" in view.text.text() and view._item is not None
 
     def middle():
         image = view._item.levels[0]
@@ -1180,31 +1179,85 @@ def test_tile_preview(window, generate):
     before, text = middle(), view.text.text()
     tab.fields["BAMBU_TEMPLATE_3MF"].edit.setText("template.3mf")
     tab.wait(lambda: middle() != before)
-    assert middle()[2] > middle()[0] and view.tile is first and window.isWindowModified()           # the template's blue
+    assert middle()[2] > middle()[0] and window.isWindowModified()   # the template's blue, without saving
     tab.fields["VERT_EXAG"].setValue(5)
     tab.wait(lambda: view.text.text() != text)
-    assert view.tile is first and view._run is None
-
+    assert window.save()
+    started.clear()
     tab.list.setCurrentItem(tab.items["tile_04"])
-    assert view.tile is None and view._run is not None
-    assert window.may_prep() and view._run is None                   # ended at once
-    tab.check()
-    tab.wait(lambda: tab.idle() and done())
-    assert view.tile is not None and view.tile is not first and tab.list.currentItem() is tab.items["tile_04"]       # still, after the check
-    tab.list.setCurrentItem(tab.items["tile_01"])
-    assert view.tile is first                                        # remembered
+    assert view.tile is kept("tile_04").tile
     tab.list.setCurrentItem(tab.items["layout"])
-    assert view.tile is None and "Pick a tile" in view.text.text()
+    assert view.tile is None and view.text.text() == ""
+    tab.list.setCurrentItem(tab.items["tile_01"])
+    tab.wait(tab.idle)
+    reopen(window, tab)
+    tab.wait(lambda: previews_done(tab))
+    assert started == [] and view.tile is first                      # colours and heights are no reason
 
+    most.clear()
     window.project.set("BULLNOSE_ENABLED", True, section="top_edge")
     assert window.save()
-    tab.list.setCurrentItem(tab.items["tile_01"])
-    tab.wait(lambda: tab.idle() and done())
-    assert view.tile.size_mm > first.size_mm                         # read again: with the rounded edge
+    tab.wait(lambda: previews_done(tab))
+    assert started == [] and view.tile is first                      # not while the tab stays open
+    reopen(window, tab)
+    assert started == ["tile_01", "tile_02", "tile_03", "tile_04"] and max(most) == 4 and view.tile is first and "being updated" in view.text.text()
+    assert tile_texts(tab) == ["Building preview"] * 4
+    assert window.may_prep() and not view._runs and not view._todo   # ended at once
+    assert tile_texts(tab) == ["Pending"] * 4
+    reopen(window, tab)
+    tab.wait(lambda: previews_done(tab))
+    assert view.tile.size_mm > first.size_mm and tab.list.currentItem() is tab.items["tile_01"]
+
     window.project.set("FOREST_PATH", "gone.gpkg")
     assert window.save()
-    tab.wait(lambda: tab.idle() and view._run is None and view.error)
+    reopen(window, tab)
+    tab.wait(lambda: previews_done(tab) and view.error)
     assert "FOREST_PATH not found" in view.text.text() and window.errors == []
+    window.close_project()
+    assert view.tile is None and view.text.text() == "" and not view._runs
+
+
+def test_tile_preview_queue(window, generate, monkeypatch):
+    """The one picked goes first, a build goes before the others, and the cache doesn't grow past its limit."""
+    from tiler.ui import tile_view
+    tab, view = generate, generate.tile_view
+    tab.wait(lambda: previews_done(tab))
+    tile = view.tile
+    size = view._kept[view._key("tile_01")].size
+    assert 0 < size <= tile_view.BIGGEST
+    started = []
+
+    def start(tag):
+        started.append(tag)
+        view._runs[tag] = None
+    monkeypatch.setattr(view, "_start", start)
+    monkeypatch.setattr(view, "stop", lambda: None)
+    tags = ["tile_01", "tile_02", "tile_03", "tile_04"]
+    monkeypatch.setattr(tile_view, "AT_ONCE", 1)
+    view._kept.clear()
+    view.update_all(tags)
+    view.show_tile("tile_03", "3")
+    assert started == ["tile_01"] and view._todo == ["tile_03", "tile_02", "tile_04"]
+
+    def ends():
+        tag, _ = view._runs.popitem()
+        view._keep(tag, tile_view.Kept("x", tile))
+        view.go_on()
+    ends()
+    assert started == ["tile_01", "tile_03"] and view.tile is None
+    monkeypatch.setattr(view, "busy", lambda: True)                  # a build
+    ends()
+    assert view.tile is tile and not view._runs and view._todo == ["tile_02", "tile_04"]
+    view.show_tile("tile_04", "4")
+    assert started[2:] == ["tile_04"]
+    monkeypatch.setattr(view, "busy", lambda: False)
+    monkeypatch.setattr(tile_view, "BIGGEST", size)
+    monkeypatch.setattr(tile_view, "CACHE_BYTES", 3 * size)
+    ends()
+    assert len(started) == 3 and view._todo == ["tile_02"]           # full: no more by itself
+    view.show_tile("tile_02", "2")
+    ends()
+    assert [tag for _, tag in view._kept] == ["tile_03", "tile_04", "tile_02"]       # the one not used for longest went
 
 
 def test_the_app_starts_without_a_console():
@@ -1218,6 +1271,8 @@ def test_the_app_starts_without_a_console():
 def test_show_all_layers(window, generate):
     """Every layer the project has is switched on and drawn; those it doesn't use stay off."""
     tab, view = generate, generate.preview
+    window.tabs.setCurrentWidget(window.prep_tab)
+    tab.wait(view.isVisible)
     off = {name for name, box in view.boxes.items() if not box.isEnabled()}
     assert "crops" in off and not view.boxes["forest"].isChecked()
     view.all_button.click()

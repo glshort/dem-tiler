@@ -1,11 +1,13 @@
 """The tile preview in the Generate tab: one tile from above, in its filament colours and with its relief, before it is built.
 
-The tile is worked out by a process of its own (tiler.core.tile_preview), which can be ended at once when a prep stage wants to replace the files
-it reads. Colours and vertical exaggeration are put on here, so changing them shows at once, saved or not."""
+All tiles are worked out when the tab is opened, a few side by side, and remembered until their files or settings change. Each has a process of its
+own (tiler.core.tile_preview), which can be ended at once when a prep stage wants to replace the files it reads. Colours and vertical
+exaggeration are put on here, so changing them shows at once, saved or not."""
 import tempfile
 from pathlib import Path
+from typing import NamedTuple
 
-from PySide6.QtCore import QEvent, QRectF, Qt, QTimer
+from PySide6.QtCore import QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QPainter
 from PySide6.QtWidgets import QGraphicsItem, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
@@ -15,7 +17,9 @@ from tiler.ui.prep_process import PrepProcess
 from tiler.ui.preview import MapView, _stamp
 from tiler.ui.project import FILES
 
-KEPT = 4                           # tiles remembered, so going back to one is quick
+AT_ONCE = 4                        # tiles worked out side by side; each takes 1 to 4 GB for some seconds
+CACHE_BYTES = 2_000_000_000        # for the tiles remembered, of all projects opened; about 60 big ones
+BIGGEST = tile_preview.MAX_PIXELS ** 2 * 5         # bytes of the biggest there can be
 # Settings that change nothing about what is read: put on here, or of no account from above
 NOT_READ = {"VERT_EXAG", "N_WORKERS", "BAMBU_TEMPLATE_3MF", "OUTPUT_FOLDER", "MARKS_ENABLED", "MARK_FILAMENT", "MOUNT_HOLE_DIAMETER_MM", "MOUNT_HOLE_DEPTH_MM",
             "TEMPLATES_HEIGHT_MM", "MOUNT_POINTS_PATH", "BOWTIES_PATH", "OVERHANG_PATH", "TEMPLATES_BAMBU_TEMPLATE_3MF", *tile_preview.MATERIALS}
@@ -48,15 +52,29 @@ class PictureItem(QGraphicsItem):
         painter.drawImage(self.bounds, image)
 
 
+class Kept(NamedTuple):
+    state: object                  # of what it was read from; None: work it out again next time
+    tile: object                   # TilePicture or None
+    error: str = ""
+
+    @property
+    def size(self):
+        return sum(a.nbytes for a in self.tile[:3]) if self.tile else 0
+
+
 class TileView(QWidget):
-    def __init__(self, may_read):
-        """may_read(): False while the files are being replaced."""
+    working = Signal()                                              # what works_on() says has changed
+
+    def __init__(self, may_read, busy):
+        """may_read(): False while the files are being replaced. busy(): True while tiles are being built, which needs the memory: then only the
+        tile on screen is worked out."""
         super().__init__()
-        self.may_read = may_read
+        self.may_read, self.busy = may_read, busy
         self.project, self.tag, self.label, self.look = None, None, "", None
         self.tile, self.error = None, ""                            # what is on screen, or why nothing is
-        self._kept = {}                                             # {(tag, state of what it was read from): TilePicture}
-        self._key = self._run = self._folder = self._item = self._drawn = None       # _key: of the tile on screen, or of the error
+        self._kept = {}                                             # {(project folder, tag): Kept}, the one used last at the end
+        self._todo, self._runs = [], {}                             # tags still to do, {tag: its process}
+        self._item = self._drawn = None
 
         self.text = QLabel()
         self.text.setWordWrap(True)
@@ -82,32 +100,38 @@ class TileView(QWidget):
     def show_project(self, project, look):
         """look() -> ({setting of a colour: (r, g, b)}, vertical exaggeration), as they are in the window now."""
         self.stop()
-        self.project, self.look, self.tag, self.label = project, look, None, ""
-        self._kept.clear()
-        self._clear()
-        self._show_text()
+        self.project, self.look = project, look
+        self.show_tile(None)
 
     def show_tile(self, tag, label=""):
-        """tag: the name of its file; None: no tile."""
+        """tag: the name of its file; None: no tile. Shows what is remembered, also if that is out of date; works it out only if there is nothing."""
         if tag != self.tag:
-            self.stop()
-            self.tag, self.label, self.view.fitted = tag, label, True
-            self._clear()
-        self.refresh()
+            self.view.fitted = True
+        elif self.tile is not None or self.error:
+            return
+        self.tag, self.label = tag, label
+        kept = self._kept.pop(self._key(tag), None) if tag else None
+        if kept:
+            self._kept[self._key(tag)] = kept                       # used last
+        if tag in self._todo or tag and not kept and tag not in self._runs:
+            self._todo = [tag] + [t for t in self._todo if t != tag]                # before the others
+        self._show(kept)
+        self.go_on()
 
-    def refresh(self):
-        """Read the tile if it isn't on screen yet, or its files or settings have changed. Cheap when nothing did."""
-        if self.project and self.tag and self.isVisible() and self.may_read():
-            key = self._state()
-            if self._run and self._run.key != key:
-                self.stop()
-            if key != self._key and not self._run:
-                if key in self._kept:
-                    self._show(key, self._kept[key])
-                else:
-                    self._start(key)
-            self.redraw()
-        self._show_text()
+    def update_all(self, tags):
+        """Work out those of these tiles that aren't there yet, or whose files or settings have changed since."""
+        state = self._state()
+        for tag in [t for t, run in self._runs.items() if run.state != state]:
+            self._end_run(tag)
+        self._todo = [t for t in tags if t not in self._runs and not ((kept := self._kept.get(self._key(t))) and kept.state == state)]
+        self._todo.sort(key=lambda t: t != self.tag)                # the one on screen first
+        self.go_on()
+
+    def works_on(self, tag):
+        return tag in self._runs
+
+    def _key(self, tag):
+        return str(self.project.folder), tag
 
     def redraw(self):
         """Colours or exaggeration may have changed."""
@@ -115,64 +139,87 @@ class TileView(QWidget):
             self._soon.start()
 
     def _state(self):
-        """Changes when the tile has to be read again: the saved settings that count, and the files."""
+        """Changes when the tiles have to be read again: the saved settings that count, and the files."""
         try:
             settings = {k: v for k, v in read_toml(self.project.folder / FILES["project"]).items() if k not in NOT_READ}
         except SystemExit as e:                                     # how the core reports bad settings
-            return self.tag, str(e)
-        return self.tag, repr(sorted(settings.items())), tuple(_stamp(Path(settings[k])) for k in PATH_KEYS if settings.get(k))
+            return str(e)
+        return repr(sorted(settings.items())), tuple(_stamp(Path(settings[k])) for k in PATH_KEYS if settings.get(k))
 
     # ---------------------------------------------------------------- reading
-    def _start(self, key):
-        self._folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        out = Path(self._folder.name) / "tile.npz"
-        self._run = p = TileProcess(self.project.folder / FILES["project"], ["--tile", self.tag, "--out", str(out)], self)
-        p.key = key
-        p.ended.connect(lambda ok: self._ended(ok, out))
-        p.start()
+    def go_on(self):
+        """Start the next ones, as many as may run."""
+        while self._todo and len(self._runs) < AT_ONCE and self.may_read():
+            if self._todo[0] != self.tag and (self.busy() or not self._room()):
+                break
+            self._start(self._todo.pop(0))
+        self._show_text()
 
-    def _ended(self, ok, out):
-        run, tile, error = self._run, None, ""
+    def _room(self):
+        """Whether one more fits in next to the other tiles of this project: more would only push those out."""
+        here = sum(k.size for (folder, _tag), k in self._kept.items() if folder == str(self.project.folder))
+        return here + (len(self._runs) + 1) * BIGGEST <= CACHE_BYTES
+
+    def _start(self, tag):
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        out = Path(folder.name) / "tile.npz"
+        self._runs[tag] = p = TileProcess(self.project.folder / FILES["project"], ["--tile", tag, "--out", str(out)], self)
+        p.state, p.folder = self._state(), folder
+        p.ended.connect(lambda ok: self._ended(tag, ok, out))
+        p.start()
+        self.working.emit()
+
+    def _ended(self, tag, ok, out):
+        run, tile, error = self._runs[tag], None, ""
         try:
             tile = tile_preview.load(out) if ok else None
         except (OSError, ValueError) as e:
             error = str(e)
         if tile is None:
             error = error or (run.output.strip().splitlines() or ["it ended without a word"])[-1]
-        self._end_run()
-        if tile is not None:
-            self._kept[run.key] = tile
-            while len(self._kept) > KEPT:
-                del self._kept[next(iter(self._kept))]
-        self._show(run.key, tile, error)
-        self.refresh()                                              # something may have changed meanwhile
+        state = run.state if tile is not None and run.state == self._state() else None        # else tried again next time: something changed meanwhile
+        self._end_run(tag)
+        self._keep(tag, Kept(state, tile, error))
+        self.go_on()
 
-    def _end_run(self):
-        self._run.deleteLater()
-        self._run = None
-        self._folder.cleanup()
+    def _keep(self, tag, kept):
+        key = self._key(tag)
+        self._kept.pop(key, None)
+        self._kept[key] = kept
+        size = sum(k.size for k in self._kept.values())
+        for old in list(self._kept):
+            if size <= CACHE_BYTES:
+                break
+            if old not in (key, self.tag and self._key(self.tag)):
+                size -= self._kept.pop(old).size
+        if tag == self.tag:
+            self._show(kept)
+
+    def _end_run(self, tag):
+        run = self._runs.pop(tag)
+        run.stop()
+        run.deleteLater()
+        run.folder.cleanup()
+        self.working.emit()
 
     def stop(self):
-        """Leave the files alone, at once. The next refresh starts again."""
-        if self._run:
-            self._run.stop()
-            self._end_run()
+        """Leave the files alone, at once. What is missing is done when the tab is opened again."""
+        self._todo = []
+        for tag in list(self._runs):
+            self._end_run(tag)
+        self._show_text()
 
     # ---------------------------------------------------------------- drawing
-    def _clear(self):
-        self._key, self._drawn, self.tile, self.error = None, None, None, ""
-        self._remove_item()
-
     def _remove_item(self):
         if self._item:
             self.view.scene().removeItem(self._item)
             self._item = None
 
-    def _show(self, key, tile, error=""):
-        self._clear()
-        self._key, self.tile, self.error = key, tile, error
-        if tile is not None:
-            self._draw()
+    def _show(self, kept):
+        self._remove_item()
+        self._drawn = None
+        self.tile, self.error = (kept.tile, kept.error) if kept else (None, "")
+        self._draw()
         self._show_text()
 
     def _draw(self):
@@ -191,29 +238,23 @@ class TileView(QWidget):
         self._show_text()
 
     def _show_text(self):
+        coming = self.tag is not None and (self.tag in self._runs or self.tag in self._todo)
         if not self.project or not self.tag:
-            text = "Pick a tile in the list or on the map to see what it will look like." if self.project else ""
-        elif self._run:
-            text = f"Working out tile {self.label}..."
-        elif not self.may_read() and self.tile is None:
-            text = "The prep stages are running: the tile is shown once they are done."
-        elif self.error:
-            text = f"Tile {self.label} can't be shown: {self.error}"
+            text = ""
         elif self.tile is not None and self._drawn:
             w, h = self.tile.size_mm
             high = self.tile.highest_mm(self._drawn[1])
-            text = f"Tile {self.label}: {w:.0f} x {h:.0f} mm, north up, " + (f"land up to {high:.1f} mm above the sea" if high else "no land")
+            text = f"Tile {self.label}: {w:.0f} x {h:.0f} mm, north up, " + (f"land up to {high:.1f} mm above the sea" if high else "no land") + (
+                " (being updated)" if coming else "")
+        elif not self.may_read():
+            text = "The prep stages are running: the tile is shown once they are done."
+        elif coming:
+            text = f"Working out tile {self.label}..."
         else:
-            text = ""
+            text = f"Tile {self.label} can't be shown: {self.error}" if self.error else ""
         self.text.setText(text)
         self.fit_button.setEnabled(self.tile is not None)
 
-    # ---------------------------------------------------------------- window
     def showEvent(self, event):
         super().showEvent(event)
-        self.refresh()
-
-    def changeEvent(self, event):
-        super().changeEvent(event)
-        if event.type() == QEvent.Type.ActivationChange and self.isActiveWindow() and self.isVisible():
-            self.refresh()                                          # back from QGIS, maybe with a changed file
+        self.redraw()

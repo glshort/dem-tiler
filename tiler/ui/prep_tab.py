@@ -579,8 +579,6 @@ class PrepTab(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
-        self.map_place.layout().addWidget(self.preview)
-        self.preview.mark_tiles(None)
         if self._stale:
             self.check()
 

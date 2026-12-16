@@ -2345,7 +2345,7 @@ def _layout_status(cfg, record):
     try:
         layout_files(cfg)
     except SystemExit as e:
-        return "unavailable", str(e), None
+        return "unavailable", f"blocked: {e}", None
     sig = layout_signature(cfg)
     return *_tile_state(cfg, record, LAYOUT, sig, None), sig
 
@@ -2375,13 +2375,13 @@ def tile_status(cfg):
 def _tile_state(cfg, record, tag, sig, fit):
     rec, there = record.of(tag), output_exists(cfg, tag)
     if sig is None:
-        return ("unknown", "built before") if there else ("new", "not built yet")
+        return ("unknown", "unknown: input file missing") if there else ("new", "pending")
     if not there:
-        return ("empty", f"nothing to build: {rec['empty']}") if "empty" in rec and rec["sig"] == sig else ("new", "not built yet")
+        return ("empty", f"skipped: {rec['empty']}") if "empty" in rec and rec["sig"] == sig else ("new", "pending")
     if rec.get("sig") != sig:
-        return "outdated", "out of date: settings or input files changed"
+        return "outdated", "out of date"
     if cfg.OUTPUT_FORMAT == "3mf" and rec["fit"] != fit:
-        return "refit", "up to date, but has to be put on its plate again"
+        return "refit", "needs plate fitting"
     return "current", "up to date"
 
 
