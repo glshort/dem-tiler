@@ -16,6 +16,7 @@ def utf8_output():
             stream.reconfigure(encoding="utf-8", errors="replace")
 
 
+KEYS = "bowties"                   # the same for the keys of the bow-tie connectors, all in one file
 LAYOUT = "layout"                  # goes by this name among the tiles: the layout templates (tiles' own file names start with tile_)
 
 

@@ -1,4 +1,4 @@
-"""One tile in 3D, or all sheets of the layout, drawn by the graphics card: drag to turn it, right-drag to move it, wheel to zoom.
+"""One tile in 3D, all sheets of the layout, or the keys of the connectors on their plates, drawn by the graphics card: drag to turn it, right-drag to move it, wheel to zoom.
 
 The card draws into a picture of its own and the widget shows that, so the rest of the window is drawn as always. Without OpenGL 3.3 (a remote
 desktop, a virtual machine) start() says no, and the tile is shown from above instead."""
@@ -11,12 +11,13 @@ from PySide6.QtOpenGL import (QOpenGLBuffer, QOpenGLFramebufferObject, QOpenGLFr
                               QOpenGLVertexArrayObject)
 from PySide6.QtWidgets import QWidget
 
-from tiler.core.tile_preview import FLAT, LAND, LayoutPicture, LIGHT, MARK, MATERIALS, SEA, SHADE, UNMAPPED, UNPAINTED
+from tiler.core.tile_preview import FLAT, KeysPicture, LAND, LayoutPicture, LIGHT, MARK, MATERIALS, SEA, SHADE, UNMAPPED, UNPAINTED
 
 ANGLE = 0.0, 50.0                  # at first: seen from the south, so many degrees above the horizon
 IN_A_HOLE = 0.6                    # light in holes and pockets
 LINE, LINE_COLOUR = len(MATERIALS), (0.45, 0.45, 0.45)       # the other tiles: a material of its own, without light and shadow
-SHEET = (150, 150, 150)            # the sheets of the layout
+PLAIN = LayoutPicture, KeysPicture                                # flat things in one colour, some of them as thick as the layout
+SHEET = (150, 150, 150)            # that colour
 OUTLINE, OUTLINE_COLOUR = LINE + 1, (0.15, 0.15, 0.15)            # around each of them
 FIELD = 25.0                       # degrees, top to bottom
 MOST_ROWS = 2000                   # of the land's surface; a finer lattice is drawn with every 2nd, 3rd... point
@@ -107,6 +108,10 @@ def _quads(a, b, c, d):
 def lines(tile):
     """The other tiles, along the top and the bottom of their base, and down where seams end: n x NUMBERS, two rows each."""
     x, y = tile.others[..., 0].ravel(), tile.others[..., 1].ravel()
+    if isinstance(tile, KeysPicture):                               # round each key, and the plates
+        out = [_corners(*edge.reshape(-1, 2).T, z, thick, material=OUTLINE) for edge, high, high_thick in ((tile.outlines, tile.high_mm, 0), (tile.layout_outlines, 0, 1))
+               for z, thick in ((0, 0), (high, high_thick))]
+        return np.concatenate([*out, _corners(x, y, 0, material=LINE)])
     (a, b), (bottom, top) = np.repeat(tile.posts, 2, axis=0).T, (0.0, tile.base_mm)
     sunk = -0.15 if isinstance(tile, LayoutPicture) else 0.0        # a little into the sheets, which have outlines of their own in the same places
     out = [*(_corners(x, y, z, down, material=LINE) for z, down in ((top, 0), (bottom, sunk))), _corners(a, b, np.tile([bottom, top], len(tile.posts)), material=LINE)]
@@ -122,13 +127,20 @@ def _outward(edge):
     return d[:, 1], -d[:, 0], 0.0
 
 
+def _prisms(faces, edges, bottom, top):
+    """Flat things with straight walls. bottom, top: (mm, how many times the thickness of the layout), which takes the place of metres of land here."""
+    x, y = np.moveaxis(faces, 2, 0)
+    (ax, ay), (bx, by), n = edges[:, 0].T, edges[:, 1].T, _outward(edges)
+    return np.concatenate([*(_corners(x, y, *z, (0, 0, up)).reshape(-1, NUMBERS) for z, up in ((top, 1), (bottom, -1))),
+                           _quads(*(_corners(x, y, *z, n) for x, y, z in ((ax, ay, bottom), (bx, by, bottom), (bx, by, top), (ax, ay, top))))])
+
+
 def mesh(tile):
     """Triangles of all but the land's surface, as n x NUMBERS (see there); three rows each."""
-    if isinstance(tile, LayoutPicture):                             # right under the tiles; "metres" are its thickness
-        x, y = np.moveaxis(tile.faces, 2, 0)
-        (ax, ay), (bx, by), n = tile.edges[:, 0].T, tile.edges[:, 1].T, _outward(tile.edges)
-        return np.concatenate([*(_corners(x, y, 0, down, (0, 0, 2 * down + 1)).reshape(-1, NUMBERS) for down in (0, -1)),
-                               _quads(*(_corners(x, y, 0, down, n) for x, y, down in ((ax, ay, -1), (bx, by, -1), (bx, by, 0), (ax, ay, 0))))])
+    if isinstance(tile, LayoutPicture):                             # right under the tiles
+        return _prisms(tile.faces, tile.edges, (0, -1), (0, 0))
+    if isinstance(tile, KeysPicture):
+        return np.concatenate([_prisms(tile.faces, tile.edges, (0, 0), (tile.high_mm, 0)), _prisms(tile.layout_faces, tile.layout_edges, (0, 0), (0, 1))])
     base = tile.base_mm
     half = base / 2
 
@@ -269,7 +281,7 @@ class SolidView(QWidget):
         new = tile is not self.tile
         self.tile, self.image = tile, None
         if tile is not None:
-            flat = isinstance(tile, LayoutPicture)
+            flat = isinstance(tile, PLAIN)
             self.rise = thickness if flat else tile.mm_per_m * exaggeration
             self._gl.makeCurrent(self._surface)
             table = np.array([SHEET if flat else colours.get(m, (128, 128, 128)) for m in MATERIALS], dtype=np.uint8)
@@ -310,6 +322,8 @@ class SolidView(QWidget):
     def _high(self):
         if isinstance(self.tile, LayoutPicture):
             return self.tile.base_mm
+        if isinstance(self.tile, KeysPicture):
+            return max(self.tile.high_mm if self.tile.tile_keys else 0, self.rise if self.tile.layout_keys else 0)
         return self.tile.base_mm + self.tile.step_mm + max(self.tile.highest_m, 0) * self.rise
 
     def _low(self):
@@ -320,7 +334,7 @@ class SolidView(QWidget):
         self.fitted = True
         if self.tile is not None:
             t = self.tile
-            edge = np.concatenate([a[..., :2].reshape(-1, 2) for a in ((t.outlines, t.others) if isinstance(t, LayoutPicture) else (t.sides, t.rim))])
+            edge = np.concatenate([a[..., :2].reshape(-1, 2) for a in ((t.outlines, t.others) if isinstance(t, PLAIN) else (t.sides, t.rim))])
             p = np.concatenate([np.insert(edge, 2, z, axis=1) for z in (self._low(), self._high())])
             right, up, near = (np.array(v.toTuple()) for v in self._axes())
             z, shift, away = p @ near, [], []
@@ -337,7 +351,7 @@ class SolidView(QWidget):
     def _plane(self):
         if self.up < 0:
             return self._low()
-        return 0.0 if isinstance(self.tile, LayoutPicture) else self.tile.base_mm
+        return 0.0 if isinstance(self.tile, PLAIN) else self.tile.base_mm
 
     def _matrix(self):
         _right, up, near = self._axes()
@@ -371,7 +385,7 @@ class SolidView(QWidget):
             how.setAttachment(QOpenGLFramebufferObject.Attachment.Depth)
             self._frame = QOpenGLFramebufferObject(QSize(w, h), how)
         f, t = self.f, self.tile
-        flat = isinstance(t, LayoutPicture)
+        flat = isinstance(t, PLAIN)
         self._frame.bind()
         f.glViewport(0, 0, w, h)
         f.glEnable(GL_DEPTH_TEST)
@@ -427,6 +441,8 @@ class SolidView(QWidget):
             sharp = self.devicePixelRatioF()
             self.image = self.render(max(1, round(self.width() * sharp)), max(1, round(self.height() * sharp)))
         painter.drawImage(self.rect(), self.image)
+        if isinstance(self.tile, KeysPicture):
+            return
         # which way north is
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         right, up, _near = self._axes()

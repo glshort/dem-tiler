@@ -13,12 +13,13 @@ import numpy as np
 import pytest
 import rasterio
 import rasterio.features
+import shapely
 from shapely.geometry import MultiPolygon, Point, box
 
 from synthetic import CENTRE, CRS, H_M, NODATA, ROOT, W_M, make_project
 from tiler.core import build_tiles, prep_inputs
 from tiler.core.build_tiles import build
-from tiler.core.common import LAYOUT
+from tiler.core.common import KEYS, LAYOUT
 from tiler.core.config import load_config
 from tiler.core.prep_inputs import load_config as load_prep_config
 
@@ -336,6 +337,45 @@ def test_layout(tmp_path, capsys):
     assert state()[2] == "off"
     with pytest.raises(SystemExit, match="layout_border"):
         build(load_config(cfg), tiles=[LAYOUT])
+
+
+def test_numbers_of_the_layout_are_stencils():
+    """Nothing in them comes loose when they are cut through, at any size; the letters keep their shape otherwise."""
+    for text, height in (("0123456789", 12), ("ABDOPQR", 12), ("468", 4)):
+        plain = build_tiles.id_text_mm(text, height, mirror=False)
+        assert any(p.interiors for p in shapely.get_parts(plain))
+        cut = build_tiles.stencil(plain, max(0.1 * height, 1.0))
+        assert not any(p.interiors for p in shapely.get_parts(cut)) and cut.bounds == pytest.approx(plain.bounds, abs=0.3)
+        assert 0.7 * plain.area < cut.area < plain.area and cut.difference(plain).area < 1e-3
+        sheet = plain.envelope.buffer(5).difference(cut)
+        assert sheet.geom_type == "Polygon" and sheet.buffer(-0.3).geom_type == "Polygon"          # in one piece, and not by a thread
+    assert build_tiles.stencil(one := build_tiles.id_text_mm("17", 12, mirror=False), 1.0).equals(one)
+
+
+def test_keys_of_the_connectors(tmp_path, capsys):
+    """Built on their own or with all tiles, with a state of their own; not with some tiles unless asked for."""
+    cfg, _ = project(tmp_path, variant="full")
+    def state():
+        return {t.tag: (t.label, t.state) for t in build_tiles.tile_status(load_config(cfg))[0]}.get(KEYS)
+    assert state() == ("Bowties", "new")
+    build(load_config(cfg), tiles=[KEYS])
+    path = tmp_path / "tiles" / "dovetail_keys.3mf"
+    assert "6 keys on 1 plate" in capsys.readouterr().out and os.listdir(tmp_path / "tiles") == [path.name] and state()[1] == "current"
+    stamp = path.stat().st_mtime_ns
+    build(load_config(cfg), tiles=[KEYS, LAYOUT])
+    assert "Bow-tie keys: up to date" in capsys.readouterr().out and path.stat().st_mtime_ns == stamp
+    assert sorted(os.listdir(tmp_path / "tiles")) == [path.name, "layout.3mf"]
+    text = cfg.read_text(encoding="utf-8")
+    cfg.write_text(text.replace("DOVETAIL_HEIGHT_MM = 7.4", "DOVETAIL_HEIGHT_MM = 6.0"), encoding="utf-8")
+    assert state()[1] == "outdated"
+    build(load_config(cfg), tiles=["1"])
+    assert state()[1] == "outdated" and path.stat().st_mtime_ns == stamp
+    (tmp_path / "interim" / "bowties.gpkg").unlink()
+    assert state()[1] == "unavailable"
+    cfg.write_text(re.sub(r"(?m)^BOWTIES_PATH.*\n", "", text), encoding="utf-8")
+    assert state() is None
+    with pytest.raises(SystemExit, match="no bow-tie connectors"):
+        build(load_config(cfg), tiles=[KEYS])
 
 
 def test_holes_at_the_edge_of_the_layout(tmp_path, capsys):

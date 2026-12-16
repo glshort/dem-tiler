@@ -10,7 +10,7 @@ from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPlainTextEdit,
                                QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter, QStyle, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from tiler.core.common import LAYOUT
+from tiler.core.common import KEYS, LAYOUT
 from tiler.core.layout import parse_template_settings, read_template_raw
 from tiler.ui.prep_process import BuildProcess
 from tiler.ui.prep_tab import COLOURS, NumberField, _dot, add_text, capital
@@ -48,6 +48,7 @@ SWITCHES = (                       # (setting, section, text, help)
     ("MARKS_ENABLED", "marks", "Number and north arrow on the back", "Set into the flat back, in a colour of their own"),
     ("BULLNOSE_ENABLED", "top_edge", "Rounded outer edge", "Grows a little out from the ocean border, also past the edge of the tile grid"),
 )
+EXTRAS = KEYS, LAYOUT                                               # in the list after the tiles, in this order
 AT_REST = {"pending", "out of date", "up to date", "needs plate fitting"}       # statuses that also say whether the preview is ready
 
 
@@ -72,9 +73,9 @@ def tile_colours(project):
 
 
 def count_text(tags):
-    """What the Build button builds: 3 tiles + layout"""
-    n = sum(t != LAYOUT for t in tags)
-    return " + ".join(([f"{n} tile{'' if n == 1 else 's'}"] if n else []) + (["layout"] if LAYOUT in tags else []))
+    """What the Build button builds: 3 tiles + bowties + layout"""
+    n = sum(t not in EXTRAS for t in tags)
+    return " + ".join(([f"{n} tile{'' if n == 1 else 's'}"] if n else []) + [t for t in EXTRAS if t in tags])
 
 
 def _in_order(label):
@@ -377,7 +378,7 @@ class GenerateTab(QWidget):
         self.tile_view.update_all([tag for tag in self.items if self.tiles[tag]["state"] != "unavailable"])
 
     def _fill_list(self):
-        """One line for each tile, the layout last. Ticks stay; at first, what isn't built or is out of date is ticked, but not a new layout:
+        """One line for each tile, then the keys of the connectors and the layout. Ticks stay; at first, what isn't built or is out of date is ticked, but not a new layout:
         not everybody wants one."""
         ticked = set(self.ticked)
         before = set(self.items)
@@ -385,11 +386,13 @@ class GenerateTab(QWidget):
         self._filling = True
         self.list.clear()
         self.items = {}
-        for tag, t in sorted(self.tiles.items(), key=lambda x: (x[0] == LAYOUT, _in_order(x[1]["label"]))):
+        for tag, t in sorted(self.tiles.items(), key=lambda x: (EXTRAS.index(x[0]) + 1 if x[0] in EXTRAS else 0, _in_order(x[1]["label"]))):
             item = self.items[tag] = QTreeWidgetItem([t["label"], ""])
             item.setData(0, Qt.ItemDataRole.UserRole, tag)
             on = tag in ticked and t["state"] != "unavailable" if tag in before else t["state"] in TO_BUILD and (tag, t["state"]) != (LAYOUT, "new")
             item.setDisabled(t["state"] == "unavailable")
+            if tag == KEYS:
+                item.setToolTip(0, "The keys that join the tiles, on as many plates as they need. Those that go with the layout are shown too, but are in its file")
             if tag == LAYOUT:
                 item.setToolTip(0, "Flat sheets, one plate for each tile, with the mounting holes and connectors cut through: to mark where the tiles and\n"
                                    "their screws go on the wall")
@@ -418,6 +421,8 @@ class GenerateTab(QWidget):
         self._show_running()
 
     def _file(self, tag):
+        if tag == KEYS:
+            return self._folder() / (self.project.get("DOVETAIL_KEYS_FILE") or "dovetail_keys.3mf")
         ending = ".stl" if self.project.get("OUTPUT_FORMAT") == "stl" and tag != LAYOUT else ".3mf"
         return self._folder() / (tag + ending)
 
@@ -566,11 +571,11 @@ class GenerateTab(QWidget):
             by_state.setdefault(self.tiles[tag]["state"], []).append(tag)
 
         def names(some):
-            tiles, layout = [t for t in some if t != LAYOUT], LAYOUT in some
+            tiles, extras = [t for t in some if t not in EXTRAS], [{KEYS: "the bowties", LAYOUT: "the layout"}[t] for t in EXTRAS if t in some]
             if not tiles:
-                return "The layout is"
+                return capital(" and ".join(extras)) + (" is" if some == [LAYOUT] else " are")
             labels = ", ".join(self.tiles[t]["label"] for t in tiles[:12]) + (", ..." if len(tiles) > 12 else "")
-            return f"Tile{'s' if len(tiles) > 1 else ''} {labels}{' and the layout' if layout else ''} {'are' if len(some) > 1 else 'is'}"
+            return f"{' and '.join([f'Tile{'s' if len(tiles) > 1 else ''} {labels}', *extras])} {'are' if len(some) > 1 else 'is'}"
         done = by_state.get("current", []) + by_state.get("empty", [])
         if done:
             if len(done) == len(tags):

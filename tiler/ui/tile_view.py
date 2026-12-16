@@ -14,7 +14,7 @@ from PySide6.QtGui import QColor, QImage, QPainter
 from PySide6.QtWidgets import QGraphicsItem, QHBoxLayout, QLabel, QPushButton, QStackedWidget, QVBoxLayout, QWidget
 
 from tiler.core import tile_preview
-from tiler.core.common import LAYOUT
+from tiler.core.common import KEYS, LAYOUT
 from tiler.core.config import PATH_KEYS, read_toml
 from tiler.ui.prep_process import PrepProcess
 from tiler.ui.preview import MapView, _stamp
@@ -26,7 +26,8 @@ CACHE_BYTES = 2_000_000_000        # for the tiles remembered, of all projects o
 BIGGEST = tile_preview.MAX_PIXELS ** 2 * 6         # bytes of the biggest there can be
 # Settings that change nothing about what is read: put on here, or not shown
 NOT_READ = {"VERT_EXAG", "N_WORKERS", "BAMBU_TEMPLATE_3MF", "OUTPUT_FOLDER", "MARKS_ENABLED", "TEMPLATES_HEIGHT_MM", "OVERHANG_PATH", "TEMPLATES_BAMBU_TEMPLATE_3MF", *tile_preview.MATERIALS}
-READ_FOR_LAYOUT = {"OVERHANG_PATH", "MARKS_ENABLED"}                # of those, what counts for the layout: number and arrow are cut through it
+# Of those, what counts for the layout (number and arrow are cut through it) and the keys of the connectors (the templates have the size of the plates)
+READ_FOR = {LAYOUT: {"OVERHANG_PATH", "MARKS_ENABLED"}, KEYS: {"OVERHANG_PATH", "BAMBU_TEMPLATE_3MF", "TEMPLATES_BAMBU_TEMPLATE_3MF"}}
 NOT_SAVED_YET = {"BULLNOSE_ENABLED": True, "MARKS_ENABLED": False}         # {setting that counts as it is in the window, saved or not: what it is when left out}
 BACKGROUND = "#dcdcdc"             # not white, like glaciers and paper-white filament
 
@@ -114,7 +115,7 @@ class TileView(QWidget):
         self.show_tile(None)
 
     def show_tile(self, tag, label=""):
-        """tag: the name of its file, or LAYOUT; None: no tile. Shows what is remembered, also if that is out of date; works it out only if there is nothing."""
+        """tag: the name of its file, or LAYOUT or KEYS; None: no tile. Shows what is remembered, also if that is out of date; works it out only if there is nothing."""
         if tag != self.tag:
             self.view.fitted = self.solid.fitted = True
         elif self.tile is not None or self.error:
@@ -130,10 +131,11 @@ class TileView(QWidget):
 
     def update_all(self, tags):
         """Work out those of these tiles that aren't there yet, or whose files or settings have changed since."""
-        states = {layout: self._state(layout) for layout in (False, True)}
-        for tag in [t for t, run in self._runs.items() if run.state != states[t == LAYOUT]]:
+        states = {tag: self._state(tag) for tag in (None, *READ_FOR)}
+        wanted = lambda tag: states[tag if tag in READ_FOR else None]
+        for tag in [t for t, run in self._runs.items() if run.state != wanted(t)]:
             self._end_run(tag)
-        self._todo = [t for t in tags if t not in self._runs and not ((kept := self._kept.get(self._key(t))) and kept.state == states[t == LAYOUT])]
+        self._todo = [t for t in tags if t not in self._runs and not ((kept := self._kept.get(self._key(t))) and kept.state == wanted(t))]
         self._todo.sort(key=lambda t: t != self.tag)                # the one on screen first
         self._old = {*self._todo, *self._runs}
         self.go_on()
@@ -158,11 +160,11 @@ class TileView(QWidget):
     def _live(self):
         return {k: left_out if (value := self.project.get(k)) is None else value for k, left_out in NOT_SAVED_YET.items()}
 
-    def _state(self, layout):
+    def _state(self, tag):
         """Changes when the tiles have to be read again: the saved settings that count, and the files."""
         try:
             settings = read_toml(self.project.folder / FILES["project"]) | self._live()
-            settings = {k: v for k, v in settings.items() if k not in NOT_READ or layout and k in READ_FOR_LAYOUT}
+            settings = {k: v for k, v in settings.items() if k not in NOT_READ or k in READ_FOR.get(tag, ())}
         except SystemExit as e:                                     # how the core reports bad settings
             return str(e)
         return repr(sorted(settings.items())), tuple(_stamp(Path(settings[k])) for k in PATH_KEYS if settings.get(k))
@@ -185,7 +187,7 @@ class TileView(QWidget):
         folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         out = Path(folder.name) / "tile.npz"
         self._runs[tag] = p = TileProcess(self.project.folder / FILES["project"], ["--tile", tag, "--out", str(out), "--with", json.dumps(self._live())], self)
-        p.state, p.folder = self._state(tag == LAYOUT), folder
+        p.state, p.folder = self._state(tag), folder
         p.ended.connect(lambda ok: self._ended(tag, ok, out))
         p.start()
         self.working.emit()
@@ -198,7 +200,7 @@ class TileView(QWidget):
             error = str(e)
         if tile is None:
             error = error or (run.output.strip().splitlines() or ["it ended without a word"])[-1]
-        state = run.state if tile is not None and run.state == self._state(tag == LAYOUT) else None        # else tried again next time: something changed meanwhile
+        state = run.state if tile is not None and run.state == self._state(tag) else None        # else tried again next time: something changed meanwhile
         self._end_run(tag)
         self._keep(tag, Kept(state, tile, error))
         self.go_on()
@@ -260,7 +262,7 @@ class TileView(QWidget):
             self._drawn = look
         else:
             self._remove_item()
-            flat = isinstance(self.tile, tile_preview.LayoutPicture)
+            flat = self.tag in READ_FOR
             self._item = PictureItem(tile_preview.layout_picture(self.tile, SHEET, [round(255 * v) for v in LINE_COLOUR]) if flat else
                                      tile_preview.picture(self.tile, colours, exaggeration), *self.tile.size_mm)
             self.view.scene().addItem(self._item)
@@ -273,9 +275,13 @@ class TileView(QWidget):
 
     def _show_text(self):
         coming = self.tag is not None and (self.tag in self._runs or self.tag in self._todo)
-        name = "the layout" if self.tag == LAYOUT else f"tile {self.label}"
+        name = "the layout" if self.tag == LAYOUT else "the bowties" if self.tag == KEYS else f"tile {self.label}"
         if not self.project or not self.tag:
             text = ""
+        elif self.tile is not None and self._drawn and self.tag == KEYS:
+            t = self.tile
+            some = [f"{n} for the {what}, {mm:g} mm thick" for n, what, mm in ((t.tile_keys, "tiles", round(t.high_mm, 2)), (t.layout_keys, "layout", self._drawn[2])) if n]
+            text = f"Bowties: {'; '.join(some)}; {t.plates} plate{'' if t.plates == 1 else 's'}" + (" (being updated)" if coming else "")
         elif self.tile is not None and self._drawn and self.tag == LAYOUT:
             n = self.tile.sheets
             text = f"Layout: {n} sheet{'' if n == 1 else 's'}, {self._drawn[2]:g} mm thick" + ("" if self.solid.start() else ", from above, north up") + (" (being updated)" if coming else "")
@@ -285,7 +291,7 @@ class TileView(QWidget):
             text = f"Tile {self.label}: {w:.0f} x {h:.0f} mm, " + ("" if self.solid.start() else "from above, north up, ") + (f"land up to {high:.1f} mm above the sea" if high else "no land") + (
                 " (being updated)" if coming else "")
         elif not self.may_read():
-            text = f"The prep stages are running: {name} is shown once they are done."
+            text = f"The prep stages are running: {name} can be seen once they are done."
         elif coming:
             text = f"Working out {name}..."
         else:

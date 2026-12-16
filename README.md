@@ -62,7 +62,8 @@ To join the tiles, the `[bowties]` stage places bow-tie connectors along the edg
 To screw the tiles to a board, the `[mount_points]` stage places a few holes in the back of every tile, in the corners and clear of the connectors
 (`MOUNT_POINTS_PATH`; points of your own work too). To mark where the screws go, the tiler can also make a layout: flat sheets with the same holes cut
 through, one plate per tile in `layout.3mf`. Its outline comes from the `[layout_border]` stage; tick Layout in the app's list of tiles, or run
-`build_tiles` with `--tiles layout`.
+`build_tiles` with `--tiles layout`. Its numbers are stencils, so nothing falls out of them. The keys of the connectors are an item of that list too
+(Bowties, or `--tiles bowties`).
 
 For a map of one or more US states (the lower 48 and DC), the app fills in a whole project: New project > US states. It lists the source data each
 state needs, ready to download, and sets the projection, the layers and the rivers to suit the print size. States with a coast can get a strip of sea. Iowa is an example of the result, set up by hand.

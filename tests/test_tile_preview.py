@@ -2,6 +2,8 @@
 import json
 import subprocess
 import sys
+import zipfile
+from xml.etree import ElementTree
 
 import numpy as np
 import pytest
@@ -143,6 +145,7 @@ def test_drawn_by_the_graphics_card(project, layout_border, tmp_path):
     """In a process of its own, with the system's real screen: the other tests run without one."""
     tile_preview.save(read_tile(load_config(project), "4"), tmp_path / "t.npz")
     tile_preview.save(tile_preview.read_layout(load_config(project, OVERHANG_PATH=layout_border)), tmp_path / "l.npz")
+    tile_preview.save(tile_preview.read_keys(load_config(project, OVERHANG_PATH=layout_border)), tmp_path / "k.npz")
     code = """
 import sys
 from PySide6.QtWidgets import QApplication
@@ -194,7 +197,15 @@ for up in (90.0, -90.0):
     seen = [image.pixelColor(x, y) for x in range(400) for y in range(300)]
     assert sum(len({c.red(), c.green(), c.blue()}) == 1 for c in seen) == len(seen)        # nothing but grey
     assert sum(100 < c.red() < 160 for c in seen) > 30000 and sum(c.red() < 90 for c in seen) > 300
+v.show_tile(tile_preview.load(sys.argv[3]), colours, 2.0, 3.0)
+v.turned, v.up = 0.0, 40.0
+v.fit()
+v.resize(400, 300)
+image = v.render(400, 300)
+assert sum(80 < image.pixelColor(x, y).red() < 160 for x in range(400) for y in range(300)) > 100
+v.grab()                                                             # its arrow for north is left out
 v.show_tile(tile, colours, 2.0)                                      # and back
+v.turned, v.up = 0.0, -90.0
 v.fit()
 image = v.render(400, 300)
 assert any(image.pixelColor(x, 150).red() != image.pixelColor(x, 150).blue() for x in range(400))
@@ -204,7 +215,7 @@ v.show_tile(None, None, 0)
     env = {k: v for k, v in os.environ.items() if k != "QT_QPA_PLATFORM"}
     if sys.platform == "linux" and not (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")):
         pytest.skip("no screen")
-    r = subprocess.run([sys.executable, "-c", code, str(tmp_path / "t.npz"), str(tmp_path / "l.npz")], cwd=ROOT, env=env, capture_output=True, text=True)
+    r = subprocess.run([sys.executable, "-c", code, str(tmp_path / "t.npz"), str(tmp_path / "l.npz"), str(tmp_path / "k.npz")], cwd=ROOT, env=env, capture_output=True, text=True)
     if r.returncode == 77:
         pytest.skip("no OpenGL 3.3 here")
     assert r.returncode == 0, r.stdout + r.stderr
@@ -254,10 +265,45 @@ def layout_border(project):
     return str(path)
 
 
+def volumes(path):
+    """Of everything in a 3MF, in mm3."""
+    out = []
+    with zipfile.ZipFile(path) as z:
+        for name in z.namelist():
+            for m in ElementTree.fromstring(z.read(name)).iterfind(".//{*}mesh") if name.endswith(".model") else ():
+                p = np.array([[float(v.get(k)) for k in "xyz"] for v in m.iterfind(".//{*}vertex")])
+                a, b, c = np.moveaxis(p[[[int(t.get(k)) for k in ("v1", "v2", "v3")] for t in m.iterfind(".//{*}triangle")]], 1, 0)
+                out.append((np.cross(a, b) * c).sum() / 6)
+    return out
+
+
+def test_the_keys_of_the_connectors(project, layout_border):
+    """As many, as big and as thick as those in the file, on plates; those that go with the layout next to them."""
+    solid = pytest.importorskip("tiler.ui.solid")
+    cfg = load_config(project, OVERHANG_PATH=layout_border, OUTPUT_FOLDER=str(project.parent / "tiles_keys"))
+    keys = tile_preview.read_keys(cfg)
+    build_tiles.build(cfg, tiles=["bowties"])
+    built = volumes(build_tiles.output_path(cfg, "bowties"))
+    assert [f.name for f in (project.parent / "tiles_keys").iterdir()] == ["dovetail_keys.3mf"]
+    assert keys.tile_keys == len(built) == 6 and 0 < keys.layout_keys <= 6 and keys.plates == 2 and keys.size_mm == pytest.approx((770, 320))
+
+    def solid_volume(t, thickness):
+        m = solid.mesh(t).astype(float)
+        tri = (m[:, :3] + m[:, 3:4] * [0, 0, thickness]).reshape(-1, 3, 3)
+        n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+        n *= np.where((n * m[::3, 4:7]).sum(axis=1) < 0, -1, 1)[:, None]
+        assert tri[..., 2].min() == 0
+        return (tri.mean(axis=1) * n).sum() / 6
+    one = sum(built) / 6 / keys.high_mm                              # they are all the same here
+    assert solid_volume(keys, 0.0) == pytest.approx(sum(built), rel=1e-3)
+    assert solid_volume(keys, 3.0) - solid_volume(keys, 0.0) == pytest.approx(3 * one * keys.layout_keys, rel=1e-3)
+    assert keys.faces[..., 0].max() < 350 < 350 * 1.2 < keys.layout_faces[..., 0].min()          # each on its own plate
+    assert tile_preview.read_keys(load_config(project, OVERHANG_PATH="")).layout_keys == 0
+    assert (tile_preview.layout_picture(keys, (150, 150, 150), (20, 20, 20))[..., 3] > 0).any()
+
+
 def test_the_layout(project, layout_border):
     """All sheets where they belong, with the shapes of the layout that is built, under the lines of all tiles."""
-    import zipfile
-    from xml.etree import ElementTree
     solid = pytest.importorskip("tiler.ui.solid")
     cfg = load_config(project, OVERHANG_PATH=layout_border, MARKS_ENABLED=True, OUTPUT_FOLDER=str(project.parent / "tiles_layout"))
     layout = tile_preview.read_layout(cfg)
@@ -272,14 +318,7 @@ def test_the_layout(project, layout_border):
         middle = layout.faces.mean(axis=1)
         return area(layout.faces[((middle[:, 0] > 40) == bool(i % 2)) & ((middle[:, 1] > 30) == bool(i // 2))])
     build_tiles.build(cfg, tiles=["layout"])
-    built = []
-    with zipfile.ZipFile(build_tiles.output_path(cfg, "layout")) as z:
-        for name in z.namelist():
-            for m in ElementTree.fromstring(z.read(name)).iterfind(".//{*}mesh") if name.endswith(".model") else ():
-                p = np.array([[float(v.get(k)) for k in "xyz"] for v in m.iterfind(".//{*}vertex")])
-                a, b, c = np.moveaxis(p[[[int(t.get(k)) for k in ("v1", "v2", "v3")] for t in m.iterfind(".//{*}triangle")]], 1, 0)
-                built.append((np.cross(a, b) * c).sum() / 6 / cfg.TEMPLATES_HEIGHT_MM)
-    built = sorted(built, reverse=True)[:4]                          # the rest are the keys
+    built = sorted((v / cfg.TEMPLATES_HEIGHT_MM for v in volumes(build_tiles.output_path(cfg, "layout"))), reverse=True)[:4]          # the rest are the keys
     assert sorted(map(quarter, range(4)), reverse=True) == pytest.approx(built, rel=0.002)
     plain = tile_preview.read_layout(load_config(project, OVERHANG_PATH=layout_border, MARKS_ENABLED=False))
     assert area(plain.faces) > area(layout.faces) + 10               # number and arrow are cut through
@@ -312,5 +351,7 @@ def test_command_line(project, layout_border, tmp_path):
     subprocess.run([*run, "layout", "--with", json.dumps({"OVERHANG_PATH": layout_border})], cwd=ROOT, check=True, capture_output=True)
     a, b = tile_preview.load(out), tile_preview.read_layout(load_config(project, OVERHANG_PATH=layout_border))
     assert isinstance(a, tile_preview.LayoutPicture) and all((x == y).all() if isinstance(x, np.ndarray) else x == y for x, y in zip(a, b))
+    subprocess.run([*run, "bowties"], cwd=ROOT, check=True, capture_output=True)
+    assert isinstance(tile_preview.load(out), tile_preview.KeysPicture)
     bad = subprocess.run([*run, "9"], cwd=ROOT, capture_output=True, text=True)
     assert bad.returncode and "There is no tile '9'" in bad.stderr

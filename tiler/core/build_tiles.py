@@ -44,7 +44,7 @@ from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[2]   # repository folder
 from tiler.core import common
-from tiler.core.common import LAYOUT, crs_label, file_bytes_id, map_extent_m, utf8_output, vector_id
+from tiler.core.common import KEYS, LAYOUT, crs_label, file_bytes_id, map_extent_m, utf8_output, vector_id
 from tiler.core import relief
 from tiler.core.config import load_config
 from tiler.core.layout import (BULLNOSE_ANGLE_DEG, bowtie_pockets, key_shapes, load_bowties, _rot_bounds, _rot_cs, _tpl_values, best_plate_angle, bullnose_levels, dual_zone_x,
@@ -665,6 +665,7 @@ def load_grid(cfg):
 
 
 _MARK_FONT = FontProperties(family="DejaVu Sans", weight="bold")
+STENCIL_BRIDGE = 0.1               # width of the bridges in the layout's numbers, as a fraction of their height; at least 2.5 nozzles
 _CAP_HEIGHT = 0.729                # DejaVu Sans digit/capital height as a fraction of the font size
 
 
@@ -683,6 +684,20 @@ def id_text_mm(text, height_mm, mirror=True):
     g = shp_scale(g, xfact=-k if mirror else k, yfact=k, origin=(0, 0)).simplify(0.01)   # negative x = mirror
     x0, y0, x1, y1 = g.bounds
     return translate(g, xoff=-(x0 + x1) / 2, yoff=-(y0 + y1) / 2)
+
+
+def stencil(text_mm, bridge_mm):
+    """Letters to cut right through a sheet: what they enclose (in 0, 4, 6, 8, 9...) is held by a bridge above and one below, or it would fall out."""
+    _, y0, _, y1 = text_mm.bounds
+    cuts = []
+    for letter in shapely.get_parts(text_mm):
+        for ring in letter.interiors:
+            inner = Polygon(ring)
+            x, left, right = inner.centroid.x, inner.bounds[0], inner.bounds[2]
+            half = min(bridge_mm, 0.8 * (right - left)) / 2
+            column = letter.intersection(box(x - half, y0 - 1, x + half, y1 + 1))
+            cuts += [p for p in shapely.get_parts(column) if p.distance(inner) < 1e-6]         # up to the next opening only: the rest of the stroke stays
+    return polys_only(text_mm.difference(shapely.union_all(cuts).buffer(1e-6, join_style=2))) if cuts else text_mm
 
 
 def north_arrow_mm(cfg, f, rot):
@@ -775,7 +790,10 @@ def template_marks_mm(cfg, area_mm, rot, label):
     shapely.prepare(zone)
     c = area_mm.centroid
     ref = (c.x, c.y)
-    text = place_mark(cfg, lambda f: id_text_mm(label, cfg.ID_TEXT_HEIGHT_MM * f, mirror=False), zone, ref)
+    def number(f):
+        height = cfg.ID_TEXT_HEIGHT_MM * f
+        return stencil(id_text_mm(label, height, mirror=False), max(STENCIL_BRIDGE * height, 2.5 * cfg.NOZZLE_MM))
+    text = place_mark(cfg, number, zone, ref)
     arrow_zone = polys_only(zone.difference(text.envelope.buffer(cfg.MARK_GAP_MM))) if text is not None else zone
     if not arrow_zone.is_empty:
         shapely.prepare(arrow_zone)
@@ -1096,10 +1114,15 @@ def write_tile_project(cfg, path, name, V, F, inlay=None, paint=None):
     write_bambu_project(cfg, path, [plate], bed_w, bed_d, bar_label=None)
 
 
+def _plates_of_keys(cfg, groups, template):
+    """(bed width, bed depth, plates as layout_key_plates gives them)"""
+    bed_w, bed_d = template_bed_size(parse_template_settings(read_template_raw(cfg, template)), cfg.BED_W_MM, cfg.BED_D_MM)
+    return bed_w, bed_d, layout_key_plates(groups, bed_w, bed_d, cfg.PLATE_MARGIN_MM, cfg.KEYS_SPACING_MM)
+
+
 def write_keys_project(cfg, path, groups):
     """Every dovetail key on as many plates as needed (centred, near-square blocks), with the template's settings."""
-    bed_w, bed_d = template_bed_size(parse_template_settings(read_template_raw(cfg)), cfg.BED_W_MM, cfg.BED_D_MM)
-    key_plates = layout_key_plates(groups, bed_w, bed_d, cfg.PLATE_MARGIN_MM, cfg.KEYS_SPACING_MM)
+    bed_w, bed_d, key_plates = _plates_of_keys(cfg, groups, cfg.BAMBU_TEMPLATE_3MF)
     plates = [dict(name="dovetail_keys" if len(key_plates) == 1 else f"dovetail_keys_{i + 1}", items=items)
               for i, items in enumerate(key_plates)]
     tmp = path + ".part"
@@ -1479,7 +1502,7 @@ def build_templates(cfg, job, ov, pockets, key_groups, path):
     bed_w, bed_d = template_bed_size(parse_template_settings(read_template_raw(cfg, tpl_path)), cfg.BED_W_MM, cfg.BED_D_MM)
     n_tpl_keys = n_key_plates = 0
     if cfg.TEMPLATES_DOVETAILS and key_groups:        # extra plate(s) with the bow-tie keys, as thick as the templates
-        key_plates = layout_key_plates(key_groups, bed_w, bed_d, cfg.PLATE_MARGIN_MM, cfg.KEYS_SPACING_MM)
+        key_plates = _plates_of_keys(cfg, key_groups, tpl_path)[2]
         for i, items in enumerate(key_plates):
             plates.append(dict(name="template_keys" if len(key_plates) == 1 else f"template_keys_{i + 1}", items=items))
         n_key_plates, n_tpl_keys = len(key_plates), sum(c for _, _, c in key_groups)
@@ -1510,6 +1533,8 @@ def export_tile(cfg, mesh, out_base, inlay=None, paint=None):
 
 
 def output_path(cfg, tag):
+    if tag == KEYS:
+        return os.path.join(cfg.OUTPUT_FOLDER, cfg.DOVETAIL_KEYS_FILE)
     return os.path.join(cfg.OUTPUT_FOLDER, tag + (".3mf" if cfg.OUTPUT_FORMAT == "3mf" or tag == LAYOUT else ".stl"))
 
 
@@ -1563,7 +1588,7 @@ class TileRecord:
 
     def there(self, tags):
         """Files of tiles in the folder: of these tiles, and those of other grids built before."""
-        return sorted(n for n in {*self.files, *map(self.name, tags)} - {self.name(LAYOUT)} if self._stamp(n))
+        return sorted(n for n in {*self.files, *map(self.name, tags)} - {self.name(LAYOUT), self.name(KEYS)} if self._stamp(n))
 
     def starts(self, tags, sig, fit):
         for name in map(self.name, tags):
@@ -2336,12 +2361,41 @@ def layout_signature(cfg):
     """Fingerprint of everything the layout templates depend on."""
     tpl = cfg.TEMPLATES_BAMBU_TEMPLATE_3MF
     return hashlib.sha256(repr((
-        "layout-v2", {k: vector_id(p) if p else None for k, p in layout_files(cfg).items()}, file_bytes_id(tpl) if tpl and os.path.exists(tpl) else None,
+        "layout-v3", {k: vector_id(p) if p else None for k, p in layout_files(cfg).items()}, file_bytes_id(tpl) if tpl and os.path.exists(tpl) else None,
         cfg.TEMPLATES_HEIGHT_MM, cfg.TEMPLATES_DOVETAILS, cfg.TEMPLATES_MOUNT_HOLE_DIAMETER_MM, cfg.MOUNT_HOLE_DIAMETER_MM, cfg.SCALE, cfg.CRS.to_wkt(),
         cfg.SIMPLIFY_MM, cfg.BULLNOSE_ENABLED, cfg.BASE_MM, cfg.DOVETAIL_CLEARANCE_MM,
         cfg.MARKS_ENABLED, cfg.TILE_ID_FIELD, cfg.ID_TEXT_HEIGHT_MM, cfg.ARROW_LENGTH_MM, cfg.ARROW_WIDTH_MM, cfg.MARK_EDGE_MARGIN_MM, cfg.MARK_GAP_MM,
         cfg.MARK_SCALES, cfg.MARK_SEARCH_STEP_MM, cfg.BED_W_MM, cfg.BED_D_MM, cfg.PLATE_MARGIN_MM, cfg.KEYS_SPACING_MM,
         cfg.BAMBU_APP_VERSION)).encode("utf-8", "replace")).hexdigest()
+
+
+def keys_files(cfg):
+    """{setting: the file it points to} for the keys of the connectors; stops if one isn't there."""
+    if not cfg.BOWTIES_PATH:
+        raise SystemExit("There are no bow-tie connectors: add their prep stage, or set BOWTIES_PATH to a file of your own")
+    files = {key: getattr(cfg, key) for key in ("GRID_PATH", "OCEAN_PATH", "BOWTIES_PATH")}
+    for key, path in files.items():
+        if not path or not os.path.exists(path):
+            raise SystemExit(f"{key} not found: {path}")
+    return files
+
+
+def keys_signature(cfg):
+    """Fingerprint of everything the file with the keys depends on."""
+    tpl = cfg.BAMBU_TEMPLATE_3MF
+    return hashlib.sha256(repr((
+        "keys-v1", {k: vector_id(p) for k, p in keys_files(cfg).items()}, file_bytes_id(tpl) if tpl and os.path.exists(tpl) else None, cfg.DOVETAIL_HEIGHT_MM,
+        cfg.DOVETAIL_HEIGHT_CLEARANCE_MM, cfg.SCALE, cfg.CRS.to_wkt(), cfg.BED_W_MM, cfg.BED_D_MM, cfg.PLATE_MARGIN_MM, cfg.KEYS_SPACING_MM,
+        cfg.BAMBU_SEA_FILAMENT, cfg.BAMBU_APP_VERSION)).encode("utf-8", "replace")).hexdigest()
+
+
+def _keys_status(cfg, record):
+    """Like _layout_status."""
+    try:
+        sig = keys_signature(cfg)
+    except SystemExit as e:
+        return "unavailable", f"blocked: {e}", None
+    return *_tile_state(cfg, record, KEYS, sig, None), sig
 
 
 def _layout_status(cfg, record):
@@ -2360,13 +2414,14 @@ class TileStatus(NamedTuple):
     tag: str                       # name of its file, without the ending
     label: str                     # its name in the grid
     state: str                     # new, current, empty (nothing to build), outdated, refit (only has to be put on its plate again), unknown,
-                                   # or, only the layout: off (not used), unavailable (its files aren't there)
+                                   # or, only layout and keys: off (not used), unavailable (its files aren't there)
     text: str
     sig: str | None                # fingerprint of what it would be built from now; None if that isn't known
 
 
 def tile_status(cfg):
-    """([TileStatus], what keeps the tiles from being built or ""); the last one is the layout. Changes nothing."""
+    """([TileStatus], what keeps the tiles from being built or ""); the last one is the layout, before it the keys of the
+    connectors if there are any. Changes nothing."""
     job, record, problem, sig, fit = load_grid(cfg), TileRecord(cfg), "", None, None
     try:
         input_files(cfg)
@@ -2375,6 +2430,7 @@ def tile_status(cfg):
     except SystemExit as e:
         problem = str(e)
     return [TileStatus(tag, tile_label(job, i), *_tile_state(cfg, record, tag, sig, fit), sig and f"{sig} {fit}") for i, tag in job.tile_tags.items()] + [
+        TileStatus(KEYS, "Bowties", *_keys_status(cfg, record))] * bool(cfg.BOWTIES_PATH) + [
         TileStatus(LAYOUT, "Layout", *_layout_status(cfg, record))], problem
 
 
@@ -2543,6 +2599,62 @@ def _key_groups(cfg, keys, name, height):
     return [(name if len(shapes_) == 1 else f"{name}_{i}", trimesh.creation.extrude_polygon(s, height=height), n) for i, (s, n) in enumerate(shapes_, 1)]
 
 
+def _tile_key_groups(cfg, keys):
+    return _key_groups(cfg, keys, "dovetail_key", cfg.DOVETAIL_HEIGHT_MM - cfg.DOVETAIL_HEIGHT_CLEARANCE_MM)
+
+
+def build_keys(cfg, job, record, rebuild=False):
+    """Make the file with the keys of the bow-tie connectors, unless it is up to date."""
+    sig = keys_signature(cfg)
+    if cfg.RESUME and not rebuild and _tile_state(cfg, record, KEYS, sig, None)[0] in ("current", "empty"):
+        info("Bow-tie keys: up to date")
+        tell(event="tile", tag=KEYS, state="ok", text="up to date", warnings=[])
+        return
+    tell(event="tile", tag=KEYS, state="running", text="")
+    if job.ocean_union is None:
+        _load_outline(cfg, job)
+    path = output_path(cfg, KEYS)
+    check_replaceable(path)
+    record.starts([KEYS], sig, None)
+    groups = _tile_key_groups(cfg, _load_connectors(cfg, job))
+    if not groups:
+        record.empty(KEYS, sig, "no connector joins two tiles")
+        tell(event="tile", tag=KEYS, state="skip", text="no connector joins two tiles", warnings=[])
+        return
+    n, plates = sum(c for _, _, c in groups), write_keys_project(cfg, path, groups)
+    record.done(KEYS, sig, None)
+    text = f"{n} key{'s' if n > 1 else ''} on {plates} plate{'s' if plates > 1 else ''}"
+    info(f"  -> {os.path.basename(path)}: {text}")
+    tell(event="tile", tag=KEYS, state="ok", text=text, warnings=[])
+
+
+def keys_on_plates(cfg):
+    """For the preview: [(bed width, bed depth, thickness in mm, [plates: lists of the outlines of the keys, where they lie on it])], those for the
+    tiles and, where there is a layout, those that go with it (thickness None: that of the layout)."""
+    keys_files(cfg)
+    job = load_grid(cfg)
+    _load_outline(cfg, job)
+
+    def outlines(plate):
+        for item in plate:
+            V, F, _ = item["load"]()
+            flat = V[F][np.ptp(V[F][:, :, 2], axis=1) < 1e-9]
+            shape = shapely.union_all(shapely.polygons(flat[flat[:, 0, 2] == V[:, 2].min()][:, :, :2]), grid_size=1e-6)
+            x, y, _, _ = shape.bounds
+            yield translate(shape, item["place"][0] - x, item["place"][1] - y)
+    sets = [(cfg.DOVETAIL_HEIGHT_MM - cfg.DOVETAIL_HEIGHT_CLEARANCE_MM, _tile_key_groups(cfg, _load_connectors(cfg, job)), cfg.BAMBU_TEMPLATE_3MF)]
+    if cfg.OVERHANG_PATH and os.path.exists(cfg.OVERHANG_PATH) and cfg.TEMPLATES_DOVETAILS:
+        shown = _layout_connectors(cfg, job, load_outline(cfg, cfg.OVERHANG_PATH, grid_clip_box(cfg, job.grid.total_bounds)))
+        tpl = cfg.TEMPLATES_BAMBU_TEMPLATE_3MF
+        sets.append((None, _key_groups(cfg, shown, "template_key", cfg.TEMPLATES_HEIGHT_MM), tpl if tpl and os.path.exists(tpl) else None))
+    out = []
+    for thick, groups, template in sets:
+        if groups:
+            bed_w, bed_d, plates = _plates_of_keys(cfg, groups, template)
+            out.append((bed_w, bed_d, thick, [list(outlines(p)) for p in plates]))
+    return out
+
+
 def _warn_collisions(cfg, job, pocket_map, diameter_mm, what):
     """Warn for every mounting hole (of the given diameter) that overlaps a bow-tie pocket."""
     r = diameter_mm / 2.0 * cfg.MM_TO_M
@@ -2606,6 +2718,7 @@ def _make_layout(cfg, job):
     t0, warns, details = time.time(), [], []
     if job.ocean_union is None:
         _load_outline(cfg, job)
+    if not job.mount_points:
         _load_holes(cfg, job)
     with step(f"Loading layout border ({os.path.basename(cfg.OVERHANG_PATH)})"):
         ov = load_outline(cfg, cfg.OVERHANG_PATH, grid_clip_box(cfg, job.grid.total_bounds))
@@ -2662,7 +2775,7 @@ def build(cfg, rebuild=False, tiles=None):
     tiles=None: all that aren't there yet. If settings or inputs changed since those in OUTPUT_FOLDER were built, it stops, unless rebuild is
     True: then that folder is deleted first.
     tiles=[names]: only these, unless they are up to date; rebuild: also then. The other tiles stay as they are, whatever they were built with.
-    The name "layout" stands for the layout templates, which are only built when asked for."""
+    The name "layout" stands for the layout templates, which are only built when asked for; "bowties" for the keys of the connectors."""
     global _VERBOSE
     _VERBOSE = cfg.VERBOSE
     _SEEN_WARN.clear()
@@ -2675,16 +2788,24 @@ def build(cfg, rebuild=False, tiles=None):
         layout_files(cfg)                                                # said now, not after the tiles
         check_replaceable(output_path(cfg, LAYOUT))
         tiles = [t for t in tiles if t != LAYOUT]
+    with_keys = bool(cfg.BOWTIES_PATH) if tiles is None else KEYS in tiles
+    if with_keys:
+        keys_files(cfg)
+        check_replaceable(output_path(cfg, KEYS))
+        tiles = tiles and [t for t in tiles if t != KEYS]
     wanted = list(job.grid.index) if tiles is None else pick_tiles(job, tiles)
     info(f"{Path(__file__).name}: {cfg.CONFIG_PATH.name} -> {os.path.basename(cfg.OUTPUT_FOLDER)}"
          + ("  (verbose)" if cfg.VERBOSE else ""))
     _w_mm, _h_mm = (v * 1000.0 / cfg.SCALE for v in map_extent_m(cfg.OCEAN_PATH, cfg.CRS))
     info(f"Map: {crs_label(cfg.CRS)}, scale 1 : {cfg.SCALE:,.0f}" + (f" (from PRINT_SIZE_MM, {cfg.PRINT_SIZE_AXIS})" if cfg.SCALE_FROM_SIZE else " (fixed SCALE)")
          + f"; ocean border {_w_mm:,.0f} x {_h_mm:,.0f} mm")
-    if with_layout and not wanted:                                       # needs no more than the outlines, and no layer of the tiles
+    if (with_layout or with_keys) and not wanted:                                       # needs no more than the outlines, and no layer of the tiles
         record = TileRecord(cfg)
         _ready_folder(cfg, record)
-        build_layout(cfg, job, record, rebuild)
+        if with_keys:
+            build_keys(cfg, job, record, rebuild)
+        if with_layout:
+            build_layout(cfg, job, record, rebuild)
         info(f"\nDone in {_fmt_dur(time.time() - t_run)}.")
         return
     with rasterio.open(cfg.DEM_PATH) as _src:
@@ -2859,14 +2980,10 @@ def build(cfg, rebuild=False, tiles=None):
         keys = _load_connectors(cfg, job)
         job.dovetail_pockets = bowtie_pockets(cfg, job.grid, keys)[0]
         _warn_collisions(cfg, job, job.dovetail_pockets, cfg.MOUNT_HOLE_DIAMETER_MM, "tiles")
-        key_groups = _key_groups(cfg, keys, "dovetail_key", cfg.DOVETAIL_HEIGHT_MM - cfg.DOVETAIL_HEIGHT_CLEARANCE_MM)
-        info(f"  {len(keys)} bow-tie connectors in {len(key_groups)} size{'s' if len(key_groups) != 1 else ''}")
-        keys_path = os.path.join(cfg.OUTPUT_FOLDER, cfg.DOVETAIL_KEYS_FILE)
-        if key_groups:
-            n_kp = write_keys_project(cfg, keys_path, key_groups)
-            detail(f"  keys to print (one file, {len(keys)} keys on {n_kp} plate(s)): {keys_path}")
-        elif os.path.exists(keys_path):
-            os.remove(keys_path)
+        n_shapes = len(key_shapes(cfg, keys))
+        info(f"  {len(keys)} bow-tie connectors in {n_shapes} size{'s' if n_shapes != 1 else ''}")
+    if with_keys:
+        build_keys(cfg, job, record, rebuild and tiles is not None)
 
 
     # ---------------------------------------------------------------- run
@@ -2936,7 +3053,7 @@ def main(argv=None):
     ap.add_argument("--rebuild", action="store_true", help="if settings or inputs changed: delete OUTPUT_FOLDER and build every tile again (normally it stops). "
                     "With --tiles: build those again even if they are up to date, and leave the others alone")
     ap.add_argument("--tiles", nargs="+", metavar="TILE", help="build only these tiles (3 or tile_03), also if they are out of date; the others stay as they are. "
-                    "layout = the layout templates")
+                    "layout = the layout templates, bowties = the keys of the bow-tie connectors")
     ap.add_argument("--status", action="store_true", help="only say which tiles are built and up to date; changes nothing")
     ap.add_argument("--events", action="store_true", help="also write the status and progress in a form the app can read")
     a = ap.parse_args(argv)

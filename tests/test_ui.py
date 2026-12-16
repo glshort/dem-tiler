@@ -16,6 +16,8 @@ import shapely
 from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QImage, QMouseEvent, QPainter, QPen
 from PySide6.QtWidgets import QApplication, QGraphicsScene
+from shapely import affinity
+from shapely.geometry import Point
 
 from synthetic import CENTRE, CRS, ROOT, make_project, tomllib
 from tiler.core import layout, prep_inputs
@@ -1096,6 +1098,33 @@ def test_layout_in_the_list(window, generate):
     tab.wait(lambda: previews_done(tab))
     assert tab.items["layout"].text(1) == "Up to date: preview ready" and (project.folder / "tiles" / "layout.3mf").is_file() and window.errors == []
     assert tab._file("layout").name == "layout.3mf" and tab.preview.grid
+
+
+def test_bowties_in_the_list(window, generate):
+    """Between the tiles and the layout, ticked like the tiles, with a preview and a file of their own."""
+    tab, project = generate, window.project
+    key = affinity.scale(Point(CENTRE[0], CENTRE[1] + 6_000).buffer(1_500, quad_segs=1), 1, 0.8)
+    gpd.GeoDataFrame(geometry=[key], crs=CRS).to_file(project.folder / "keys.gpkg", layer="bowties")
+    project.set("BOWTIES_PATH", "keys.gpkg", section="paths")
+    assert window.save()
+    tab.check()
+    tab.wait(tab.idle)
+    assert list(tab.items)[-2:] == ["bowties", "layout"] and tab.items["bowties"].text(0) == "Bowties" and "bowties" in tab.ticked
+    assert tab.build_button.text() == "Build 4 tiles + bowties"
+    reopen(window, tab)
+    tab.wait(lambda: previews_done(tab))
+    assert tab.items["bowties"].text(1) == "Pending: preview ready"
+    tab.list.setCurrentItem(tab.items["bowties"])
+    assert tab.tile_view.text.text().startswith("Bowties: 1 for the tiles, 7.2 mm thick; 1 for the layout, 5 mm thick; 2 plates"), tab.tile_view.text.text()
+    tab.tick(["bowties"])
+    tab.build()
+    tab.wait(tab.idle)
+    assert tab.items["bowties"].text(1) == "Up to date: preview ready" and tab._file("bowties").is_file() and window.errors == []
+    asked = []
+    window.ask = lambda *a: asked.append(a[0])
+    tab.tick(["bowties"])
+    tab.build()
+    assert asked == ["The bowties are up to date."] and not tab.running
 
 
 def test_stop_building(window, generate):
