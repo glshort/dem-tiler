@@ -209,9 +209,12 @@ def test_stage_texts_match_the_core():
         sections = tomllib.load(fh)
     with open(OPTIONAL_STAGES, "rb") as fh:
         sections |= tomllib.load(fh)
+    with open(ROOT / "configs" / "defaults.toml", "rb") as fh:
+        defaults = tomllib.load(fh)
     known = {**prep_inputs._REQUIRED, **prep_inputs._OPTIONAL_STAGES}
     for s in STAGES:
-        keys = {x.key for x in s.settings}
+        keys = {x.key for x in s.settings if not x.section}
+        assert all(x.key in defaults[x.section] for x in s.settings if x.section)          # what the tiler reads itself, in project.toml
         assert set(known[s.name]) <= set(sections[s.name]) <= keys and keys <= {*known[s.name], *prep_inputs._OPTIONAL}
 
 
@@ -377,7 +380,7 @@ def test_queue_runs_side_by_side_in_the_right_order(queue):
     tab.end("layout_border")
     tab.at_once.setValue(3)
     tab.end("land_mask")
-    assert tab.going() == {"tile_grid", "unmapped", "all_veg"} and tab.progress_text.text() == "3 running, 6 waiting"
+    assert tab.going() == {"tile_grid", "unmapped", "all_veg"} and tab.progress_text.text() == "3 running, 7 waiting"
     tab.at_once.setValue(4)                                          # takes effect at once
     assert tab.going() == {"tile_grid", "unmapped", "all_veg", "crops"}
     tab.end("unmapped")
