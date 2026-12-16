@@ -727,9 +727,8 @@ def place_mark(cfg, make, zone, ref):
     return None
 
 
-def build_marks(cfg, job, idx, footprint, footprint_mm, rot, shift, minx, miny, label):
-    """(cutter, inlay, note), tile-local mm, pre-rotation frame. The cutter recesses the tile ID and north arrow;
-    the inlay is the matching separate mesh that fills the recess flush (printed in the MARK_FILAMENT part colour)."""
+def marks_mm(cfg, job, idx, footprint, footprint_mm, rot, shift, minx, miny, label):
+    """(polygon or None, note): tile ID and north arrow on the back, tile-local mm, pre-rotation frame."""
     solid = footprint
     zone_m = polys_only(solid.buffer(-cfg.MARK_EDGE_MARGIN_MM * cfg.MM_TO_M, join_style=1))
     pockets = job.dovetail_pockets.get(idx, [])
@@ -741,7 +740,7 @@ def build_marks(cfg, job, idx, footprint, footprint_mm, rot, shift, minx, miny, 
         zone_m = polys_only(zone_m.difference(shapely.union_all(holes).buffer(cfg.MARK_EDGE_MARGIN_MM * cfg.MM_TO_M, join_style=1)))
     zone = polys_only(to_final(to_local_mm(cfg, zone_m, minx, miny), rot, shift))   # work in the final frame
     if zone.is_empty:
-        return None, None, " [no solid back area for ID/arrow]"
+        return None, " [no solid back area for ID/arrow]"
     shapely.prepare(zone)
     c = to_final(footprint_mm, rot, shift).centroid
     ref = (c.x, c.y)
@@ -753,9 +752,15 @@ def build_marks(cfg, job, idx, footprint, footprint_mm, rot, shift, minx, miny, 
     missing = [n for n, g in (("ID", text), ("arrow", arrow)) if g is None]
     note = f" [no room for {' + '.join(missing)} on back]" if missing else ""
     placed = [g for g in (text, arrow) if g is not None]
-    if not placed:
+    return (from_final(shapely.union_all(placed), rot, shift) if placed else None), note
+
+
+def build_marks(cfg, job, idx, footprint, footprint_mm, rot, shift, minx, miny, label):
+    """(cutter, inlay, note), tile-local mm, pre-rotation frame. The cutter recesses the tile ID and north arrow;
+    the inlay is the matching separate mesh that fills the recess flush (printed in the MARK_FILAMENT part colour)."""
+    marks_local, note = marks_mm(cfg, job, idx, footprint, footprint_mm, rot, shift, minx, miny, label)
+    if marks_local is None:
         return None, None, note
-    marks_local = from_final(shapely.union_all(placed), rot, shift)
     cut = extrude_local_mm(marks_local, cfg.MARK_DEPTH_MM + 1.0, -1.0)      # recess (overshoots the back face)
     inlay = extrude_local_mm(marks_local, cfg.MARK_DEPTH_MM, 0.0)            # exact fill: z = 0 .. MARK_DEPTH_MM
     return cut, inlay, note

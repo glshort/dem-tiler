@@ -24,8 +24,7 @@ AT_ONCE = 4                        # tiles worked out side by side; each takes 1
 CACHE_BYTES = 2_000_000_000        # for the tiles remembered, of all projects opened; about 150 big ones
 BIGGEST = tile_preview.MAX_PIXELS ** 2 * 6         # bytes of the biggest there can be
 # Settings that change nothing about what is read: put on here, or not shown
-NOT_READ = {"VERT_EXAG", "N_WORKERS", "BAMBU_TEMPLATE_3MF", "OUTPUT_FOLDER", "MARKS_ENABLED", "MARK_FILAMENT", "MOUNT_HOLE_DIAMETER_MM", "MOUNT_HOLE_DEPTH_MM",
-            "TEMPLATES_HEIGHT_MM", "MOUNT_POINTS_PATH", "BOWTIES_PATH", "OVERHANG_PATH", "TEMPLATES_BAMBU_TEMPLATE_3MF", *tile_preview.MATERIALS}
+NOT_READ = {"VERT_EXAG", "N_WORKERS", "BAMBU_TEMPLATE_3MF", "OUTPUT_FOLDER", "MARKS_ENABLED", "TEMPLATES_HEIGHT_MM", "OVERHANG_PATH", "TEMPLATES_BAMBU_TEMPLATE_3MF", *tile_preview.MATERIALS}
 NOT_SAVED_YET = {"BULLNOSE_ENABLED": True}         # {setting that counts as it is in the window, saved or not: what it is when left out}
 BACKGROUND = "#dcdcdc"             # not white, like glaciers and paper-white filament
 
@@ -92,13 +91,16 @@ class TileView(QWidget):
         self.views = QStackedWidget()
         self.views.addWidget(self.view)
         self.views.addWidget(self.solid)
-        self.above_button, self.fit_button = QPushButton("From above"), QPushButton("Zoom to fit")
+        self.above_button, self.below_button, self.fit_button = (QPushButton(t) for t in ("From above", "From below", "Zoom to fit"))
         self.above_button.clicked.connect(self.solid.from_above)
-        self.above_button.hide()
+        self.below_button.clicked.connect(self.solid.from_below)
+        for button in (self.above_button, self.below_button):
+            button.hide()
         self.fit_button.clicked.connect(lambda: self.views.currentWidget().fit())
         line = QHBoxLayout()
         line.addWidget(self.text, 1)
         line.addWidget(self.above_button)
+        line.addWidget(self.below_button)
         line.addWidget(self.fit_button)
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 0, 0, 0)
@@ -248,6 +250,7 @@ class TileView(QWidget):
         elif in_3d:
             self.views.setCurrentWidget(self.solid)
             self.above_button.show()
+            self.below_button.show()
             self.solid.show_tile(self.tile, colours, exaggeration)
             self._drawn = colours, exaggeration
         else:
@@ -279,6 +282,7 @@ class TileView(QWidget):
         self.text.setText(text)
         self.fit_button.setEnabled(self.tile is not None)
         self.above_button.setEnabled(self.tile is not None)
+        self.below_button.setEnabled(self.tile is not None)
 
     def showEvent(self, event):
         super().showEvent(event)

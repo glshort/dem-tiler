@@ -20,19 +20,20 @@ from shapely.geometry import box
 
 from tiler.core.common import utf8_output
 from tiler.core.config import load_config
-from tiler.core.layout import bullnose_levels
+from tiler.core.layout import bowtie_pockets, bullnose_levels, load_bowties, mount_circles
 
 PIXEL_MM, MAX_PIXELS = 0.1, 3000   # on the print; a big tile gets coarser pixels
 # What a pixel can be, as the setting with its filament slot; 0 = outside the tile. Later ones are painted over earlier ones, like in paint_tile
 MATERIALS = ("", "BAMBU_SEA_FILAMENT", "LAND_BASE_FILAMENT", "CROPS_FILAMENT", "ALL_VEG_FILAMENT", "FOREST_FILAMENT", "SURFACE_WATER_FILAMENT",
-             "SURFACE_ICE_FILAMENT", "UNMAPPED_FILAMENT", "BAMBU_SEA_FILAMENT")
-SEA, LAND, UNMAPPED, UNPAINTED = 1, 2, 8, 9            # unpainted: land in one filament with the sea
+             "SURFACE_ICE_FILAMENT", "UNMAPPED_FILAMENT", "BAMBU_SEA_FILAMENT", "MARK_FILAMENT")
+SEA, LAND, UNMAPPED, UNPAINTED, MARK = 1, 2, 8, 9, 10            # unpainted: land in one filament with the sea
 PAINTED = (("CROPS_PATH", 3), ("ALL_VEG_PATH", 4), ("FOREST_PATH", 5), ("SURFACE_WATER_PATH", 6), ("SURFACE_ICE_PATH", 7), ("UNMAPPED_PATH", 8))
 LIGHT = np.array([-0.5, 0.5, np.sqrt(0.5)])          # east, north, up: from the north-west, 45 degrees high
 SHADE, FLAT = 0.3, 0.9             # light that reaches every slope; brightness of flat ground, which leaves room for slopes in the light
 
 
 RIM_MM, WALL_MM = 0.2, 0.03        # squares the rounded edge is made of; how far a drawn coast may be from the real one
+OTHERS_MM = 0.15                   # the same for the lines that show the other tiles
 
 
 class TilePicture(NamedTuple):
@@ -45,6 +46,11 @@ class TilePicture(NamedTuple):
     rim: np.ndarray                # points of the rounded edge: x, y, mm past the ocean border, direction away from it (x, y)
     rim_squares: np.ndarray        # n x 4 numbers of such points
     sea: np.ndarray                # triangles of all that is flat at sea level, under the land too: n x 3 x (x, y)
+    back: np.ndarray               # triangles of the underside, n x 3 x (x, y, z): the flat back, and the ends of holes and pockets
+    back_walls: np.ndarray         # of holes and pockets, and above a pocket that is open at the side: n x 2 corners x (x, y, z), opposite ones
+    marks: np.ndarray              # triangles of number and north arrow on the back: n x 3 x (x, y); there whether they are switched on or not
+    others: np.ndarray             # pieces of line along the ocean border and between the tiles, without this one's own: n x 2 ends x (x, y)
+    back_turn: float               # degrees: how far the number is turned from north, seen from above
     base_mm: float                 # thickness up to the sea
     rim_mm: float                  # width of the rounded edge, 0 = none
     wall_colour_mm: float          # how far the colour on top runs down a wall
@@ -101,6 +107,15 @@ def _edge(polygons, longest):
     return np.concatenate(out)
 
 
+def _pieces(edge, longest):
+    """The same, cut into pieces no longer than that."""
+    n = np.maximum(np.ceil(np.hypot(*(edge[:, 1] - edge[:, 0]).T) / longest), 1).astype(int)
+    i = np.repeat(np.arange(len(edge)), n)
+    k = np.arange(len(i)) - np.repeat(np.cumsum(n) - n, n)
+    a, ab = edge[i, 0], edge[i, 1] - edge[i, 0]
+    return np.stack([a + ab * (k / n[i])[:, None], a + ab * ((k + 1) / n[i])[:, None]], axis=1)
+
+
 def _nearest(edge, p):
     """The nearest place on these pieces of line to each of the points p."""
     _, i = shapely.STRtree(shapely.linestrings(edge)).query_nearest(shapely.points(p), all_matches=False)
@@ -130,6 +145,49 @@ def _rim(tile, ocean, mm):
     p[inland], away[inland] = at_border[inland], -away[inland]
     far = np.hypot(*away.T)
     return np.column_stack([p, np.where(inland, 0, far), away / np.maximum(far, 1e-9)[:, None]]), squares.reshape(-1, 4).astype(np.uint32)
+
+
+def _triangles(polygons):
+    """n x 3 x (x, y)"""
+    return shapely.get_coordinates(shapely.get_parts(shapely.constrained_delaunay_triangles(polygons))).reshape(-1, 4, 2)[:, :3]
+
+
+def _underside(tile, flat, cuts, base_mm, mm):
+    """(sides that go all the way down, back, back_walls) of TilePicture, in metres, heights in mm. cuts: [(polygon, depth)], holes and pockets."""
+    def level(g, z):
+        t = _triangles(g)
+        return np.dstack([t, np.full(t.shape[:2], z)])
+    line, tol = tile.boundary, 0.001 * mm
+    shapely.prepare(line)
+
+    def at_edge(edge):
+        return shapely.dwithin(line, shapely.points(edge.mean(axis=1)), tol)
+
+    def walls(edge, z0, z1):
+        return np.dstack([edge, np.tile([z0, z1], (len(edge), 1))])
+    cuts = [(g, depth) for p, depth in cuts if (g := p.intersection(tile)).area > 0]
+    whole = shapely.union_all([g for g, _ in cuts])
+    back, sides = [level(flat.difference(whole), 0.0)], _edge(tile.difference(whole), np.inf)
+    out = []
+    for g, depth in cuts:
+        edge = _edge(g, np.inf)
+        open_ = at_edge(edge)
+        back.append(level(g, depth))
+        out += [walls(edge[~open_][:, ::-1], 0.0, depth), walls(edge[open_], depth, base_mm)]
+    return sides[at_edge(sides)], np.concatenate(back), np.concatenate(out) if out else np.empty((0, 2, 3))
+
+
+def _other_tiles(areas, idx, ocean, mm):
+    """Lines along the ocean border and the edges between the tiles, in pieces: n x 2 ends x (x, y). Not those of tile idx."""
+    parts = {i: g.intersection(ocean) for i, g in areas.items() if g is not None and not g.is_empty}
+    lines = shapely.union_all([g.boundary for i, g in parts.items() if i != idx and not g.is_empty])
+    lines = lines.difference(parts[idx].boundary.buffer(2 * OTHERS_MM * mm))
+    out = [np.empty((0, 2, 2))]
+    for line in shapely.get_parts(shapely.simplify(shapely.line_merge(lines), OTHERS_MM * mm)):
+        if line.geom_type == "LineString" and line.length > 4 * OTHERS_MM * mm:
+            c = shapely.get_coordinates(line)
+            out.append(np.stack([c[:-1], c[1:]], axis=1))
+    return np.concatenate(out)
 
 
 def read_tile(cfg, name):
@@ -205,7 +263,16 @@ def read_tile(cfg, name):
     walls = _edge(tiler.polys_only(ground).simplify(WALL_MM * mm), abs(xs[1] - xs[0]))
     walls = np.dstack([walls, np.maximum(_at(z, xs, ys, walls[..., 0], walls[..., 1]), 0)])
     rim_mm = bullnose_levels(cfg)[1] if cfg.BULLNOSE_ENABLED else 0.0
-    sides = _edge(tile, (RIM_MM if rim_mm else 5) * mm)
+    tiler._load_holes(cfg, job)
+    job.dovetail_pockets = bowtie_pockets(cfg, job.grid, load_bowties(cfg))[0] if cfg.BOWTIES_PATH else {}
+    cuts = [(p, cfg.DOVETAIL_HEIGHT_MM) for p in job.dovetail_pockets.get(idx, [])]
+    cuts += [(p, cfg.MOUNT_HOLE_DEPTH_MM) for p in mount_circles(cfg, job.mount_points, tile, cfg.MOUNT_HOLE_DIAMETER_MM)]
+    sides, back, back_walls = _underside(tile, flat, cuts, cfg.BASE_MM, mm)
+    sides = _pieces(sides, (RIM_MM if rim_mm else 5) * mm)
+    local = tiler.to_local_mm(cfg, tiler.polys_only(tile), x0, y0)
+    turn, shift = tiler.min_mbr_frame(local)
+    marks, _ = tiler.marks_mm(cfg, job, idx, flat, local, turn, shift, x0, y0, tiler.tile_label(job, idx))
+    marks = _triangles(marks) * mm + (x0, y0) if marks is not None else np.empty((0, 3, 2))
     ends, past = sides.reshape(-1, 2), np.zeros(sides.shape[:2])
     if rim_mm:
         past = np.hypot(*(ends - _nearest(_edge(job.ocean_union, np.inf), ends)).T)
@@ -213,15 +280,16 @@ def read_tile(cfg, name):
         outer = (past > rim_mm - 0.01).all(axis=1)                  # the outer edge itself, which is no wall but a line
         sides, past = sides[~outer], past[~outer]
     rim, squares = _rim(tile, job.ocean_union, mm) if rim_mm else (np.empty((0, 5)), np.empty((0, 4), dtype=np.uint32))
-    triangles = shapely.get_parts(shapely.constrained_delaunay_triangles(flat.simplify(0.01 * mm)))
-    sea = shapely.get_coordinates(triangles).reshape(-1, 4, 2)[:, :3]
+    sea = _triangles(flat.simplify(0.01 * mm))
 
     def on_print(a, *more):                                         # y as the pixels count it: their last row can reach a little past the tile
         return np.concatenate([(a[..., :1] - x0) / mm, shape[0] * pixel_mm - (y1 - a[..., 1:2]) / mm, a[..., 2:], *more], axis=-1).astype(np.float32)
     rim[:, 2] = np.minimum(rim[:, 2] / mm, rim_mm)
     heights = _between(z, xs, ys, x, y)[land]
     return TilePicture(material, z, np.array([(xs[0] - x0) / mm, shape[0] * pixel_mm - (y1 - ys[0]) / mm, (xs[1] - xs[0]) / mm, (ys[0] - ys[1]) / mm]),
-                       on_print(walls), on_print(sides, past[..., None]), on_print(rim), squares, on_print(sea), cfg.BASE_MM, float(rim_mm),
+                       on_print(walls), on_print(sides, past[..., None]), on_print(rim), squares, on_print(sea),
+                       on_print(back), on_print(back_walls), on_print(marks),
+                       on_print(_other_tiles(job.areas, idx, job.ocean_union, mm)), float(np.degrees(turn)), cfg.BASE_MM, float(rim_mm),
                        cfg.WALL_COLOR_DEPTH_MM, pixel_mm, float(heights.max()) if heights.size else 0.0, 1 / mm, cfg.COAST_STEP_MM)
 
 

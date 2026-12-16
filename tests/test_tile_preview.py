@@ -65,7 +65,7 @@ def test_the_shape_in_3d(project, rounded):
     at, rise = m[:, :3].copy(), tile.mm_per_m * cfg.VERT_EXAG
     at[:, 2] += m[:, 3] * rise
     w, h = tile.size_mm
-    assert at[:, :2].min() > -0.01 and at[:, 0].max() < w + 0.01 and at[:, 1].max() < h + 0.01 and at[:, 2].min() == pytest.approx(0, abs=0.01)
+    assert at[:, :2].min() > -0.01 and at[:, 0].max() < w + 0.01 and at[:, 1].max() < h + 0.01 and at[:, 2].min() == pytest.approx(0, abs=0.03)      # the marks stand out a little
     assert at[:, 2].max() <= cfg.SEA_Z + tile.highest_mm(cfg.VERT_EXAG) + 0.01
     assert (len(tile.rim) > 0) == rounded == (tile.rim_mm > 0)
 
@@ -80,7 +80,7 @@ def test_the_shape_in_3d(project, rounded):
     assert land(middle - 0.2 * out).mean() > 0.97 and land(middle + 0.2 * out).mean() < 0.03
 
     # as wide as the real one at every height: the same rounding, or none
-    base = at[(m[:, 9] == tile_preview.SEA) & (np.abs(at[:, 1] - h / 2) < h / 4)]                    # two sides of it: the seam and the outer edge
+    base = at[(m[:, 9] == tile_preview.SEA) & (m[:, 4:6] != 0).any(axis=1) & (m[:, 7] == 0) & (np.abs(at[:, 1] - h / 2) < h / 4)]                    # two sides of it: the seam and the outer edge
     heights = np.unique(np.round(V[:, 2], 2))
     seen = 0
     for z in heights[heights < cfg.SEA_Z - 0.02]:
@@ -92,6 +92,40 @@ def test_the_shape_in_3d(project, rounded):
             assert wide == pytest.approx(past, abs=0.15), z             # the rim is made of squares of 0.2 mm
             seen += 1
     assert seen >= (9 if rounded else 1)
+
+    # the back: number and arrow, holes and pockets have the size and depth they have on the print
+    def area(a, b, c):
+        (x, y), (u, v) = (b - a).T, (c - a).T
+        return np.abs(x * v - y * u).sum() / 2
+    tri = V[F]
+    level = np.ptp(tri[:, :, 2], axis=1) < 1e-4
+    down = level & (np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])[:, 2] < 0)
+    def real(z):
+        return area(*np.moveaxis(tri[down & (np.abs(tri[:, 0, 2] - z) < 1e-3)][:, :, :2], 1, 0))
+    def mine(z):
+        return area(*np.moveaxis(tile.back[np.abs(tile.back[:, 0, 2] - z) < 1e-3][:, :, :2], 1, 0))
+    marks = area(*np.moveaxis(tile.marks, 1, 0))
+    assert marks > 5 and marks == pytest.approx(real(cfg.MARK_DEPTH_MM), rel=0.02)
+    assert mine(0) - marks == pytest.approx(real(0), rel=0.002)
+    assert cfg.MOUNT_HOLE_DEPTH_MM == cfg.DOVETAIL_HEIGHT_MM and mine(cfg.DOVETAIL_HEIGHT_MM) == pytest.approx(real(cfg.DOVETAIL_HEIGHT_MM), rel=0.01) and mine(
+        cfg.DOVETAIL_HEIGHT_MM) > np.pi * 2.7 ** 2
+    over = tile.back_walls[tile.back_walls[:, 0, 2] > 0]             # above the pockets, where they are open at the side
+    assert len(over) and (over[:, 0, 2] == np.float32(cfg.DOVETAIL_HEIGHT_MM)).all() and (over[:, 1, 2] == cfg.BASE_MM).all()
+
+
+def test_the_number_is_upright_from_below(project):
+    """Its lower left corner, as read from the back, is at the lower left of the picture; the arrow points the way the map's north does."""
+    solid = pytest.importorskip("tiler.ui.solid")
+    tile = read_tile(load_config(project), "3")._replace(back_turn=30.0)
+    class Seen:
+        turned = up = 0.0
+        fit = lambda self: None
+    seen = Seen()
+    seen.tile = tile
+    solid.SolidView.from_below(seen)
+    right, up, near = (v.toTuple() for v in solid.SolidView._axes(seen))
+    a = np.radians(30.0)
+    assert up == pytest.approx((np.sin(a), np.cos(a), 0), abs=1e-5) and right == pytest.approx((-np.cos(a), np.sin(a), 0), abs=1e-5) and near == pytest.approx((0, 0, -1), abs=1e-5)
 
 
 def test_drawn_by_the_graphics_card(project, tmp_path):
@@ -115,12 +149,28 @@ far = v.render(400, 300)
 assert far.pixelColor(2, 2).getRgb()[:3] == (220, 220, 220)
 seen = {far.pixelColor(x, y).getRgb()[:3] for x in range(0, 400, 4) for y in range(0, 300, 4)}
 assert len(seen) > 20, seen
+def dark(tile):
+    v.show_tile(tile, colours, 2.0)
+    v.away *= 2.5
+    im = v.render(400, 300)
+    return sum(max(im.pixelColor(x, y).getRgb()[:3]) < 190 for x in range(400) for y in range(300))
+assert dark(tile) > dark(tile._replace(others=tile.others[:0])) + 200
+v.show_tile(tile, colours, 2.0)
+v.show_tile(tile._replace(others=tile.others[:0]), colours, 2.0)           # alone: the lines of the others go on past the picture
 v.turned, v.up = 30.0, 20.0
 v.fit()
 image = v.render(400, 300)
 grey = [(x, y) for x in range(400) for y in range(300) if image.pixelColor(x, y).getRgb()[:3] != (220, 220, 220)]
 xs, ys = zip(*grey)
 assert min(xs) > 0 and max(xs) < 399 and min(ys) > 0 and max(ys) < 299 and (max(xs) - min(xs) > 300 or max(ys) - min(ys) > 225), (min(xs), max(xs), min(ys), max(ys))
+def white(image):
+    return sum(min(image.pixelColor(x, y).getRgb()[:3]) > 225 for x in range(400) for y in range(300))
+v.show_tile(tile, colours, 2.0)
+assert not white(v.render(400, 300))
+v.from_below()
+assert not white(v.render(400, 300))
+v.show_tile(tile, colours | {"MARK_FILAMENT": (255, 255, 255)}, 2.0)
+assert white(v.render(400, 300)) > 100
 v.show_tile(None, None, 0)
 """
     import os
@@ -147,6 +197,21 @@ def test_light_and_exaggeration(project):
         bright[name] = steep[land][:, 0].mean()
     assert bright["3"] > 92 > 85 > bright["2"]
     assert tile.highest_mm(4) - tile.step_mm == pytest.approx(2 * (tile.highest_mm(2) - tile.step_mm))
+
+
+def test_the_other_tiles_as_lines(project):
+    """The ocean border (80 x 60 mm) and the edges between the tiles, without what belongs to this one."""
+    cfg = load_config(project)
+    for name, west, south in (("4", 0, 0), ("1", -40, -30)):         # where this tile's south-west corner lies from the middle of the map
+        tile = read_tile(cfg, name)
+        left, bottom = (tile.size_mm[0] - 40 if west else 0), (tile.size_mm[1] - 30 if south else 0)           # the rounded edge lies further out
+        lines = tile.others - (left, bottom) + (west, south)
+        assert np.abs(lines).max(axis=(0, 1)) == pytest.approx([40, 30], abs=0.3)
+        ends = np.abs(lines)
+        on_border = (np.abs(ends[..., 0] - 40) < 0.3).all(axis=1) | (np.abs(ends[..., 1] - 30) < 0.3).all(axis=1)
+        between = (ends[..., 0] < 0.3).all(axis=1) | (ends[..., 1] < 0.3).all(axis=1)
+        long = np.hypot(*(lines[:, 1] - lines[:, 0]).T)
+        assert (on_border | between).all() and long[on_border].sum() == pytest.approx(280 - 70, abs=1) and long[between].sum() == pytest.approx(70, abs=1)
 
 
 def test_one_filament_without_painting(project):

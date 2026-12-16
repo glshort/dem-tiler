@@ -1195,6 +1195,17 @@ def test_tile_previews(window, generate, monkeypatch):
     tab.wait(lambda: previews_done(tab))
     assert started == [] and view.tile is first                      # colours and heights are no reason
 
+    marks = tab.fields["MARKS_ENABLED"]
+    window.project.set("MARK_FILAMENT", 2)
+    seen = []
+    with monkeypatch.context() as m:
+        m.setattr("tiler.ui.generate_tab.template_colours", lambda project: ["#0000ff", "#ffffff"])
+        for on in (True, False):                                     # number and arrow are put on when it is drawn
+            marks.setChecked(on)
+            colours = view.look()[0]
+            seen.append(colours["MARK_FILAMENT"] == colours["BAMBU_SEA_FILAMENT"])
+    assert seen == [False, True] and not view._runs
+    marks.setChecked(True)
     edge, runs = tab.fields["BULLNOSE_ENABLED"], []
     for on in (True, False, True):                                   # at once, without saving; each time those on their way are stopped
         edge.setChecked(on)

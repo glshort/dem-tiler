@@ -11,19 +11,21 @@ from PySide6.QtOpenGL import (QOpenGLBuffer, QOpenGLFramebufferObject, QOpenGLFr
                               QOpenGLVertexArrayObject)
 from PySide6.QtWidgets import QWidget
 
-from tiler.core.tile_preview import FLAT, LAND, LIGHT, MATERIALS, SEA, SHADE, UNMAPPED, UNPAINTED
+from tiler.core.tile_preview import FLAT, LAND, LIGHT, MARK, MATERIALS, SEA, SHADE, UNMAPPED, UNPAINTED
 
-ANGLE, LOWEST = (0.0, 50.0), 5.0   # at first: seen from the south, so many degrees above the horizon; as low as it can be turned
+ANGLE = 0.0, 50.0                  # at first: seen from the south, so many degrees above the horizon
+IN_A_HOLE = 0.6                    # light in holes and pockets
+LINE, LINE_COLOUR = len(MATERIALS), (0.45, 0.45, 0.45)       # the other tiles: a material of its own, without light and shadow
 FIELD = 25.0                       # degrees, top to bottom
 MOST_ROWS = 2000                   # of the land's surface; a finer lattice is drawn with every 2nd, 3rd... point
 NUMBERS = 10                       # per corner of mesh(): x, y, height in mm, height in metres of land, direction (3), below the top in mm, in metres, material
-GL_FLOAT, GL_TRIANGLES, GL_TRIANGLE_STRIP, GL_DEPTH_TEST, GL_MULTISAMPLE, GL_CLEAR = 0x1406, 4, 5, 0x0B71, 0x809D, 0x4000 | 0x0100
+GL_FLOAT, GL_LINES, GL_TRIANGLES, GL_TRIANGLE_STRIP, GL_DEPTH_TEST, GL_MULTISAMPLE, GL_CLEAR = 0x1406, 1, 4, 5, 0x0B71, 0x809D, 0x4000 | 0x0100
 
 LIT = f"""
 uniform vec3 eye;
 vec3 lit(vec3 colour, vec3 n, vec3 at) {{
     n = normalize(n);
-    float sun = {SHADE} + {1 - SHADE} * max(dot(n, vec3({LIGHT[0]:.5f}, {LIGHT[1]:.5f}, {LIGHT[2]:.5f})), 0.0);
+    float sun = {SHADE} + {1 - SHADE} * max(dot(vec3(n.xy, abs(n.z)), vec3({LIGHT[0]:.5f}, {LIGHT[1]:.5f}, {LIGHT[2]:.5f})), 0.0);       // the underside as if it lay on top
     float front = 0.3 * max(dot(n, normalize(eye - at)), 0.0) * (1.0 - abs(n.z));      // the walls on the dark side, as seen from here
     return min(colour * (sun + front) * {FLAT / (SHADE + (1 - SHADE) * LIGHT[2]):.5f}, 1.0);
 }}
@@ -83,8 +85,9 @@ flat in int material;
 out vec4 result;
 """ + LIT + f"""
 void main() {{
+    if (material == {LINE}) {{ result = vec4({LINE_COLOUR[0]}, {LINE_COLOUR[1]}, {LINE_COLOUR[2]}, 1.0); return; }}
     bool stone = material >= {LAND} && material < {UNMAPPED} && below > deep;           // the tiler's paint_walls: the colour on top runs down a little way
-    result = vec4(lit(filaments[stone ? {LAND} : material], n, at), 1.0);
+    result = vec4(lit(filaments[stone ? {LAND} : material], n, at) * (below < 0.0 ? {IN_A_HOLE} : 1.0), 1.0);
 }}"""
 
 
@@ -95,6 +98,12 @@ def _corners(x, y, z, metres=0.0, direction=(0, 0, 1), below=0.0, below_metres=0
 
 def _quads(a, b, c, d):
     return np.stack([a, b, c, a, c, d], axis=1).reshape(-1, NUMBERS)
+
+
+def lines(tile):
+    """The other tiles, along the top and the bottom of their base: n x NUMBERS, two rows each."""
+    x, y = tile.others[..., 0].ravel(), tile.others[..., 1].ravel()
+    return np.concatenate([_corners(x, y, z, material=LINE) for z in (tile.base_mm, 0.0)])
 
 
 def _outward(edge):
@@ -122,6 +131,14 @@ def mesh(tile):
         (ax, ay, a), (bx, by, b) = tile.sides[:, 0].T, tile.sides[:, 1].T
         n, (ha, _), (hb, _) = _outward(tile.sides), arc(a), arc(b)
         out.append(_quads(_corners(ax, ay, half - ha, 0, n), _corners(bx, by, half - hb, 0, n), _corners(bx, by, half + hb, 0, n), _corners(ax, ay, half + ha, 0, n)))
+    x, y, z = np.moveaxis(tile.back, 2, 0)
+    out.append(_corners(x, y, z, 0, (0, 0, -1), np.where(z > 0, -1, 0)).reshape(-1, NUMBERS))
+    if len(tile.back_walls):
+        (ax, ay, z0), (bx, by, z1) = tile.back_walls[:, 0].T, tile.back_walls[:, 1].T
+        n, dark = _outward(tile.back_walls), np.where(z0 == 0, -1, 0)                                       # those that begin higher up are above a pocket
+        out.append(_quads(*(_corners(x, y, z, 0, n, dark) for x, y, z in ((ax, ay, z0), (bx, by, z0), (bx, by, z1), (ax, ay, z1)))))
+    if len(tile.marks):
+        out.append(_corners(tile.marks[:, :, 0], tile.marks[:, :, 1], -0.02, 0, (0, 0, -1), 0, 0, MARK).reshape(-1, NUMBERS))
     if len(tile.rim_squares):
         x, y, past, east, north = tile.rim.T
         h, up = arc(past)
@@ -151,7 +168,8 @@ class SolidView(QWidget):
         self.tile, self.rise = None, 1.0
         self.image, self._grip, self._works = None, QPointF(), None
         self._gl = self._frame = None
-        self._textures, self._count = {}, 0
+        self._textures, self._count, self._lines = {}, 0, 0
+        self.reach = 1.0
 
     # ---------------------------------------------------------------- the graphics card
     def start(self):
@@ -243,8 +261,11 @@ class SolidView(QWidget):
             if new:
                 self._texture("heights", tile.heights.astype(np.float32), QOpenGLTexture.TextureFormat.R32F, QOpenGLTexture.PixelFormat.Red,
                               QOpenGLTexture.PixelType.Float32, False)
-                corners = mesh(tile)
-                self._count = len(corners)
+                corners, others = mesh(tile), lines(tile)
+                self._count, self._lines = len(corners), len(others)
+                corners = np.concatenate([corners, others])
+                places = np.abs(tile.others.reshape(-1, 2) - np.array(tile.size_mm) / 2)
+                self.reach = math.hypot(*tile.size_mm, *(places.max(axis=0) if len(places) else (0, 0)))           # nothing is further from the tile's middle
                 self._buffer.bind()
                 self._buffer.allocate(corners.tobytes(), corners.nbytes)
                 self._buffer.release()
@@ -284,8 +305,8 @@ class SolidView(QWidget):
                 one, other = (way * (p @ axis) + wide * z for way in (1, -1))
                 shift.append((one.max() - other.max()) / 2)
                 away.append((one.max() + other.max()) / 2 / wide)
-            level = t.base_mm - shift[1] * up[2]                    # the point looked at lies at sea level, if the view isn't too flat for that
-            down = level / near[2] if near[2] > 0.3 else z.mean()
+            level = self._plane() - shift[1] * up[2]                # the point looked at lies at sea level or on the back, if the view isn't too flat for that
+            down = level / near[2] if abs(near[2]) > 0.3 else z.mean()
             self.target = QVector3D(*(right * shift[0] + up * shift[1] + near * down))
             self.away = 1.04 * max(away) - down
         self._changed()
@@ -294,11 +315,20 @@ class SolidView(QWidget):
         self.turned, self.up = 0.0, 90.0
         self.fit()
 
+    def from_below(self):
+        """As if turned over sideways, with the number upright."""
+        self.turned, self.up = (180.0 - (self.tile.back_turn if self.tile else 0.0)) % 360, -90.0
+        self.fit()
+
+    def _plane(self):
+        return self.tile.base_mm if self.up >= 0 else 0.0
+
     def _matrix(self):
         _right, up, near = self._axes()
-        eye, size = self.target + near * self.away, math.hypot(*self.tile.size_mm, self._high())
+        eye = self.target + near * self.away
+        size = self.reach + (self.target - QVector3D(*(v / 2 for v in self.tile.size_mm), 0)).length() + self._high()
         m = QMatrix4x4()
-        m.perspective(FIELD, self.width() / max(self.height(), 1), max(self.away - size * 1.5, self.away / 50), self.away + size * 1.5)
+        m.perspective(FIELD, self.width() / max(self.height(), 1), max(self.away - size, self.away / 50), self.away + size)
         m.lookAt(eye, self.target, up)
         return m, eye
 
@@ -307,12 +337,12 @@ class SolidView(QWidget):
         self.update()
 
     def _under(self, pos):
-        """The place at sea level under the mouse; None if there is none."""
+        """The place at sea level, or on the back, under the mouse; None if there is none."""
         right, up, near = self._axes()
         wide, tall = self._tangents()
         way = right * ((2 * pos.x() / self.width() - 1) * wide) + up * ((1 - 2 * pos.y() / self.height()) * tall) - near
         eye = self.target + near * self.away
-        t = (self.tile.base_mm - eye.z()) / way.z() if way.z() < -1e-3 else 0
+        t = (self._plane() - eye.z()) / way.z() if abs(way.z()) > 1e-3 else 0
         return eye + way * t if 0 < t < 5 * self.away else None
 
     # ---------------------------------------------------------------- drawing
@@ -342,6 +372,8 @@ class SolidView(QWidget):
             p.setUniformValue(p.uniformLocation(f"filaments[{i}]"), QVector3D(r, g, b))
         self._corners.bind()
         f.glDrawArrays(GL_TRIANGLES, 0, self._count)
+        if self._lines:
+            f.glDrawArrays(GL_LINES, self._count, self._lines)
         self._corners.release()
         if len(t.walls):
             p, (rows, cols) = self._land, t.heights.shape
@@ -395,7 +427,7 @@ class SolidView(QWidget):
         d, self._grip = event.position() - self._grip, event.position()
         if event.buttons() & Qt.MouseButton.LeftButton:
             self.turned = (self.turned - d.x() * 0.4) % 360
-            self.up = min(max(self.up + d.y() * 0.4, LOWEST), 90.0)
+            self.up = min(max(self.up + d.y() * 0.4, -90.0), 90.0)
         elif event.buttons() & (Qt.MouseButton.RightButton | Qt.MouseButton.MiddleButton):
             right, up, _near = self._axes()
             a_pixel = 2 * self._tangents()[1] * self.away / self.height()
@@ -410,7 +442,7 @@ class SolidView(QWidget):
         if not steps or self.tile is None:
             return
         size = math.hypot(*self.tile.size_mm)
-        factor = min(max(self.away * 0.8 ** steps, size / 100), size * 6) / self.away
+        factor = min(max(self.away * 0.8 ** steps, size / 100), max(size, self.reach) * 6) / self.away
         at = self._under(event.position())
         if at is not None:
             self.target = at + (self.target - at) * factor          # what is under the mouse stays there
