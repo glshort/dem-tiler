@@ -654,6 +654,9 @@ def _tile_tags(job):
 
 def load_grid(cfg):
     """A Job with just the tile grid and the tiles' names."""
+    if not cfg.GRID_PATH or not os.path.isfile(cfg.GRID_PATH):
+        raise SystemExit(f"There is no tile grid yet (GRID_PATH: {cfg.GRID_PATH or 'not set'}). "
+                         f"Run the prep stage Tile grid first, or set GRID_PATH to a file of your own.")
     job = Job(grid=gpd.read_file(cfg.GRID_PATH).to_crs(cfg.CRS))
     job.id_field = pick_id_field(cfg, job)
     job.tile_tags = _tile_tags(job)

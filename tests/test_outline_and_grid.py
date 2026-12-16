@@ -1,4 +1,6 @@
 """The ocean border and the tile grid: their geometry on simple shapes, and a map made without any of its own."""
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import geopandas as gpd
@@ -9,7 +11,7 @@ import trimesh
 from shapely.geometry import LineString, Point, Polygon, box
 
 from synthetic import CENTRE, CRS, make_project
-from test_pipeline import run
+from test_pipeline import ROOT, run
 from tiler.core.build_tiles import build
 from tiler.core.config import load_config
 from tiler.core.layout import bullnose_levels, check_grid, tile_areas, unprinted_parts_mm2
@@ -167,6 +169,16 @@ GRID_JOIN_BELOW_PERCENT = 10.0
     assert all(f"{s}: up to date" in again for s in ("Ocean border", "Land mask", "DEM", "Tile grid"))
     build(c)
     assert len(list((tmp_path / "tiles").glob("*.3mf"))) == len(grid) > 1
+
+
+def test_tile_status_without_border_or_grid(tmp_path):
+    """Before those prep stages have run: one sentence about what is missing, no traceback."""
+    cfg, _ = make_project(tmp_path)
+    for name, text in (("tiles", "There is no tile grid yet"), ("ocean_border", "There is no ocean border yet")):
+        (tmp_path / f"{name}.gpkg").unlink()
+        r = subprocess.run([sys.executable, "-m", "tiler.core.build_tiles", str(cfg), "--status"], cwd=ROOT, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace")
+        assert r.returncode == 1 and r.stderr.startswith(text) and "Traceback" not in r.stderr, r.stderr
 
 
 def test_mismatched_path_is_reported(tmp_path):
