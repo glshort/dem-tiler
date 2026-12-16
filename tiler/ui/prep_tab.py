@@ -246,6 +246,7 @@ class PrepTab(QWidget):
         self._runs, self._queue = {}, {}                            # {stage: its process}, {stage waiting for its turn: options for the core}
         self._doing, self._lines = {}, {}                           # of the running stages: what they are at, the line they are writing
         self._finished, self._failed = [], []                       # stages of this run
+        self._trouble = {}                                          # {stage: what to show after an error}, also when the run is over; see _forget_trouble
         self._asking = False                                        # a question is open: start nothing meanwhile
         self._todo = None                                           # what to put in the queue once the check is done
         self._stale = True                                          # the status on screen may be old
@@ -339,6 +340,7 @@ class PrepTab(QWidget):
     def show_project(self, project):
         self.stop()
         self.project, self.status, self.problem, self._stale = project, {}, "", True
+        self._trouble = {}
         self.log.clear()
         self.pages.setCurrentIndex(0 if project is None or project.has("prep") else 1)
         self._show_status()
@@ -514,10 +516,12 @@ class PrepTab(QWidget):
                 first = [b.label for b in STAGES if b.name in BEFORE[s.name] and (b.name in self._runs or b.name in self._queue)]
                 first += [b.label for b in STAGES if b.name in self._runs and s.name in BEFORE[b.name]]         # they read its old result
                 state, text = "waiting", f"queued pending {', '.join(first)}" if first else "queued"
+            elif s.name in self._trouble:
+                state, text = self._trouble[s.name]["state"], self._trouble[s.name]["text"]
             elif status is None or status["state"] == "off":
                 state, text = None, "checking..." if self._check else "not known"
             else:
-                state, text = "problem" if s.name in self._failed else status["state"], status["text"]
+                state, text = status["state"], status["text"]
             text = capital(text)
             self._show_item(item, state, text)
             if s.name == "tile_grid" and state != "running" and s.name not in self._queue:
@@ -606,6 +610,19 @@ class PrepTab(QWidget):
     def _got_status(self, event):
         if event["event"] == "status":
             self.status = {s["stage"]: s for s in event["stages"]}
+            changed = []
+            for name, trouble in self._trouble.items():
+                now = [self.status[name].get(k) for k in ("state", "text", "sig")]
+                if trouble.setdefault("seen", now) != now:          # as first seen after the error; now its settings or sources are others, for instance
+                    changed.append(name)
+            self._forget_trouble(changed)
+
+    def _forget_trouble(self, names):
+        """An error stays in the list until the stage goes into the queue again, or something it depends on changes. Then the stages that were
+        blocked by it are no longer, either."""
+        for name in names:
+            self._trouble.pop(name, None)
+        self._trouble = {n: t for n, t in self._trouble.items() if t["because"] == n or t["because"] in self._trouble}
 
     def _check_ended(self, ok):
         check, self._check = self._check, None
@@ -655,6 +672,7 @@ class PrepTab(QWidget):
             self._asking = False
         if new:
             self._queue.update(new)
+            self._forget_trouble(new)
             for name in new:
                 self.status[name] = {**self.status[name], "state": "outdated"}
                 for done in (self._finished, self._failed):         # one that runs a second time
@@ -812,11 +830,12 @@ class PrepTab(QWidget):
             self._mark_after_queue(name)
         else:
             self._failed.append(name)
-            self.status[name] = {**self.status[name], "state": "outdated", "text": "error: see below"}
+            self.status[name] = {**self.status[name], "state": "outdated"}
+            self._trouble[name] = {"state": "problem", "text": "error: see below", "because": name}
             dropped = [s.name for s in STAGES if s.name in self._queue and name in BEFORE[s.name]]
             for d in dropped:
                 del self._queue[d]
-                self.status[d] = {**self.status[d], "text": f"blocked: {BY_NAME[name].label}"}
+                self._trouble[d] = {"state": "waiting", "text": f"blocked: {BY_NAME[name].label}", "because": name}
                 self._say(f"{BY_NAME[d].label} is left out: it needs {BY_NAME[name].label}\n")
             ended += dropped
         self.preview.stages_end(ended)

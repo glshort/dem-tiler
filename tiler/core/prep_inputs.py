@@ -1833,18 +1833,20 @@ def stage_status(C):
     state:  off (not used), problem (can't run, text says why), waiting (another stage has to run first), new (never finished),
             outdated, current
     edited: the result was edited by hand; when the stage is not current, running it stops unless the edits may be overwritten
-    text:   the same in words."""
+    text:   the same in words
+    sig:    fingerprint of what the stage depends on; None if it can't be told yet."""
     global _KNOWN_CONTENT
     out, stale = [], set()                                # stale: stages whose result may still change
     _KNOWN_CONTENT = {}
     try:
         for s in STAGES:
-            edited, after = False, [x.label for x in STAGES if x.name in stale and x.name in s.after]
+            edited, sig, after = False, None, [x.label for x in STAGES if x.name in stale and x.name in s.after]
             if C[s.source] is None:
-                out.append({"stage": s.name, "state": "off", "edited": False, "text": "not used"})
+                out.append({"stage": s.name, "state": "off", "edited": False, "text": "not used", "sig": None})
                 continue
             try:
                 plan = s.plan(C)
+                sig = plan.sig
                 edited = edited_by_hand(C, s.name, plan.out)
                 rec = _stage_record(C, s.name)
                 state = "current" if is_current(C, s.name, plan) else "outdated" if rec.get("results") else "new"
@@ -1859,7 +1861,7 @@ def stage_status(C):
                 state, text = "problem", str(e)
             if state != "current" or after:
                 stale.add(s.name)
-            out.append({"stage": s.name, "state": state, "edited": edited, "text": text})
+            out.append({"stage": s.name, "state": state, "edited": edited, "text": text, "sig": sig})
     finally:
         _KNOWN_CONTENT = None
     return out

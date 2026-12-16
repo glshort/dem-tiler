@@ -403,6 +403,42 @@ def test_an_error_only_stops_what_depends_on_it(queue):
     assert "unmapped" in tab.going() and set(tab._queue) == {"dem", "mount_points"} and tab._failed == []
 
 
+def test_an_error_stays_in_the_list(queue):
+    """After the run, and when the states are checked again; until the stage is tried again or what it depends on changes."""
+    tab, texts = queue, lambda: [tab.items[n].text(1) for n in ("unmapped", "dem")]
+
+    def fail():
+        FakeCore.states = dict.fromkeys(FakeCore.states, "current") | {"unmapped": "outdated", "dem": "outdated"}
+        tab.check()
+        tab.wait(tab.idle)
+        tab.run()
+        tab.wait(lambda: tab.running)
+        tab.end("unmapped", ok=False)
+        tab.wait(tab.idle)
+        assert texts() == ["Error: see below", "Blocked: Unmapped land"]
+    fail()
+    tab.check()
+    assert texts() == ["Error: see below", "Blocked: Unmapped land"]         # also while it checks
+    tab.wait(tab.idle)
+    assert texts() == ["Error: see below", "Blocked: Unmapped land"]
+
+    tab.run("unmapped")
+    tab.wait(lambda: tab.running)
+    assert texts() == ["Running", "Outdated"]                        # tried again: the DEM isn't blocked any more
+    tab.end("unmapped")
+    tab.wait(tab.idle)
+    assert texts() == ["Current", "Outdated"]
+
+    fail()
+    FakeCore.states["unmapped"] = "problem"                          # its source was taken out of the settings, say
+    tab.check()
+    tab.wait(tab.idle)
+    assert texts() == ["Problem", "Outdated"]
+    fail()
+    tab.show_project(tab.project)
+    assert tab._trouble == {}
+
+
 def test_a_stage_others_are_reading(queue):
     """Running it makes the rest out of date; what is running from its old result is stopped or allowed to finish, as the user likes."""
     tab, window, asked = queue, queue.window_, []
