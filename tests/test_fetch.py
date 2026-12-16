@@ -187,7 +187,7 @@ def test_goes_on_in_the_next_run(tmp_path, server):
     server.files = {"/a": DATA}
     datasets = write_list(tmp_path, entry("a.zip", f"{server.url}/a", DATA))
     (tmp_path / "a.zip.part").write_bytes(DATA[:1000])
-    assert "already" in fetch.status(tmp_path, datasets[0])["text"]
+    assert fetch.status(tmp_path, datasets[0])["text"] == "Needs download, 1000 bytes already downloaded"
     assert run(tmp_path, datasets)[0] == {} and server.asked == [("/a", "bytes=1000-")]
 
     (tmp_path / "a.zip").unlink()
@@ -304,7 +304,7 @@ def test_command_line(tmp_path, server):
 
     def command(*args):
         return subprocess.run([sys.executable, "-m", "tiler.core.fetch", str(tmp_path), *args], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
-    assert "a.zip: to download (1,000 KB)" in command("--status").stdout and server.asked == []
+    assert "a.zip: Needs download (1,000 KB)" in command("--status").stdout and server.asked == []
     done = command()
     assert done.returncode == 0 and "a.zip: done" in done.stdout and "1. Open https://example.org/ice" in done.stdout, done.stdout + done.stderr
     assert "not in SOURCES.md" in command("--only", "b").stderr
@@ -342,7 +342,7 @@ def test_tab(tab, server):
     write_list(tab.project.folder, entry("ice/", page="https://example.org/ice", login="Some Agency"), entry("dem/", what="Heights"), entry("dem/1.tif", f"{u}/1", DATA),
                entry("dem/2.tif", f"{u}/2", DATA), entry("b.zip", f"{u}/b", DATA[::-1]), entry("x.zip", f"{u}/x", DATA))
     tab.refresh()
-    assert tab.note.isHidden() and [i.text(3) for i in tab.items.values()] == ["To get by hand", "2 of 2 files to download", "To download", "To download"]
+    assert tab.note.isHidden() and [i.text(3) for i in tab.items.values()] == ["Manual download", "Needs download, 2 of 2 files", "Needs download", "Needs download"]
     assert "https://example.org/ice" in tab.details.toHtml() and "Some Agency" in tab.details.toPlainText() and not tab.one_button.isEnabled()
     arrived = []
     tab.arrived.connect(lambda: arrived.append(1))

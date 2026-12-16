@@ -171,8 +171,6 @@ class SourcesTab(QWidget):
     def _show_state(self, path):
         item, status = self.items[path], self.status[path]
         state, text = status["state"], status["text"]
-        if state != "problem":                                      # that one starts with a file name
-            text = text[:1].upper() + text[1:]
         if path in self._loading:
             state, text = "running", item.text(3) if item.text(3).startswith(("Downloading", "Checking", "Waiting")) else "Downloading"
         elif path in self.errors:

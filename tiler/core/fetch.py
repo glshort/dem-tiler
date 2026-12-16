@@ -184,7 +184,7 @@ def status(root, ds):
     out = {"dataset": ds.path, "size": sum(sizes) if sizes and None not in sizes else None}
     if not ds.files:                                       # only a folder: anything in it will do
         there = (root / ds.path).is_dir() and any(p.is_file() and p.suffix != ".part" for p in (root / ds.path).rglob("*"))
-        return out | ({"state": "current", "text": "Ready"} if there else {"state": "manual", "text": "to get by hand"})
+        return out | ({"state": "current", "text": "Ready"} if there else {"state": "manual", "text": "Manual download"})
     wrong = [(f, n) for f in ds.files if f.size is not None and (n := _size(root / f.path)) not in (None, f.size)]
     if wrong:
         f, n = wrong[0]
@@ -192,12 +192,12 @@ def status(root, ds):
         return out | {"state": "problem", "text": f"{PurePosixPath(f.path).name} has {n:,} bytes instead of {f.size:,}{more}"}
     if not gone:
         return out | {"state": "current", "text": "Ready"}
-    count = f"{len(gone)} of {len(ds.files)} files " if len(ds.files) > 1 else ""
+    count = f", {len(gone)} of {len(ds.files)} files" if len(ds.files) > 1 else ""
     load = [f for f in gone if not f.by_hand]
     if not load:
-        return out | {"state": "manual", "text": f"{count}to get by hand"}
+        return out | {"state": "manual", "text": f"Manual download{count}"}
     part = sum(_size(part_of(root, f)) or 0 for f in load)
-    return out | {"state": "new", "text": f"{count}to download" + (f", {size_text(part)} of it here already" if part else "")}
+    return out | {"state": "new", "text": f"Needs download{count}" + (f", {size_text(part)} already downloaded" if part else "")}
 
 
 def split_page(page):
