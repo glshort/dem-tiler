@@ -15,7 +15,7 @@ def dem(path, z):
 
 
 @pytest.mark.parametrize("low, high, scale, factor", [
-    (8, 2285, 1_860_000, 3), (181, 454, 1_782_000, 25),       # as Alaska and Iowa, which their maker set to 4 and 20
+    (8, 2285, 1_860_000, 4), (181, 454, 1_782_000, 20),       # as Alaska and Iowa, set by hand: the rule goes through both
     (0, 60, 2_500_000, 50), (100, 900, 25_000, 1)])           # flat land is not blown up without end; nothing is made lower than it is
 def test_suggestion(tmp_path, low, high, scale, factor):
     z = np.full((120, 150), -9999.0)
