@@ -296,7 +296,7 @@ def select(tab, stage):
 
 def test_run_from_the_prep_tab(window, prep_tab, tmp_path):
     tab, interim = prep_tab, tmp_path / "projects" / "isle" / "interim"
-    assert tab.items["land_mask"].text(1) == "not run yet" and tab.items["unmapped"].text(1) == "not used"
+    assert tab.items["land_mask"].text(1) == "Not run yet" and tab.items["unmapped"].text(1) == "Not used"
     assert not tab.buttons["result"].isEnabled()
     tab.run("dem")                                                   # too early: says so
     tab.wait(tab.idle)
@@ -305,7 +305,7 @@ def test_run_from_the_prep_tab(window, prep_tab, tmp_path):
     labels = set()
     tab.run()
     tab.wait(lambda: labels.add(tab.progress_text.text()) or tab.idle())
-    assert {tab.items[s.name].text(1) for s in STAGES} == {"up to date", "not used", "your own file"} and "Done in" in tab.log.toPlainText()
+    assert {tab.items[s.name].text(1) for s in STAGES} == {"Up to date", "Not used", "Your own file"} and "Done in" in tab.log.toPlainText()
     assert "\x1e" not in tab.log.toPlainText() and any("running" in x for x in labels)
     assert "Glaciers: Glacier" in tab.log.toPlainText()              # every line says whose it is
     assert tab.buttons["result"].isEnabled() and tab.buttons["run"].text() == "Run again"
@@ -371,7 +371,7 @@ def test_queue_runs_side_by_side_in_the_right_order(queue):
     tab = queue
     tab.run()
     tab.wait(lambda: tab.running)
-    assert tab.going() == {"ocean_border"} and tab.items["dem"].text(1) == "in the queue, after Ocean border and Land mask and Unmapped land"
+    assert tab.going() == {"ocean_border"} and tab.items["dem"].text(1) == "In the queue, after Ocean border and Land mask and Unmapped land"
     tab.end("ocean_border")
     assert tab.going() == {"land_mask", "tile_grid", "layout_border"}
     tab.end("layout_border")
@@ -386,7 +386,7 @@ def test_queue_runs_side_by_side_in_the_right_order(queue):
         assert tab.running
         tab.end(name)
     tab.wait(tab.idle)
-    assert {tab.items[s.name].text(1) for s in STAGES} == {"current"}
+    assert {tab.items[s.name].text(1) for s in STAGES} == {"Current"}
 
 
 def test_an_error_only_stops_what_depends_on_it(queue):
@@ -397,7 +397,7 @@ def test_an_error_only_stops_what_depends_on_it(queue):
         tab.end(name)
     tab.end("unmapped", ok=False)
     assert "dem" not in tab._queue and tab.going() == {"tile_grid", "all_veg", "crops", "forest", "ice", "water", "layout_border"} and "DEM is left out" in tab.log.toPlainText()
-    assert "stopped by an error" in tab.items["unmapped"].text(1)
+    assert "Stopped by an error" in tab.items["unmapped"].text(1)
     tab.run("unmapped")                                              # it can be tried again
     tab.run("dem")
     assert "unmapped" in tab.going() and set(tab._queue) == {"dem", "mount_points"} and tab._failed == []
@@ -416,14 +416,14 @@ def test_a_stage_others_are_reading(queue):
         window.choose = lambda *a: asked.append(a[0]) or choice
     answer(None)
     tab.run("land_mask")
-    assert tab.going() == {"forest", "ice"} and set(tab._queue) == {"water"} and tab.items["dem"].text(1) == "current"
+    assert tab.going() == {"forest", "ice"} and set(tab._queue) == {"water"} and tab.items["dem"].text(1) == "Current"
     assert asked == ["Forest and Glaciers are running, and read the result of Land mask."]
     answer(1)                                                        # let them finish
     tab.run("land_mask")
     assert tab.going() == {"forest", "ice"} and set(tab._queue) == {"water", "land_mask"}
-    assert tab.items["dem"].text(1) == "out of date with the new Land mask" and tab.items["ocean_border"].text(1) == "current"
+    assert tab.items["dem"].text(1) == "Out of date with the new Land mask" and tab.items["ocean_border"].text(1) == "Current"
     tab.end("ice")
-    assert tab.going() == {"forest"} and tab.items["ice"].text(1) == "out of date with the new Land mask"      # water has to wait, too
+    assert tab.going() == {"forest"} and tab.items["ice"].text(1) == "Out of date with the new Land mask"      # water has to wait, too
     tab.end("forest")
     assert tab.going() == {"land_mask"} and tab.going() and FakeCore.states["land_mask"] == "current" and "--force" in tab._runs["land_mask"].args
     tab.end("land_mask")
@@ -471,11 +471,11 @@ def test_hand_edited_result_is_asked_about(window, prep_tab, tmp_path):
     window.ask = lambda *a: questions.append(a[0])
     tab.run("ice")
     tab.wait(tab.idle)
-    assert "ice_mask.gpkg" in questions[0] and mask.read_bytes() == edited and tab.items["ice"].text(1) == "up to date, edited by hand"
+    assert "ice_mask.gpkg" in questions[0] and mask.read_bytes() == edited and tab.items["ice"].text(1) == "Up to date, edited by hand"
     window.ask = lambda *a: True
     tab.run("ice")
     tab.wait(tab.idle)
-    assert tab.items["ice"].text(1) == "up to date" and gpd.read_file(mask).area.sum() == pytest.approx(ice.area.sum())
+    assert tab.items["ice"].text(1) == "Up to date" and gpd.read_file(mask).area.sum() == pytest.approx(ice.area.sum())
 
 
 def test_stop(window, prep_tab, tmp_path):
@@ -493,10 +493,10 @@ def test_stop(window, prep_tab, tmp_path):
     time.sleep(2)
     assert {f: f.stat().st_mtime_ns for f in interim.iterdir()} == files      # really ended, also behind a .venv's python.exe
     tab.wait(tab.idle)
-    assert tab.items["dem"].text(1) == "up to date" and tab.items["water"].text(1) == "not run yet"
+    assert tab.items["dem"].text(1) == "Up to date" and tab.items["water"].text(1) == "Not run yet"
     tab.run()
     tab.wait(tab.idle)
-    assert {tab.items[s.name].text(1) for s in STAGES} == {"up to date", "not used", "your own file"}
+    assert {tab.items[s.name].text(1) for s in STAGES} == {"Up to date", "Not used", "Your own file"}
 
 
 def test_sizes_on_the_print(window, prep_tab):
@@ -558,10 +558,10 @@ def test_add_and_remove_in_the_prep_tab(window, prep_tab):
     tab.run()                                                        # the rest runs; the DEM needs it and has to wait
     tab.wait(tab.idle)
     log = tab.log.toPlainText()
-    assert "Unmapped land is left out" in log and "DEM is left out" in log and tab.items["water"].text(1) == "up to date"
+    assert "Unmapped land is left out" in log and "DEM is left out" in log and tab.items["water"].text(1) == "Up to date"
     window.ask = lambda *a: True
     tab.remove_stage()
-    assert tab.items["unmapped"].text(1) == "not used" and project.get("UNMAPPED_PATH") == ""
+    assert tab.items["unmapped"].text(1) == "Not used" and project.get("UNMAPPED_PATH") == ""
 
 
 def test_prep_of_a_new_project(window, app, tmp_path):
@@ -578,14 +578,14 @@ def test_prep_of_a_new_project(window, app, tmp_path):
             app.processEvents()
             time.sleep(0.01)
     wait()
-    assert tab.note.text() == "CRS is not set in project.toml" and tab.items["dem"].text(1) == "not known"
+    assert tab.note.text() == "CRS is not set in project.toml" and tab.items["dem"].text(1) == "Not known"
     make_project(tmp_path / "map")
     for key, value in (("CRS", 3338), ("PRINT_SIZE_MM", 80.0)):
         window.project.set(key, value)
     assert window.save()
     wait()
     assert tab.items["ocean_border"].text(1) == "LAND_SOURCE is not set in the prep config" and tab.note.isHidden()
-    assert tab.items["tile_grid"].text(1) == "waiting for Ocean border"
+    assert tab.items["tile_grid"].text(1) == "Waiting for Ocean border"
 
     (window.project.folder / "prep.toml").unlink()
     window.open_project(window.project.folder)
@@ -598,12 +598,12 @@ def test_prep_of_a_new_project(window, app, tmp_path):
 def test_border_and_grid_are_made_unless_given(window, prep_tab, tmp_path):
     """A project with its own files uses them; the stages can take over, and a refined grid stays when it gets out of date."""
     tab, project = prep_tab, window.project
-    assert tab.items["ocean_border"].text(1) == tab.items["tile_grid"].text(1) == "your own file"
+    assert tab.items["ocean_border"].text(1) == tab.items["tile_grid"].text(1) == "Your own file"
     project.set("OVERHANG_PATH", "")
     select(tab, "tile_grid")
     assert tab.fields["GRID_PATH"].edit.text() == "tiles.gpkg"
     tab.fields["GRID_PATH"].edit.setText("")
-    assert tab.items["tile_grid"].text(1) == "no file picked yet" and project.get("GRID_PATH") == ""
+    assert tab.items["tile_grid"].text(1) == "No file picked yet" and project.get("GRID_PATH") == ""
     tab.add_stage()
     select(tab, "ocean_border")
     window.ask = lambda *a: True                                     # use the result instead of the own file
@@ -612,7 +612,7 @@ def test_border_and_grid_are_made_unless_given(window, prep_tab, tmp_path):
     window.ask = lambda *a: pytest.fail("unexpected question")
     tab.run()
     tab.wait(tab.idle)
-    assert {tab.items[s.name].text(1) for s in STAGES} == {"up to date", "not used"}, tab.log.toPlainText()
+    assert {tab.items[s.name].text(1) for s in STAGES} == {"Up to date", "Not used"}, tab.log.toPlainText()
 
     path = project.folder / "interim" / "tile_grid.gpkg"
     grid = gpd.read_file(path)
@@ -621,12 +621,12 @@ def test_border_and_grid_are_made_unless_given(window, prep_tab, tmp_path):
     tab.fields["GRID_TILE_MARGIN_MM"].setValue(7)
     tab.run()                                                        # no question: kept
     tab.wait(tab.idle)
-    assert "hand-edited tile_grid.gpkg is kept" in tab.log.toPlainText() and tab.items["tile_grid"].text(1) == "out of date, edited by hand"
+    assert "hand-edited tile_grid.gpkg is kept" in tab.log.toPlainText() and tab.items["tile_grid"].text(1) == "Out of date, edited by hand"
     assert gpd.read_file(path).total_bounds[0] == pytest.approx(grid.total_bounds[0] + 10)
     window.ask = lambda *a: True
     tab.run("tile_grid")                                             # asked for: a new one
     tab.wait(tab.idle)
-    assert tab.items["tile_grid"].text(1) == "up to date" and window.errors == []
+    assert tab.items["tile_grid"].text(1) == "Up to date" and window.errors == []
 
 
 def test_preview(window, prep_tab):
@@ -675,7 +675,7 @@ def test_mounting_holes(window, prep_tab, monkeypatch):
     """Not used until the stage is added; then they are placed, shown to scale, and moved ones are kept. New ones don't have the tiles' fit checked again."""
     tab, view, project = prep_tab, prep_tab.preview, window.project
     tab.wait(lambda: not view.busy)
-    assert tab.items["mount_points"].text(1) == "not used" and not view.boxes["mount_points"].isEnabled()
+    assert tab.items["mount_points"].text(1) == "Not used" and not view.boxes["mount_points"].isEnabled()
     select(tab, "mount_points")
     assert set(tab.buttons) == {"add"} and "MOUNT_POINTS_PATH" in tab.fields
     tab.add_stage()
@@ -691,7 +691,7 @@ def test_mounting_holes(window, prep_tab, monkeypatch):
     assert not checks and view.grid.tiles[0].fits is not None
     holes, count = view.items["mount_points"], len(gpd.read_file(project.folder / "interim" / "mount_points.gpkg"))
     assert count >= 8
-    assert tab.items["mount_points"].text(1) == "up to date" and holes.isVisible() and window.errors == []
+    assert tab.items["mount_points"].text(1) == "Up to date" and holes.isVisible() and window.errors == []
     assert len(holes.places) == count and holes.radius == pytest.approx(2.8 * 500, rel=1e-4)        # 5.6 mm wide at 1 : 500,000
     path = project.folder / "interim" / "mount_points.gpkg"
     moved = gpd.read_file(path)
@@ -708,7 +708,7 @@ def test_grid_is_checked_for_the_printer(window, prep_tab):
     tab, view, project = prep_tab, prep_tab.preview, window.project
     item = tab.items["tile_grid"]
     tab.wait(lambda: not view.busy)
-    assert item.text(1) == "your own file" and not view.grid.connected
+    assert item.text(1) == "Your own file" and not view.grid.connected
     assert not any(b.isVisible() for b in view.items["tile_grid"].bowties)
     far = len(view.items["tile_grid"].bowties)
 
@@ -720,7 +720,7 @@ def test_grid_is_checked_for_the_printer(window, prep_tab):
     assert window.save()
     tab.wait(lambda: tab.idle() and not view.busy and view.grid.connected)
     assert [t.fits for t in view.grid.tiles] == [False] * 4
-    assert item.text(1) == "your own file, 4 tiles do not fit the printer" and not item.icon(1).isNull()
+    assert item.text(1) == "Your own file, 4 tiles do not fit the printer" and not item.icon(1).isNull()
     assert "Tile 3: " in item.toolTip(1) and "30 x 35 mm" in item.toolTip(1)
     bowties = view.items["tile_grid"].bowties
     assert len(bowties) >= 4 >= far and all(b.isVisible() for b in bowties)
@@ -730,7 +730,7 @@ def test_grid_is_checked_for_the_printer(window, prep_tab):
     project.set("DUAL_W_MM", 300.0)
     project.set("DUAL_D_MM", 320.0)
     assert window.save()
-    tab.wait(lambda: tab.idle() and not view.busy and item.text(1) == "your own file")
+    tab.wait(lambda: tab.idle() and not view.busy and item.text(1) == "Your own file")
     project.set("PRINT_SIZE_MM", 0)                                  # can't be checked: shown all the same
     assert window.save()
     tab.wait(lambda: tab.idle() and not view.busy and view.grid.unchecked)

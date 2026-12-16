@@ -36,6 +36,12 @@ def _dot(colour):
     return QIcon(pixmap)
 
 
+def capital(text):
+    """With a capital first letter, unless it starts with a file name or a setting."""
+    first = text.split(" ")[0].rstrip(".:,")
+    return text if any(c in first for c in "._/\\") else text[:1].upper() + text[1:]
+
+
 def add_text(log, text):
     """At the end of a log, without pulling the user away from what they scrolled to."""
     bar = log.verticalScrollBar()
@@ -245,7 +251,7 @@ class PrepTab(QWidget):
         self._stale = True                                          # the status on screen may be old
 
         self.list = QTreeWidget()
-        self.list.setHeaderLabels(["Stage", "State"])
+        self.list.setHeaderLabels(["Stage", "Status"])
         self.list.setRootIsDecorated(False)
         self.list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.list.header().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
@@ -512,6 +518,7 @@ class PrepTab(QWidget):
                 state, text = None, "checking..." if self._check else "not known"
             else:
                 state, text = "problem" if s.name in self._failed else status["state"], status["text"]
+            text = capital(text)
             self._show_item(item, state, text)
             if s.name == "tile_grid" and state != "running" and s.name not in self._queue:
                 self._show_grid_check(item, text)
@@ -761,7 +768,7 @@ class PrepTab(QWidget):
         options = self._queue.pop(name)
         self._runs[name] = p = PrepProcess(self.project.folder / FILES["prep"], ["--only", name, *options], self)
         p.options = options
-        self._doing[name], self._lines[name] = "running", ""
+        self._doing[name], self._lines[name] = "Running", ""
         p.text.connect(lambda text: self._heard(name, text))
         p.event.connect(lambda event: self._progress(name, event))
         p.ended.connect(lambda ok: self._stage_ended(name, ok))
@@ -791,7 +798,7 @@ class PrepTab(QWidget):
             self._show_doing(name, event["label"] + share)
 
     def _show_doing(self, name, text):
-        self._doing[name] = f"running: {text}" if text else "running"
+        self._doing[name] = f"Running: {text}" if text else "Running"
         if name in self._runs:
             self._show_item(self.items[name], "running", self._doing[name])
 
