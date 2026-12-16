@@ -198,7 +198,7 @@ class GenerateTab(QWidget):
         self.stop()
         self.project, self.tiles, self.problem, self._stale, self.heights = project, {}, "", True, None
         self.log.clear()
-        self.tile_view.show_project(project, lambda: (tile_colours(project), self.fields["VERT_EXAG"].value()))
+        self.tile_view.show_project(project, lambda: (tile_colours(project), self.fields["VERT_EXAG"].value(), self.fields["TEMPLATES_HEIGHT_MM"].value()))
         self._fill_list()
         self._show_settings()
         self.show_saved()
@@ -364,7 +364,7 @@ class GenerateTab(QWidget):
         """The current line of the list in the tile preview."""
         item = self.list.currentItem()
         tag = item.data(0, Qt.ItemDataRole.UserRole) if item else None
-        self.tile_view.show_tile(None if tag == LAYOUT else tag, item.text(0) if item else "")
+        self.tile_view.show_tile(tag if tag and self.tiles[tag]["state"] != "unavailable" else None, item.text(0) if item else "")
 
     def _update_previews(self):
         """Once each time the tab is opened, as soon as the tiles are known and no prep stage is replacing files."""
@@ -374,7 +374,7 @@ class GenerateTab(QWidget):
 
     def _make_previews(self):
         """Those that are missing or out of date. The old ones stay until the new ones are there."""
-        self.tile_view.update_all([tag for tag in self.items if tag != LAYOUT])
+        self.tile_view.update_all([tag for tag in self.items if self.tiles[tag]["state"] != "unavailable"])
 
     def _fill_list(self):
         """One line for each tile, the layout last. Ticks stay; at first, what isn't built or is out of date is ticked, but not a new layout:

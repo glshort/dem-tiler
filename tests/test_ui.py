@@ -1058,6 +1058,8 @@ def test_layout_in_the_list(window, generate):
     assert window.save()
     tab.check()
     tab.wait(tab.idle)
+    tab._make_previews()
+    assert "layout" not in {*tab.tile_view._todo, *tab.tile_view._runs}         # nothing to show without its outline
     assert tab.items["layout"].isDisabled() and "OVERHANG_PATH not found" in tab.items["layout"].text(1) and "layout" not in tab.ticked
     project.set("OVERHANG_PATH", "")
     assert window.save()
@@ -1075,7 +1077,8 @@ def test_layout_in_the_list(window, generate):
     tab.fields["TEMPLATES_HEIGHT_MM"].setValue(3)
     tab.build()
     tab.wait(tab.idle)
-    assert tab.items["layout"].text(1) == "Up to date" and (project.folder / "tiles" / "layout.3mf").is_file() and window.errors == []
+    tab.wait(lambda: previews_done(tab))
+    assert tab.items["layout"].text(1) == "Up to date: preview ready" and (project.folder / "tiles" / "layout.3mf").is_file() and window.errors == []
     assert tab._file("layout").name == "layout.3mf" and tab.preview.grid
 
 
@@ -1169,8 +1172,8 @@ def test_tile_previews(window, generate, monkeypatch):
     tab.wait(lambda: previews_done(tab))
     kept = lambda tag: view._kept[view._key(tag)]
     assert tab.seen == {"Pending", "Building preview", "Pending: preview ready"} and tile_texts(tab) == ["Pending: preview ready"] * 4
-    assert tab.items["layout"].text(1) == "Pending"                  # has none
-    assert len(view._kept) == 4 and all(k.tile and k.state for k in view._kept.values())
+    assert tab.items["layout"].text(1) == "Pending: preview ready"
+    assert len(view._kept) == 5 and all(k.tile and k.state for k in view._kept.values())
     assert tab.list.currentItem() is tab.items["tile_01"] and view.tile is kept("tile_01").tile     # the first one, without a click
     assert view.text.text().startswith("Tile 1: 4") and "north up" in view.text.text() and view._item is not None
     first = view.tile
@@ -1189,7 +1192,11 @@ def test_tile_previews(window, generate, monkeypatch):
     tab.list.setCurrentItem(tab.items["tile_04"])
     assert view.tile is kept("tile_04").tile
     tab.list.setCurrentItem(tab.items["layout"])
-    assert view.tile is None and view.text.text() == ""
+    assert view.tile is kept("layout").tile and view.text.text().startswith("Layout: 4 sheets, 5 mm thick") and view._item is not None
+    tab.fields["TEMPLATES_HEIGHT_MM"].setValue(4)                    # at once, like the colours
+    tab.wait(lambda: "4 mm thick" in view.text.text())
+    tab.fields["TEMPLATES_HEIGHT_MM"].setValue(5)
+    assert window.save()
     tab.list.setCurrentItem(tab.items["tile_01"])
     tab.wait(tab.idle)
     reopen(window, tab)
@@ -1205,8 +1212,9 @@ def test_tile_previews(window, generate, monkeypatch):
             marks.setChecked(on)
             colours = view.look()[0]
             seen.append(colours["MARK_FILAMENT"] == colours["BAMBU_SEA_FILAMENT"])
-    assert seen == [False, True] and not view._runs
+    assert seen == [False, True] and set(view._runs) <= {"layout"}   # those are cut through the layout, so that is worked out again
     marks.setChecked(True)
+    tab.wait(lambda: previews_done(tab))
     edge, runs = tab.fields["BULLNOSE_ENABLED"], []
     for on in (True, False, True):                                   # at once, without saving; each time those on their way are stopped
         edge.setChecked(on)
@@ -1234,7 +1242,7 @@ def test_tile_previews(window, generate, monkeypatch):
     tab.wait(lambda: previews_done(tab))
     assert started == [] and view.tile is first                      # not while the tab stays open
     reopen(window, tab)
-    assert started == ["tile_01", "tile_02", "tile_03", "tile_04"] and max(most) == 4 and view.tile is first and "being updated" in view.text.text()
+    assert started == ["tile_01", "tile_02", "tile_03", "tile_04"] and view._todo == ["layout"] and max(most) == 4 and view.tile is first and "being updated" in view.text.text()
     assert tile_texts(tab) == ["Building preview"] * 4
     assert window.may_prep() and not view._runs and not view._todo   # ended at once
     assert tile_texts(tab) == ["Pending"] * 4                        # the old pictures are still there, but out of date

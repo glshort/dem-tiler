@@ -1413,6 +1413,30 @@ def write_bambu_project(cfg, path, plates, bed_w, bed_d, template=None, profile=
     return placed_angles
 
 
+def layout_shape(cfg, job, idx, ov, pockets):
+    """One tile's sheet of the layout: (its shape in mm, empty if there is none; the angle it is turned by; the place on the map, in metres, it is
+    measured from and turned about; a note if number or arrow found no room). Everything in it is cut all the way through."""
+    cell, nothing = job.grid.at[idx, "geometry"], (Polygon(), 0.0, (0.0, 0.0), "")
+    area = polys_only(cell.intersection(ov))
+    if cfg.TEMPLATES_DOVETAILS and pockets.get(idx):                   # bow-tie pockets
+        area = polys_only(area.difference(shapely.union_all(pockets[idx])))
+    holes = mount_circles(cfg, job.mount_points, cell, cfg.TEMPLATES_MOUNT_HOLE_DIAMETER_MM)
+    if holes:
+        area = polys_only(area.difference(shapely.union_all(holes)))
+    if area.is_empty:
+        return nothing
+    tile_poly = job.areas[idx].intersection(job.outline_union)               # the tile's own footprint (bullnose skirt included) decides its orientation
+    foot = tile_poly if not tile_poly.is_empty else area
+    minx, miny, _, _ = foot.bounds
+    rot, _ = min_mbr_frame(to_local_mm(cfg, polys_only(foot), minx, miny))     # same turn as the matching tile, so they line up
+    area_mm, note = shp_rotate(to_local_mm(cfg, area, minx, miny), rot, origin=(0, 0), use_radians=True), ""
+    if cfg.MARKS_ENABLED:                                              # tile ID + north arrow
+        marks, note = template_marks_mm(cfg, area_mm, rot, tile_label(job, idx))
+        if marks is not None:
+            area_mm = polys_only(area_mm.difference(marks))
+    return area_mm, rot, (minx, miny), note
+
+
 def build_templates(cfg, job, ov, pockets, key_groups, path):
     """Layout templates (with the bow-tie pockets cut through): every tile's grid cell clipped to ov, the layout border, extruded straight up
     TEMPLATES_HEIGHT_MM (plain vertical walls). One plate per tile in the file `path`, settings from TEMPLATES_BAMBU_TEMPLATE_3MF.
@@ -1422,39 +1446,16 @@ def build_templates(cfg, job, ov, pockets, key_groups, path):
         cell = job.grid.at[idx, "geometry"]
         if cell is None or cell.is_empty:
             continue
-        area = polys_only(cell.intersection(ov))
-        if area.is_empty:
+        area_mm, _rot, _corner, mnote = layout_shape(cfg, job, idx, ov, pockets)
+        if mnote:
+            no_marks.append(job.tile_tags[idx])
+            detail(f"  {job.tile_tags[idx]}_template:{mnote}")
+        if area_mm.is_empty:
             skipped.append(job.tile_tags[idx])
             continue
-        if cfg.TEMPLATES_DOVETAILS and pockets.get(idx):               # bow-tie pockets, cut all the way through
-            area = polys_only(area.difference(shapely.union_all(pockets[idx])))
-            if area.is_empty:
-                skipped.append(job.tile_tags[idx])
-                continue
-            n_cut += len(pockets[idx])
-        holes = mount_circles(cfg, job.mount_points, cell, cfg.TEMPLATES_MOUNT_HOLE_DIAMETER_MM)   # mounting holes, all the way through
-        if holes:
-            area = polys_only(area.difference(shapely.union_all(holes)))
-            if area.is_empty:
-                skipped.append(job.tile_tags[idx])
-                continue
-            n_holes += len(holes)
-        tile_poly = job.areas[idx].intersection(job.outline_union)               # the tile's own footprint (bullnose skirt included) decides its orientation
-        minx, miny, _, _ = (tile_poly if not tile_poly.is_empty else area).bounds
-        foot_mm = to_local_mm(cfg, polys_only(tile_poly if not tile_poly.is_empty else area), minx, miny)
-        rot, _ = min_mbr_frame(foot_mm)                            # same turn as the matching tile, so they line up
-        area_mm = shp_rotate(to_local_mm(cfg, area, minx, miny), rot, origin=(0, 0), use_radians=True)
-        if cfg.MARKS_ENABLED:                                          # tile ID + north arrow, cut straight through
-            marks_mm, mnote = template_marks_mm(cfg, area_mm, rot, tile_label(job, idx))
-            if marks_mm is not None:
-                area_mm = polys_only(area_mm.difference(marks_mm))
-                n_marks += 1
-            if mnote:
-                no_marks.append(job.tile_tags[idx])
-                detail(f"  {job.tile_tags[idx]}_template:{mnote}")
-            if area_mm.is_empty:
-                skipped.append(job.tile_tags[idx])
-                continue
+        n_cut += len(pockets.get(idx, [])) if cfg.TEMPLATES_DOVETAILS else 0
+        n_holes += len(mount_circles(cfg, job.mount_points, cell, cfg.TEMPLATES_MOUNT_HOLE_DIAMETER_MM))
+        n_marks += cfg.MARKS_ENABLED and " + " not in mnote           # unless there is room for neither
 
         def load(g=area_mm):
             m = extrude_local_mm(g, cfg.TEMPLATES_HEIGHT_MM, 0.0)
@@ -2579,6 +2580,27 @@ def _grid_part(cfg, job, path):
     return gpd.read_file(path).to_crs(cfg.CRS).geometry.union_all().intersection(job.grid.geometry.union_all())
 
 
+def _layout_connectors(cfg, job, ov):
+    inside = ov.buffer(-LAYOUT_POCKET_WALL_MM * cfg.MM_TO_M)
+    every = _load_connectors(cfg, job)
+    shown = [k for k in every if k.buffer(cfg.DOVETAIL_CLEARANCE_MM * cfg.MM_TO_M, join_style=2).within(inside)]
+    if len(shown) < len(every):
+        warn(f"{len(every) - len(shown)} of {len(every)} bow-tie connectors lie too close to the edge of the layout: left out of it")
+    return shown
+
+
+def layout_shapes(cfg):
+    """(job, {tile: its sheet, as layout_shape gives it}) for the preview."""
+    layout_files(cfg)
+    job = load_grid(cfg)
+    _load_outline(cfg, job)
+    _load_holes(cfg, job)
+    ov = load_outline(cfg, cfg.OVERHANG_PATH, grid_clip_box(cfg, job.grid.total_bounds))
+    pockets = bowtie_pockets(cfg, job.grid, _layout_connectors(cfg, job, ov))[0] if cfg.BOWTIES_PATH and cfg.TEMPLATES_DOVETAILS else {}
+    shapes = {idx: layout_shape(cfg, job, idx, ov, pockets) for idx, cell in job.grid.geometry.items() if cell is not None and not cell.is_empty}
+    return job, {idx: s for idx, s in shapes.items() if not s[0].is_empty}
+
+
 def _make_layout(cfg, job):
     """-> (status, tag, text, warnings, details), as for a tile."""
     t0, warns, details = time.time(), [], []
@@ -2591,11 +2613,7 @@ def _make_layout(cfg, job):
     pockets, keys = {}, []
     with captured(warns, details):
         if cfg.BOWTIES_PATH and cfg.TEMPLATES_DOVETAILS:               # the same as in the tiles, but not those that reach the edge of the layout
-            inside = ov.buffer(-LAYOUT_POCKET_WALL_MM * cfg.MM_TO_M)
-            every = _load_connectors(cfg, job)
-            shown = [k for k in every if k.buffer(cfg.DOVETAIL_CLEARANCE_MM * cfg.MM_TO_M, join_style=2).within(inside)]
-            if len(shown) < len(every):
-                warn(f"{len(every) - len(shown)} of {len(every)} bow-tie connectors lie too close to the edge of the layout: left out of it")
+            shown = _layout_connectors(cfg, job, ov)
             pockets = bowtie_pockets(cfg, job.grid, shown)[0]
             detail(f"pockets: {len(shown)}")
             _warn_collisions(cfg, job, pockets, cfg.TEMPLATES_MOUNT_HOLE_DIAMETER_MM, "layout")

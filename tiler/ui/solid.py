@@ -1,4 +1,4 @@
-"""One tile in 3D, drawn by the graphics card: drag to turn it, right-drag to move it, wheel to zoom.
+"""One tile in 3D, or all sheets of the layout, drawn by the graphics card: drag to turn it, right-drag to move it, wheel to zoom.
 
 The card draws into a picture of its own and the widget shows that, so the rest of the window is drawn as always. Without OpenGL 3.3 (a remote
 desktop, a virtual machine) start() says no, and the tile is shown from above instead."""
@@ -11,15 +11,18 @@ from PySide6.QtOpenGL import (QOpenGLBuffer, QOpenGLFramebufferObject, QOpenGLFr
                               QOpenGLVertexArrayObject)
 from PySide6.QtWidgets import QWidget
 
-from tiler.core.tile_preview import FLAT, LAND, LIGHT, MARK, MATERIALS, SEA, SHADE, UNMAPPED, UNPAINTED
+from tiler.core.tile_preview import FLAT, LAND, LayoutPicture, LIGHT, MARK, MATERIALS, SEA, SHADE, UNMAPPED, UNPAINTED
 
 ANGLE = 0.0, 50.0                  # at first: seen from the south, so many degrees above the horizon
 IN_A_HOLE = 0.6                    # light in holes and pockets
 LINE, LINE_COLOUR = len(MATERIALS), (0.45, 0.45, 0.45)       # the other tiles: a material of its own, without light and shadow
+SHEET = (150, 150, 150)            # the sheets of the layout
+OUTLINE, OUTLINE_COLOUR = LINE + 1, (0.15, 0.15, 0.15)            # around each of them
 FIELD = 25.0                       # degrees, top to bottom
 MOST_ROWS = 2000                   # of the land's surface; a finer lattice is drawn with every 2nd, 3rd... point
 NUMBERS = 10                       # per corner of mesh(): x, y, height in mm, height in metres of land, direction (3), below the top in mm, in metres, material
 GL_FLOAT, GL_LINES, GL_TRIANGLES, GL_TRIANGLE_STRIP, GL_DEPTH_TEST, GL_MULTISAMPLE, GL_CLEAR = 0x1406, 1, 4, 5, 0x0B71, 0x809D, 0x4000 | 0x0100
+GL_POLYGON_OFFSET_FILL = 0x8037
 
 LIT = f"""
 uniform vec3 eye;
@@ -86,6 +89,7 @@ out vec4 result;
 """ + LIT + f"""
 void main() {{
     if (material == {LINE}) {{ result = vec4({LINE_COLOUR[0]}, {LINE_COLOUR[1]}, {LINE_COLOUR[2]}, 1.0); return; }}
+    if (material == {OUTLINE}) {{ result = vec4({OUTLINE_COLOUR[0]}, {OUTLINE_COLOUR[1]}, {OUTLINE_COLOUR[2]}, 1.0); return; }}
     bool stone = material >= {LAND} && material < {UNMAPPED} && below > deep;           // the tiler's paint_walls: the colour on top runs down a little way
     result = vec4(lit(filaments[stone ? {LAND} : material], n, at) * (below < 0.0 ? {IN_A_HOLE} : 1.0), 1.0);
 }}"""
@@ -104,7 +108,12 @@ def lines(tile):
     """The other tiles, along the top and the bottom of their base, and down where seams end: n x NUMBERS, two rows each."""
     x, y = tile.others[..., 0].ravel(), tile.others[..., 1].ravel()
     (a, b), (bottom, top) = np.repeat(tile.posts, 2, axis=0).T, (0.0, tile.base_mm)
-    return np.concatenate([*(_corners(x, y, z, material=LINE) for z in (top, bottom)), _corners(a, b, np.tile([bottom, top], len(tile.posts)), material=LINE)])
+    sunk = -0.15 if isinstance(tile, LayoutPicture) else 0.0        # a little into the sheets, which have outlines of their own in the same places
+    out = [*(_corners(x, y, z, down, material=LINE) for z, down in ((top, 0), (bottom, sunk))), _corners(a, b, np.tile([bottom, top], len(tile.posts)), material=LINE)]
+    if isinstance(tile, LayoutPicture):
+        x, y = tile.outlines.reshape(-1, 2).T
+        out += [_corners(x, y, 0, down, material=OUTLINE) for down in (0, -1)]
+    return np.concatenate(out)
 
 
 def _outward(edge):
@@ -115,6 +124,11 @@ def _outward(edge):
 
 def mesh(tile):
     """Triangles of all but the land's surface, as n x NUMBERS (see there); three rows each."""
+    if isinstance(tile, LayoutPicture):                             # right under the tiles; "metres" are its thickness
+        x, y = np.moveaxis(tile.faces, 2, 0)
+        (ax, ay), (bx, by), n = tile.edges[:, 0].T, tile.edges[:, 1].T, _outward(tile.edges)
+        return np.concatenate([*(_corners(x, y, 0, down, (0, 0, 2 * down + 1)).reshape(-1, NUMBERS) for down in (0, -1)),
+                               _quads(*(_corners(x, y, 0, down, n) for x, y, down in ((ax, ay, -1), (bx, by, -1), (bx, by, 0), (ax, ay, 0))))])
     base = tile.base_mm
     half = base / 2
 
@@ -250,18 +264,20 @@ class SolidView(QWidget):
         self._textures = {}
 
     # ---------------------------------------------------------------- what to show
-    def show_tile(self, tile, colours, exaggeration):
-        """colours: {setting in MATERIALS: (r, g, b)}. None: no tile."""
+    def show_tile(self, tile, colours, exaggeration, thickness=0.0):
+        """colours: {setting in MATERIALS: (r, g, b)}. thickness: of the layout, in mm. None: no tile."""
         new = tile is not self.tile
         self.tile, self.image = tile, None
         if tile is not None:
-            self.rise = tile.mm_per_m * exaggeration
+            flat = isinstance(tile, LayoutPicture)
+            self.rise = thickness if flat else tile.mm_per_m * exaggeration
             self._gl.makeCurrent(self._surface)
-            table = np.array([colours.get(m, (128, 128, 128)) for m in MATERIALS], dtype=np.uint8)
+            table = np.array([SHEET if flat else colours.get(m, (128, 128, 128)) for m in MATERIALS], dtype=np.uint8)
             self._filaments = table
             if new:
-                self._texture("heights", tile.heights.astype(np.float32), QOpenGLTexture.TextureFormat.R32F, QOpenGLTexture.PixelFormat.Red,
-                              QOpenGLTexture.PixelType.Float32, False)
+                if not flat:
+                    self._texture("heights", tile.heights.astype(np.float32), QOpenGLTexture.TextureFormat.R32F, QOpenGLTexture.PixelFormat.Red,
+                                  QOpenGLTexture.PixelType.Float32, False)
                 corners, others = mesh(tile), lines(tile)
                 self._count, self._lines = len(corners), len(others)
                 corners = np.concatenate([corners, others])
@@ -270,10 +286,11 @@ class SolidView(QWidget):
                 self._buffer.bind()
                 self._buffer.allocate(corners.tobytes(), corners.nbytes)
                 self._buffer.release()
-            table = np.column_stack([table, np.full(len(table), 255, dtype=np.uint8)])
-            table[:SEA + 1] = 0                                     # see-through: not land
-            self._texture("colours", table[tile.material], QOpenGLTexture.TextureFormat.RGBA8_UNorm, QOpenGLTexture.PixelFormat.RGBA,
-                          QOpenGLTexture.PixelType.UInt8, True)
+            if not flat:
+                table = np.column_stack([table, np.full(len(table), 255, dtype=np.uint8)])
+                table[:SEA + 1] = 0                                 # see-through: not land
+                self._texture("colours", table[tile.material], QOpenGLTexture.TextureFormat.RGBA8_UNorm, QOpenGLTexture.PixelFormat.RGBA,
+                              QOpenGLTexture.PixelType.UInt8, True)
             self._gl.doneCurrent()
             if self.fitted:
                 self.fit()
@@ -291,15 +308,20 @@ class SolidView(QWidget):
         return t * self.width() / max(self.height(), 1), t
 
     def _high(self):
+        if isinstance(self.tile, LayoutPicture):
+            return self.tile.base_mm
         return self.tile.base_mm + self.tile.step_mm + max(self.tile.highest_m, 0) * self.rise
+
+    def _low(self):
+        return -self.rise if isinstance(self.tile, LayoutPicture) else 0.0
 
     def fit(self):
         """All of it in view, at the angle it has."""
         self.fitted = True
         if self.tile is not None:
             t = self.tile
-            edge = np.concatenate([t.sides[..., :2].reshape(-1, 2), t.rim[:, :2]])
-            p = np.concatenate([np.insert(edge, 2, z, axis=1) for z in (0, self._high())])
+            edge = np.concatenate([a[..., :2].reshape(-1, 2) for a in ((t.outlines, t.others) if isinstance(t, LayoutPicture) else (t.sides, t.rim))])
+            p = np.concatenate([np.insert(edge, 2, z, axis=1) for z in (self._low(), self._high())])
             right, up, near = (np.array(v.toTuple()) for v in self._axes())
             z, shift, away = p @ near, [], []
             for axis, wide in zip((right, up), self._tangents()):   # as near as both edges allow, half way between them
@@ -313,12 +335,14 @@ class SolidView(QWidget):
         self._changed()
 
     def _plane(self):
-        return self.tile.base_mm if self.up >= 0 else 0.0
+        if self.up < 0:
+            return self._low()
+        return 0.0 if isinstance(self.tile, LayoutPicture) else self.tile.base_mm
 
     def _matrix(self):
         _right, up, near = self._axes()
         eye = self.target + near * self.away
-        size = self.reach + (self.target - QVector3D(*(v / 2 for v in self.tile.size_mm), 0)).length() + self._high()
+        size = self.reach + (self.target - QVector3D(*(v / 2 for v in self.tile.size_mm), 0)).length() + self._high() - self._low()
         m = QMatrix4x4()
         m.perspective(FIELD, self.width() / max(self.height(), 1), max(self.away - size, self.away / 50), self.away + size)
         m.lookAt(eye, self.target, up)
@@ -347,6 +371,7 @@ class SolidView(QWidget):
             how.setAttachment(QOpenGLFramebufferObject.Attachment.Depth)
             self._frame = QOpenGLFramebufferObject(QSize(w, h), how)
         f, t = self.f, self.tile
+        flat = isinstance(t, LayoutPicture)
         self._frame.bind()
         f.glViewport(0, 0, w, h)
         f.glEnable(GL_DEPTH_TEST)
@@ -359,15 +384,19 @@ class SolidView(QWidget):
         p.setUniformValue(p.uniformLocation("view"), view)
         p.setUniformValue(p.uniformLocation("eye"), eye)
         p.setUniformValue1f(p.uniformLocation("rise"), self.rise)
-        p.setUniformValue1f(p.uniformLocation("deep"), t.wall_colour_mm)
+        p.setUniformValue1f(p.uniformLocation("deep"), 0.0 if flat else t.wall_colour_mm)
         for i, (r, g, b) in enumerate(self._filaments / 255):
             p.setUniformValue(p.uniformLocation(f"filaments[{i}]"), QVector3D(r, g, b))
         self._corners.bind()
+        if flat:                                                    # a hair further away, or they would half cover the lines that lie on them
+            f.glEnable(GL_POLYGON_OFFSET_FILL)
+            f.glPolygonOffset(1, 1)
         f.glDrawArrays(GL_TRIANGLES, 0, self._count)
+        f.glDisable(GL_POLYGON_OFFSET_FILL)
         if self._lines:
             f.glDrawArrays(GL_LINES, self._count, self._lines)
         self._corners.release()
-        if len(t.walls):
+        if not flat and len(t.walls):
             p, (rows, cols) = self._land, t.heights.shape
             every = -(-max(rows, cols) // MOST_ROWS)
             p.bind()

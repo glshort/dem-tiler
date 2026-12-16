@@ -4,7 +4,9 @@
 
 Only what lies near the tile is read. Heights, coast and the order of the colours follow the tiler's own rules; colour borders are as fine as the
 pixels. The file holds heights in metres and what each pixel is, not its colour: the app adds filament colours and vertical exaggeration when it
-draws the tile in 3D (tiler.ui.solid), or from above with picture(), so those can be changed without reading anything again."""
+draws the tile in 3D (tiler.ui.solid), or from above with picture(), so those can be changed without reading anything again.
+
+--tile layout: all sheets of the layout together (LayoutPicture)."""
 import argparse
 import json
 from pathlib import Path
@@ -18,7 +20,7 @@ from rasterio.features import rasterize, shapes
 from rasterio.transform import from_origin
 from shapely.geometry import box
 
-from tiler.core.common import utf8_output
+from tiler.core.common import LAYOUT, utf8_output
 from tiler.core.config import load_config
 from tiler.core.layout import bowtie_pockets, bullnose_levels, load_bowties, mount_circles
 
@@ -66,6 +68,23 @@ class TilePicture(NamedTuple):
     @property
     def size_mm(self):
         return self.material.shape[1] * self.pixel_mm, self.material.shape[0] * self.pixel_mm
+
+
+class LayoutPicture(NamedTuple):
+    """All sheets of the layout, where they go behind the tiles. Places are mm on the print from the south-west corner of the map, x east, y north."""
+    faces: np.ndarray              # triangles of the sheets, n x 3 x (x, y)
+    edges: np.ndarray              # all their edges, those of holes too: n x 2 ends x (x, y); the sheet is on the left
+    outlines: np.ndarray           # only those around each sheet
+    others: np.ndarray             # of all tiles: see TilePicture
+    posts: np.ndarray
+    base_mm: float                 # thickness of the tiles up to the sea
+    width_mm: float
+    height_mm: float
+    sheets: int
+
+    @property
+    def size_mm(self):
+        return self.width_mm, self.height_mm
 
 
 def _near(cfg, path, window):
@@ -178,9 +197,9 @@ def _underside(tile, flat, cuts, base_mm, mm):
 
 
 def _other_tiles(areas, idx, ocean, mm):
-    """(others, posts) of TilePicture, in metres."""
+    """(others, posts) of TilePicture, in metres. idx None: of all tiles."""
     parts = {i: g.intersection(ocean) for i, g in areas.items() if g is not None and not g.is_empty}
-    own = parts[idx].boundary.buffer(2 * OTHERS_MM * mm)
+    own = parts[idx].boundary.buffer(2 * OTHERS_MM * mm) if idx is not None else shapely.Polygon()
     every = shapely.line_merge(shapely.union_all([g.boundary for g in parts.values() if not g.is_empty], grid_size=0.01 * mm))
     ends = [c[k] for c in map(shapely.get_coordinates, shapely.get_parts(every)) if len(c) for k in (0, -1)]
     places, n = np.unique(np.round(np.reshape(ends, (-1, 2)) / (0.02 * mm)), axis=0, return_counts=True)
@@ -300,6 +319,34 @@ def read_tile(cfg, name):
                        cfg.WALL_COLOR_DEPTH_MM, pixel_mm, float(heights.max()) if heights.size else 0.0, 1 / mm, cfg.COAST_STEP_MM)
 
 
+def read_layout(cfg):
+    from tiler.core import build_tiles as tiler                     # as in read_tile
+    job, shapes = tiler.layout_shapes(cfg)
+    if not shapes:
+        raise SystemExit("There is nothing to build: the layout border is in no grid cell")
+    mm = cfg.MM_TO_M
+    sheets = []
+    for area, turn, corner, _note in shapes.values():               # back to where it lies on the map
+        c, s = np.cos(-turn), np.sin(-turn)
+        sheets.append(shapely.transform(area, lambda p: p @ np.array([[c, s], [-s, c]]) * mm + corner))
+    others, posts = _other_tiles(job.areas, None, job.ocean_union, mm)
+    faces, edges = np.concatenate([_triangles(g) for g in sheets]), np.concatenate([_edge(g, np.inf) for g in sheets])
+    around = np.concatenate([_edge(shapely.polygons(shapely.get_exterior_ring(shapely.get_parts(g))), np.inf) for g in sheets])
+    every = np.concatenate([edges.reshape(-1, 2), others.reshape(-1, 2)])
+    corner = every.min(axis=0)
+    w, h = np.ptp(every, axis=0) / mm
+    return LayoutPicture(*(((a - corner) / mm).astype(np.float32) for a in (faces, edges, around, others, posts)), cfg.BASE_MM, float(w), float(h), len(sheets))
+
+
+def layout_picture(layout, sheet, line):
+    """Like picture(), in these two colours."""
+    (w, h), pixel = layout.size_mm, max(layout.size_mm) / MAX_PIXELS
+    how = dict(out_shape=(int(np.ceil(h / pixel)), int(np.ceil(w / pixel))), transform=from_origin(0, h, pixel, pixel), dtype="uint8")
+    what = rasterize(shapely.polygons(layout.faces), **how)
+    what[rasterize(shapely.linestrings(np.concatenate([layout.outlines, layout.others])), all_touched=True, **how) > 0] = 2
+    return np.array([(0, 0, 0, 0), (*sheet, 255), (*line, 255)], dtype="uint8")[what]
+
+
 def picture(tile, colours, exaggeration):
     """The tile from above in colour, lit from the north-west: an array of RGBA pixels, see-through outside it. colours: {setting in MATERIALS: (r, g, b)}.
     Slopes are as steep as on the print, so a flat map looks flat."""
@@ -326,19 +373,21 @@ def save(tile, path):
 
 def load(path):
     with np.load(path) as f:
-        return TilePicture(*(f[k] if f[k].ndim else f[k].item() for k in TilePicture._fields))
+        kind = LayoutPicture if "sheets" in f else TilePicture
+        return kind(*(f[k] if f[k].ndim else f[k].item() for k in kind._fields))
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Work out what a tile will look like, without building it.")
     ap.add_argument("config", help="project TOML file")
-    ap.add_argument("--tile", required=True, help="its name in the grid, or the name of its file (3 or tile_03)")
+    ap.add_argument("--tile", required=True, help="its name in the grid, or the name of its file (3 or tile_03), or layout")
     ap.add_argument("--out", required=True, help="file to write (.npz)")
     ap.add_argument("--with", dest="settings", default="{}", help="settings to use instead of those in the file, as JSON: {\"BULLNOSE_ENABLED\": true}")
     ap.add_argument("--events", action="store_true", help="accepted like in the other commands; there is nothing to tell")
     a = ap.parse_args(argv)
     utf8_output()
-    save(read_tile(load_config(Path(a.config).resolve(), **json.loads(a.settings)), a.tile), a.out)
+    cfg = load_config(Path(a.config).resolve(), **json.loads(a.settings))
+    save(read_layout(cfg) if a.tile == LAYOUT else read_tile(cfg, a.tile), a.out)
 
 
 if __name__ == "__main__":

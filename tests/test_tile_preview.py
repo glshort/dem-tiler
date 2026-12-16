@@ -1,4 +1,5 @@
 """The tile preview: the same land, heights and colours as the tile that is built."""
+import json
 import subprocess
 import sys
 
@@ -138,9 +139,10 @@ def test_pockets_are_open_at_the_side(project):
     assert np.hypot(*(sides[:, 1] - sides[:, 0]).T).sum() == pytest.approx(tile.length - np.hypot(*(over[0, 1] - over[0, 0])[:2]), abs=0.01)
 
 
-def test_drawn_by_the_graphics_card(project, tmp_path):
+def test_drawn_by_the_graphics_card(project, layout_border, tmp_path):
     """In a process of its own, with the system's real screen: the other tests run without one."""
     tile_preview.save(read_tile(load_config(project), "4"), tmp_path / "t.npz")
+    tile_preview.save(tile_preview.read_layout(load_config(project, OVERHANG_PATH=layout_border)), tmp_path / "l.npz")
     code = """
 import sys
 from PySide6.QtWidgets import QApplication
@@ -183,13 +185,26 @@ v.fit()
 assert not white(v.render(400, 300))
 v.show_tile(tile, colours | {"MARK_FILAMENT": (255, 255, 255)}, 2.0)
 assert white(v.render(400, 300)) > 100
+layout = tile_preview.load(sys.argv[2])
+v.show_tile(layout, colours, 2.0, 3.0)
+for up in (90.0, -90.0):
+    v.turned, v.up = 0.0, up
+    v.fit()
+    image = v.render(400, 300)
+    seen = [image.pixelColor(x, y) for x in range(400) for y in range(300)]
+    assert sum(len({c.red(), c.green(), c.blue()}) == 1 for c in seen) == len(seen)        # nothing but grey
+    assert sum(100 < c.red() < 160 for c in seen) > 30000 and sum(c.red() < 90 for c in seen) > 300
+v.show_tile(tile, colours, 2.0)                                      # and back
+v.fit()
+image = v.render(400, 300)
+assert any(image.pixelColor(x, 150).red() != image.pixelColor(x, 150).blue() for x in range(400))
 v.show_tile(None, None, 0)
 """
     import os
     env = {k: v for k, v in os.environ.items() if k != "QT_QPA_PLATFORM"}
     if sys.platform == "linux" and not (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")):
         pytest.skip("no screen")
-    r = subprocess.run([sys.executable, "-c", code, str(tmp_path / "t.npz")], cwd=ROOT, env=env, capture_output=True, text=True)
+    r = subprocess.run([sys.executable, "-c", code, str(tmp_path / "t.npz"), str(tmp_path / "l.npz")], cwd=ROOT, env=env, capture_output=True, text=True)
     if r.returncode == 77:
         pytest.skip("no OpenGL 3.3 here")
     assert r.returncode == 0, r.stdout + r.stderr
@@ -228,17 +243,74 @@ def test_the_other_tiles_as_lines(project):
         assert (on_border | between).all() and long[on_border].sum() == pytest.approx(280 - 70, abs=1) and long[between].sum() == pytest.approx(70, abs=1)
 
 
+@pytest.fixture(scope="module")
+def layout_border(project):
+    """2 mm inside the ocean border."""
+    import geopandas as gpd
+    cfg = load_config(project)
+    sea = gpd.read_file(cfg.OCEAN_PATH).to_crs(cfg.CRS)
+    path = project.parent / "layout_border_of_test.gpkg"
+    sea.geometry.buffer(-2 * cfg.MM_TO_M, join_style=2).to_file(path)
+    return str(path)
+
+
+def test_the_layout(project, layout_border):
+    """All sheets where they belong, with the shapes of the layout that is built, under the lines of all tiles."""
+    import zipfile
+    from xml.etree import ElementTree
+    solid = pytest.importorskip("tiler.ui.solid")
+    cfg = load_config(project, OVERHANG_PATH=layout_border, MARKS_ENABLED=True, OUTPUT_FOLDER=str(project.parent / "tiles_layout"))
+    layout = tile_preview.read_layout(cfg)
+    assert layout.sheets == 4 and layout.size_mm == pytest.approx((80, 60), abs=0.3)
+    assert layout.faces.min(axis=(0, 1)) == pytest.approx([2, 2], abs=0.2) and layout.faces.max(axis=(0, 1)) == pytest.approx([78, 58], abs=0.2)
+    assert sorted(np.round(layout.posts).tolist()) == [[0, 30], [40, 0], [40, 30], [40, 60], [80, 30]]
+
+    def area(triangles):
+        (x, y), (u, v) = (triangles[:, 1] - triangles[:, 0]).T, (triangles[:, 2] - triangles[:, 0]).T
+        return np.abs(x * v - y * u).sum() / 2
+    def quarter(i):                                                  # tile i + 1: from the south-west, row by row
+        middle = layout.faces.mean(axis=1)
+        return area(layout.faces[((middle[:, 0] > 40) == bool(i % 2)) & ((middle[:, 1] > 30) == bool(i // 2))])
+    build_tiles.build(cfg, tiles=["layout"])
+    built = []
+    with zipfile.ZipFile(build_tiles.output_path(cfg, "layout")) as z:
+        for name in z.namelist():
+            for m in ElementTree.fromstring(z.read(name)).iterfind(".//{*}mesh") if name.endswith(".model") else ():
+                p = np.array([[float(v.get(k)) for k in "xyz"] for v in m.iterfind(".//{*}vertex")])
+                a, b, c = np.moveaxis(p[[[int(t.get(k)) for k in ("v1", "v2", "v3")] for t in m.iterfind(".//{*}triangle")]], 1, 0)
+                built.append((np.cross(a, b) * c).sum() / 6 / cfg.TEMPLATES_HEIGHT_MM)
+    built = sorted(built, reverse=True)[:4]                          # the rest are the keys
+    assert sorted(map(quarter, range(4)), reverse=True) == pytest.approx(built, rel=0.002)
+    plain = tile_preview.read_layout(load_config(project, OVERHANG_PATH=layout_border, MARKS_ENABLED=False))
+    assert area(plain.faces) > area(layout.faces) + 10               # number and arrow are cut through
+
+    m = solid.mesh(layout)                                           # as drawn: from its thickness below the tiles up to them, closed all round
+    assert set(m[:, 2]) == {0} and set(m[:, 3]) == {0, -1}
+    tri = (m[:, :3] + m[:, 3:4] * [0, 0, 3.0]).reshape(-1, 3, 3).astype(float)
+    n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    n *= np.where((n * m[::3, 4:7]).sum(axis=1) < 0, -1, 1)[:, None]           # outward
+    assert (tri.mean(axis=1) * n).sum() / 6 == pytest.approx(3 * area(layout.faces), rel=0.001)
+    heights = solid.lines(layout)
+    assert heights[:, 2].max() == cfg.BASE_MM and (heights[:, 9] == solid.OUTLINE).sum() == 4 * len(layout.outlines)
+
+    flat = tile_preview.layout_picture(layout, (150, 150, 150), (20, 20, 20))
+    assert (flat[..., 0] == 150).mean() == pytest.approx(area(layout.faces) / 4800, abs=0.02) and (flat[..., 0] == 20).any() and flat[5, 5, 3] == 0
+
+
 def test_one_filament_without_painting(project):
     tile = read_tile(load_config(project, OUTPUT_FORMAT="stl"), "4")
     assert set(np.unique(tile.material)) <= {0, tile_preview.SEA, tile_preview.UNPAINTED} and tile.highest_m > 0
     assert MATERIALS[tile_preview.UNPAINTED] == MATERIALS[tile_preview.SEA] and MATERIALS[tile_preview.UNMAPPED] == "UNMAPPED_FILAMENT"
 
 
-def test_command_line(project, tmp_path):
+def test_command_line(project, layout_border, tmp_path):
     out = tmp_path / "t.npz"
     run = [sys.executable, "-m", "tiler.core.tile_preview", str(project), "--out", str(out), "--tile"]
     subprocess.run([*run, "4"], cwd=ROOT, check=True, capture_output=True)
     a, b = tile_preview.load(out), read_tile(load_config(project), "4")
     assert all((x == y).all() if isinstance(x, np.ndarray) else x == y for x, y in zip(a, b)) and isinstance(a.pixel_mm, float)
+    subprocess.run([*run, "layout", "--with", json.dumps({"OVERHANG_PATH": layout_border})], cwd=ROOT, check=True, capture_output=True)
+    a, b = tile_preview.load(out), tile_preview.read_layout(load_config(project, OVERHANG_PATH=layout_border))
+    assert isinstance(a, tile_preview.LayoutPicture) and all((x == y).all() if isinstance(x, np.ndarray) else x == y for x, y in zip(a, b))
     bad = subprocess.run([*run, "9"], cwd=ROOT, capture_output=True, text=True)
     assert bad.returncode and "There is no tile '9'" in bad.stderr
