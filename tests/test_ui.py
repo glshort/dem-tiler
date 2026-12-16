@@ -709,8 +709,7 @@ def test_grid_is_checked_for_the_printer(window, prep_tab):
     item = tab.items["tile_grid"]
     tab.wait(lambda: not view.busy)
     assert item.text(1) == "Your own file" and not view.grid.connected
-    assert not any(b.isVisible() for b in view.items["tile_grid"].bowties)
-    far = len(view.items["tile_grid"].bowties)
+    far = len(view.bowties.marks)
 
     project.set("DUAL_W_MM", 30.0)                                   # each tile is about 40 x 30 mm
     project.set("DUAL_D_MM", 35.0)
@@ -722,11 +721,15 @@ def test_grid_is_checked_for_the_printer(window, prep_tab):
     assert [t.fits for t in view.grid.tiles] == [False] * 4
     assert item.text(1) == "Your own file, 4 tiles do not fit the printer" and not item.icon(1).isNull()
     assert "Tile 3: " in item.toolTip(1) and "30 x 35 mm" in item.toolTip(1)
-    bowties = view.items["tile_grid"].bowties
+    bowties = view.bowties.marks
     assert len(bowties) >= 4 >= far and all(b.isVisible() for b in bowties)
     assert {round(max(b.path().boundingRect().width(), b.path().boundingRect().height())) for b in bowties} == {4_000}      # 8 mm at 1 : 500,000
 
+    view.boxes["bowties"].setChecked(False)                          # a layer of their own
+    assert not any(b.isVisible() for b in bowties) and view.items["tile_grid"].isVisible()
+    view.boxes["bowties"].setChecked(True)
     view.boxes["tile_grid"].setChecked(False)                        # out of sight: still checked
+    assert all(b.isVisible() for b in bowties) and not view.items["tile_grid"].isVisible()
     project.set("DUAL_W_MM", 300.0)
     project.set("DUAL_D_MM", 320.0)
     assert window.save()
@@ -735,6 +738,7 @@ def test_grid_is_checked_for_the_printer(window, prep_tab):
     assert window.save()
     tab.wait(lambda: tab.idle() and not view.busy and view.grid.unchecked)
     assert {t.fits for t in view.grid.tiles} == {None} and "PRINT_SIZE_MM" in item.toolTip(1)
+    assert not view.bowties.marks and not view.boxes["bowties"].isEnabled()
 
 
 def test_preview_is_exact_where_it_can_be(monkeypatch):
@@ -1044,10 +1048,10 @@ def test_settings_of_the_tiler(window, generate):
     assert (project.get("MOUNT_HOLE_DIAMETER_MM"), project.get("MOUNT_HOLE_DEPTH_MM")) == (4, 6)
     project.set("MOUNT_POINTS_PATH", "")
     tab.wait(lambda: not tab.preview.busy and tab.preview.grid)
-    bowties = tab.preview.items["tile_grid"].bowties
-    for on in (True, False):                                         # on the map at once
+    bowties = tab.preview.bowties.marks
+    for on, colour in ((True, "#000000"), (False, preview.BOWTIES_OFF)):        # on the map at once; whether they show is up to their checkbox
         tab.fields["DOVETAIL_ENABLED"].setChecked(on)
-        assert bowties and all(b.isVisible() == on for b in bowties)
+        assert bowties and all(b.isVisible() and b.pen().color().name() == colour for b in bowties)
     tab.fields["OUTPUT_FOLDER"].setText("")
     assert project.get("OUTPUT_FOLDER") == "isle_tiles" == tab.fields["OUTPUT_FOLDER"].placeholderText()
     tab.at_once.setValue(3)

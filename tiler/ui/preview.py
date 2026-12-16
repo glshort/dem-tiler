@@ -61,6 +61,8 @@ LAYERS = (                         # from the bottom up
     Layer("layout_border", "OVERHANG_PATH", "Layout border", "", "#b3541e"),
     Layer("mount_points", "MOUNT_POINTS_PATH", "Mounting holes", "#c2188f", shown=True),
 )
+# Worked out with the tile grid, not read from a file of their own; grey while they are switched off in the Generate tab
+BOWTIES, BOWTIES_OFF = Layer("bowties", "", "Bow-ties", "#000000", shown=True), "#8a8a8a"
 TILE_PENS = {None: ("#4a4a4a", 1.5), True: ("#1f8f43", 1.5), False: ("#d32020", 3.0)}    # fits the printer: not known, yes, no. The last is on top
 # in the Generate tab: what a tile looks like by its state, and the outline of the ticked ones
 TILE_FILLS = {"current": "#2e9e4f", "empty": "#8a8a8a", "refit": "#2e9e4f", "outdated": "#e0a100", "failed": "#d32020", "running": "#2f7fd6"}
@@ -301,7 +303,6 @@ class NameItem(QGraphicsItem):
     def __init__(self, text, parent):
         super().__init__(parent)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
-        self.setZValue(1)                                           # over the connectors
         font = QFont(QApplication.font())
         font.setBold(True)
         self.path = QPainterPath()
@@ -320,7 +321,7 @@ class NameItem(QGraphicsItem):
 
 
 class GridItem(ShapeItem):
-    """The tiles, each outlined by whether it fits the printer, with their names and the connectors between them."""
+    """The tiles, each outlined by whether it fits the printer, with their names."""
 
     def __init__(self, grid):
         tiles = sorted(grid.tiles, key=lambda t: list(TILE_PENS).index(t.fits))            # a shared edge is red if one of the two doesn't fit
@@ -334,19 +335,7 @@ class GridItem(ShapeItem):
             label = NameItem(t.label, self)
             label.setPos(*t.at)
             label.setToolTip(t.why_not)
-        self.bowties = []
-        pen = QPen(QColor("#000000"), 1)
-        pen.setCosmetic(True)
-        for path in grid.connectors:
-            mark = QGraphicsPathItem(path, self)
-            mark.setPen(pen)
-            mark.setToolTip("Bow-tie connector")
-            self.bowties.append(mark)
         self.marks = None
-
-    def show_bowties(self, on):
-        for mark in self.bowties:
-            mark.setVisible(on)
 
     def mark(self, marks):
         """marks: {tag: (state, ticked)} to show the tiles as the Generate tab needs them; None: whether they fit the printer."""
@@ -373,6 +362,22 @@ class GridItem(ShapeItem):
         for path, pen in seen:
             painter.setPen(pen)
             painter.drawPath(path)
+
+
+class BowtiesItem(QGraphicsPathItem):
+    """The connectors between the tiles, to scale."""
+
+    def __init__(self, paths):
+        super().__init__()
+        self.marks = [QGraphicsPathItem(path, self) for path in paths]
+
+    def set_used(self, used):
+        """used: they are switched on, so the tiles will have them."""
+        pen = QPen(QColor(BOWTIES.fill if used else BOWTIES_OFF), 1)
+        pen.setCosmetic(True)
+        for mark in self.marks:
+            mark.setPen(pen)
+            mark.setToolTip("Bow-tie connector" if used else "Bow-tie connector: switched off in the Generate tab")
 
 
 class HolesItem(QGraphicsItem):
@@ -489,6 +494,7 @@ class Preview(QWidget):
         self.project, self.crs, self.interim = None, None, None
         self.items, self.jobs, self.errors = {}, {}, {}             # by layer name; job = what the layer on screen was read from
         self.to_make, self.making = set(), set()                    # stages of the run that aren't finished; those running now
+        self.bowties = None                                         # their item; comes and goes with the tile grid's
         self._angle, self._spin = 0, QTimer(self, interval=80)
         self._spin.timeout.connect(self._turn)
         self._pool = ThreadPoolExecutor(1)
@@ -508,6 +514,11 @@ class Preview(QWidget):
             box.setChecked(layer.shown)
             box.toggled.connect(lambda _on: self.refresh())
             rows[0 if layer.shown else 1].addWidget(box)
+        box = self.boxes[BOWTIES.name] = QCheckBox(BOWTIES.label)
+        box.setIcon(_swatch(BOWTIES))
+        box.setChecked(BOWTIES.shown)
+        box.toggled.connect(lambda _on: self._show_bowties())
+        rows[0].addWidget(box)
         self.fit_button = QPushButton("Zoom to fit")
         self.fit_button.clicked.connect(self.view.fit)
         for row in rows:
@@ -563,13 +574,27 @@ class Preview(QWidget):
                     self._pool.submit(self._read, job)
             if layer.name in self.items:
                 self.items[layer.name].setVisible(box.isChecked() and not state)
-        self._show_connectors()
+        self._show_bowties()
         self._show_note()
 
-    def _show_connectors(self):
-        """Only if they are switched on, also when that isn't saved yet."""
-        if "tile_grid" in self.items:
-            self.items["tile_grid"].show_bowties(bool(self.project.get("DOVETAIL_ENABLED")))
+    def _show_bowties(self):
+        """By their own checkbox, with or without the grid's lines. Grey if they are switched off, also when that isn't saved yet."""
+        box, there = self.boxes[BOWTIES.name], self.bowties is not None and bool(self.bowties.marks)
+        used = bool(self.project and self.project.get("DOVETAIL_ENABLED"))
+        box.setEnabled(there)
+        box.setToolTip("Nothing to show: they are worked out from the tile grid and the ocean border" if not there else
+                       "Where the tiles are joined" if used else "Where they would go: they are switched off in the Generate tab")
+        if self.bowties is not None:
+            grid = next(la for la in LAYERS if la.name == "tile_grid")
+            self.bowties.set_used(used)
+            self.bowties.setVisible(box.isChecked() and not self._state(grid))
+
+    def _remove_item(self, name):
+        if name in self.items:
+            self.view.scene().removeItem(self.items.pop(name))
+        if name == "tile_grid" and self.bowties is not None:
+            self.view.scene().removeItem(self.bowties)
+            self.bowties = None
 
     def _file(self, layer):
         return self.project.to_path(self.project.get(layer.key)) if self.project else None
@@ -617,10 +642,10 @@ class Preview(QWidget):
     def _drop(self, name):
         self.jobs.pop(name, None)
         self.errors.pop(name, None)
-        if name in self.items:
-            self.view.scene().removeItem(self.items.pop(name))
-            if name == "tile_grid":
-                self.grid_checked.emit()
+        there = name in self.items
+        self._remove_item(name)
+        if there and name == "tile_grid":
+            self.grid_checked.emit()
 
     def _show_note(self):
         waiting = [la.label for la in LAYERS if la.name in self.jobs and self.boxes[la.name].isChecked() and self.jobs[la.name] != self._done(la.name)]
@@ -744,9 +769,7 @@ class Preview(QWidget):
             self.jobs.pop(layer.name)                               # not read because of a run: again when its stage is done
             self.refresh()
             return
-        old = self.items.pop(layer.name, None)
-        if old is not None:
-            self.view.scene().removeItem(old)
+        self._remove_item(layer.name)
         if error:
             self.errors[layer.name] = error
         else:
@@ -754,13 +777,16 @@ class Preview(QWidget):
             item.job = job
             if layer.name == "tile_grid":
                 item.mark(self.marks)
+                self.bowties = BowtiesItem(result.connectors)
+                self.bowties.setZValue(LAYERS.index(layer) - 0.5)   # below the tiles' names
+                self.view.scene().addItem(self.bowties)
             item.setZValue(LAYERS.index(layer))
             item.setVisible(self.boxes[layer.name].isChecked() and not self._state(layer))
             self.view.scene().addItem(item)
             self.items[layer.name] = item
             self._set_extent()
-            self._show_connectors()
         if layer.name == "tile_grid":
+            self._show_bowties()
             self.grid_checked.emit()
         self._show_note()
 
