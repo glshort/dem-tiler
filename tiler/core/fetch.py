@@ -200,6 +200,19 @@ def status(root, ds):
     return out | {"state": "new", "text": f"Needs download{count}" + (f", {size_text(part)} already downloaded" if part else "")}
 
 
+def file_status(root, f):
+    """The state of one file of a dataset, as in status()."""
+    size = _size(Path(root) / f.path)
+    if size is not None:
+        if f.size not in (None, size):
+            return {"state": "problem", "text": f"Has {size:,} bytes instead of {f.size:,}"}
+        return {"state": "current", "text": "Ready"}
+    if f.by_hand:
+        return {"state": "manual", "text": "Manual download"}
+    part = _size(part_of(root, f))
+    return {"state": "new", "text": "Needs download" + (f", {size_text(part)} already downloaded" if part else "")}
+
+
 def split_page(page):
     """'https://... (what to look for)' -> (address, what to look for)."""
     address, _, hint = page.partition(" ")
@@ -295,7 +308,7 @@ def _context():
 
 
 class Fetch:
-    """One run. The threads only write to `have`, `checking` and `elsewhere`, one entry per file; progress is put together from those."""
+    """One run. The threads only write to `have`, `active`, `checking` and `elsewhere`, one entry per file; progress is put together from those."""
 
     def __init__(self, project, root, datasets, say=print, event=lambda **what: None, at_once=AT_ONCE):
         """project: the folder with the list; root: where the files go."""
@@ -308,10 +321,11 @@ class Fetch:
         self.have = {f.path: _size(self.root / f.path) or _size(part_of(root, f)) or 0 for f in files}
         self.total = {f.path: f.about_size or _size(self.root / f.path) for f in files}
         self.checking, self.errors = set(), {}
+        self.active = {}                                   # {file being downloaded or checked by this run: since when}
         self.elsewhere = set()                             # files another run is downloading
         self.stopping = threading.Event()
         self.context = _context()
-        self._past = deque([(time.monotonic(), self._done())])
+        self._past = deque([(time.monotonic(), dict(self.have))])
 
     def check_space(self):
         self.root.mkdir(parents=True, exist_ok=True)
@@ -344,6 +358,7 @@ class Fetch:
                         self.have[path] = _size(self.root / path) or _size(self.root / (path + ".part")) or 0
                     for future in done:
                         ds, f = futures[future]
+                        error = ""
                         try:
                             new = future.result()
                             if new:
@@ -357,10 +372,12 @@ class Fetch:
                         except OSError as e:               # the file is there all the same
                             self.say(f"{f.path}: done, but its size and sha256 can't be written into {LIST}: {e}")
                         except Failed as e:
+                            error = str(e)
                             self.errors.setdefault(ds.path, f"{PurePosixPath(f.path).name}: {e}")
                             self.say(f"{f.path}: {e}")
                         else:
                             self.say(f"{f.path}: done ({size_text(self.have[f.path])})")
+                        self.event(event="file", dataset=ds.path, file=f.path, error=error)
                         left[ds.path] -= 1
                         if not left[ds.path]:
                             self.event(event="fetched", dataset=ds.path, error=self.errors.get(ds.path, ""))
@@ -372,22 +389,21 @@ class Fetch:
                 raise
         return self.errors
 
-    def _done(self):
-        """Bytes here so far, by dataset."""
-        return {path: sum(self.have[f.path] for f in files) for path, files in self.files.items()}
-
     def progress(self):
-        """rate: bytes per second over the last few seconds; None at the very start."""
-        now, done = time.monotonic(), self._done()
-        if any(done[path] < before for path, before in self._past[-1][1].items()):         # a file was started all over
+        """rate: bytes per second over the last few seconds; None at the very start. files: only those under way, here or in another run."""
+        now, have = time.monotonic(), dict(self.have)
+        if any(have[path] < before for path, before in self._past[-1][1].items()):         # a file was started all over
             self._past.clear()
-        self._past.append((now, done))
+        self._past.append((now, have))
         while len(self._past) > 2 and now - self._past[0][0] > 8:
             self._past.popleft()
-        seconds, first = now - self._past[0][0], self._past[0][1]
 
-        def rate(paths):
-            return sum(done[p] - first[p] for p in paths) / seconds if seconds > 1 else None
+        def done(files):
+            return sum(have[f.path] for f in files)
+
+        def rate(files, since=0):
+            when, before = next((past for past in self._past if past[0] >= since), self._past[-1])
+            return sum(have[f.path] - before[f.path] for f in files) / (now - when) if now - when > 1 else None
 
         def total(files):
             sizes = [self.total[f.path] for f in files]
@@ -396,10 +412,15 @@ class Fetch:
         def only_waiting(files):
             left = [f.path for f in files if self.total[f.path] is None or self.have[f.path] < self.total[f.path]]
             return bool(left) and self.elsewhere.issuperset(left)
-        parts = {path: {"done": done[path], "total": total(files), "rate": rate([path]), "waiting": only_waiting(files),
-                        "checking": any(f.path in self.checking for f in files)} for path, files in self.files.items()}
-        return {"event": "progress", "datasets": parts, "done": sum(done.values()), "total": total([f for files in self.files.values() for f in files]),
-                "rate": rate(done)}
+
+        def state(files, since=0):
+            return {"done": done(files), "total": total(files), "rate": rate(files, since), "waiting": only_waiting(files),
+                    "checking": any(f.path in self.checking for f in files)}
+        active, elsewhere = dict(self.active), set(self.elsewhere)
+        parts = {path: state(files) | {"files": {f.path: state([f], active.get(f.path, 0)) for f in files if f.path in active or f.path in elsewhere}}
+                 for path, files in self.files.items()}
+        every = [f for files in self.files.values() for f in files]
+        return {"event": "progress", "datasets": parts, "done": done(every), "total": total(every), "rate": rate(every)}
 
     # ---------------------------------------------------------------- one file, in a thread
     def _get(self, f):
@@ -408,12 +429,14 @@ class Fetch:
             with try_lock(self.root / LOCKS / (f.path + ".lock")) as mine:
                 if not mine:
                     raise Busy
+                self.active[f.path] = time.monotonic()
                 self.elsewhere.discard(f.path)
                 return self._take(f) if (self.root / f.path).exists() else self._download(f)
         except OSError as e:
             raise Failed(f"can't be written: {e}")
         finally:
             self.checking.discard(f.path)
+            self.active.pop(f.path, None)
 
     def _record(self, f, sha256):
         with only_one(self.root / LOCKS / f"{LIST} of {self.project.name}.lock", lambda: None):         # the same project may be open twice

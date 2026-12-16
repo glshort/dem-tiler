@@ -1,5 +1,5 @@
 """The Sources tab: the source data listed in the project's SOURCES.md, what is there (in the folder all projects share), a download of the rest with its progress, and instructions for
-what has to be got by hand.
+what has to be got by hand. A dataset of several files (tiles, for instance) opens up to show each of them.
 
 Every click on a download button starts a run of its own (a process), also while others are going on. Each brings several files at a time."""
 import html
@@ -28,6 +28,18 @@ def _linked(text):
     return "".join(f'<a href="{html.escape(p)}">{html.escape(p)}</a>' if i % 2 else html.escape(p) for i, p in enumerate(parts))
 
 
+def _rows(ds):
+    """The files to list below a dataset: none if it is a single file."""
+    return [f.path for f in ds.files] if len(ds.files) > 1 else []
+
+
+def _progress(p):
+    """'Downloading, 3.1 MB of 50 MB, 4.0 MB/s', for a dataset or a file."""
+    text = "Checking" if p["checking"] else "Waiting for another download" if p["waiting"] else "Downloading"
+    return (f"{text}, {fetch.size_text(p['done'])}" + (f" of {fetch.size_text(p['total'])}" if p["total"] else "")
+            + (f", {fetch.size_text(int(p['rate']))}/s" if p["rate"] and not p["checking"] else ""))
+
+
 class SourcesTab(QWidget):
     arrived = Signal()                                              # a dataset is complete
 
@@ -38,11 +50,13 @@ class SourcesTab(QWidget):
         self.datasets, self.status = {}, {}                         # by heading
         self.errors = {}                                            # {dataset: why its download failed}
         self.items, self.bars = {}, {}
+        self.files, self.file_bars = {}, {}                         # {dataset: {file: its row}}, only those of several files; {file: bar}, while it is coming
+        self.file_errors = {}                                       # {file: why its download failed}
+        self._moving = {}                                           # {dataset: {file: its last progress}}, of the last download; those not on their way are left out
         self._runs, self._heard_last = {}, {}                       # {process: datasets it still has to bring}, {process: its last progress}
 
         self.list = QTreeWidget()
         self.list.setHeaderLabels(["Dataset", "Size", "Progress", "Status"])
-        self.list.setRootIsDecorated(False)
         self.list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         for column in (0, 1):
             self.list.header().setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
@@ -51,7 +65,7 @@ class SourcesTab(QWidget):
         self.note = QLabel()
         self.note.setWordWrap(True)
 
-        self.all_button, self.one_button = QPushButton("Download everything missing"), QPushButton("Download this one")
+        self.all_button, self.one_button = QPushButton("Download everything missing"), QPushButton("Download this dataset")
         self.stop_button, self.folder_button = QPushButton("Stop"), QPushButton("Open its folder")
         self.all_button.clicked.connect(lambda: self.download())
         self.one_button.clicked.connect(lambda: self.download(self.current))
@@ -91,7 +105,7 @@ class SourcesTab(QWidget):
     def show_project(self, project):
         self.stop()
         self.project = project
-        self.datasets, self.status, self.errors = {}, {}, {}
+        self.datasets, self.status, self.errors, self.file_errors = {}, {}, {}, {}
         self.log.clear()
         self.refresh()
 
@@ -101,6 +115,7 @@ class SourcesTab(QWidget):
 
     @property
     def current(self):
+        """The dataset picked in the list, also by way of one of its files."""
         item = self.list.currentItem()
         return item.data(0, Qt.ItemDataRole.UserRole) if item else None
 
@@ -119,7 +134,7 @@ class SourcesTab(QWidget):
         self.note.setVisible(bool(note))
         self.datasets = {ds.path: ds for ds in datasets or ()}
         self.status = {path: fetch.status(self.root, ds) for path, ds in self.datasets.items()}
-        if list(self.items) != list(self.datasets):
+        if list(self.items) != list(self.datasets) or any(list(self.files.get(path, ())) != _rows(ds) for path, ds in self.datasets.items()):
             self._fill()
         for path in self.datasets:
             if self.status[path]["state"] == "current":
@@ -129,9 +144,9 @@ class SourcesTab(QWidget):
         self._show_running()
 
     def _fill(self):
-        selected = self.current
+        selected, opened = self.current, {path for path, item in self.items.items() if item.isExpanded()}
         self.list.clear()                                           # takes the bars with it
-        self.items, self.bars = {}, {}
+        self.items, self.bars, self.files, self.file_bars = {}, {}, {}, {}
         for path, ds in self.datasets.items():
             size = self.status[path]["size"]
             item = self.items[path] = QTreeWidgetItem([path, fetch.size_text(size) if size else "", "", ""])
@@ -148,6 +163,13 @@ class SourcesTab(QWidget):
             place.layout().addWidget(bar)
             self.list.setItemWidget(item, 2, place)
             bar.hide()
+            if names := _rows(ds):
+                self.files[path] = {}
+                for name in names:
+                    row = self.files[path][name] = QTreeWidgetItem(item, [name.removeprefix(path), "", "", ""])
+                    row.setData(0, Qt.ItemDataRole.UserRole, path)
+                    row.setSizeHint(2, place.sizeHint())            # as high with a bar as without
+                item.setExpanded(path in opened)
         if self.items:
             self.list.setCurrentItem(self.items.get(selected) or next(iter(self.items.values())))
 
@@ -172,6 +194,35 @@ class SourcesTab(QWidget):
         item.setText(3, text)
         item.setToolTip(3, text)
         self.bars[path].setVisible(path in self._loading)
+        if path in self.files:
+            for f in self.datasets[path].files:
+                self._show_file(path, f)
+
+    def _show_file(self, path, f):
+        """One file of a dataset of several."""
+        row, loading = self.files[path][f.path], path in self._loading
+        status = fetch.file_status(self.root, f)
+        state, text = status["state"], status["text"]
+        if state == "current":
+            self.file_errors.pop(f.path, None)
+        p = self._moving.get(path, {}).get(f.path) if loading else None
+        if p:
+            state, text = "running", _progress(p)
+            if f.path not in self.file_bars:
+                self.file_bars[f.path] = QProgressBar()
+                self.list.setItemWidget(row, 2, self.file_bars[f.path])
+            self._show_bar(self.file_bars[f.path], p)
+        else:
+            if self.file_bars.pop(f.path, None):
+                self.list.removeItemWidget(row, 2)
+            if f.path in self.file_errors:
+                state, text = "problem", self.file_errors[f.path]
+            elif loading and state == "new":
+                state, text = "waiting", "Queued"
+        row.setText(1, fetch.size_text(f.about_size) if f.about_size else "")
+        row.setIcon(3, _dot(COLOURS.get("new" if state == "manual" else state)))
+        row.setText(3, text)
+        row.setToolTip(3, text)
 
     def _show_details(self):
         ds = self.datasets.get(self.current)
@@ -237,6 +288,9 @@ class SourcesTab(QWidget):
             return
         for path in load:
             self.errors.pop(path, None)
+            self._moving[path] = {}
+            for f in self.datasets[path].files:
+                self.file_errors.pop(f.path, None)
             self.bars[path].setRange(0, 1000)
             self.bars[path].setValue(0)
             self.items[path].setText(3, "")
@@ -256,11 +310,20 @@ class SourcesTab(QWidget):
             for path, p in event["datasets"].items():
                 if path in self._runs[run] and path in self.items:
                     self._show_bar(self.bars[path], p)
-                    text = "Checking" if p["checking"] else "Waiting for another download" if p["waiting"] else "Downloading"
-                    self.items[path].setText(3, f"{text}, {fetch.size_text(p['done'])}" + (f" of {fetch.size_text(p['total'])}" if p["total"] else "")
-                                             + (f", {fetch.size_text(int(p['rate']))}/s" if p["rate"] and not p["checking"] else ""))
+                    self.items[path].setText(3, _progress(p))
+                    self._moving[path].update(p["files"])
+                    for f in self.datasets[path].files if path in self.files else ():
+                        if f.path in p["files"]:
+                            self._show_file(path, f)
             self._heard_last[run] = event
             self._show_total()
+        elif event["event"] == "file":
+            path, name = event["dataset"], event["file"]
+            self._moving[path].pop(name, None)
+            if event["error"]:
+                self.file_errors[name] = event["error"]
+            if name in self.files.get(path, ()):
+                self._show_file(path, next(f for f in self.datasets[path].files if f.path == name))
         elif event["event"] == "fetched":
             self._runs[run].discard(event["dataset"])
             if event["error"]:

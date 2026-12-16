@@ -172,6 +172,7 @@ def test_download(tmp_path, server):
     last = [e for e in events if e["event"] == "progress"][-1]
     assert last["done"] == last["total"] == 2 * len(DATA) + 5009 and last["datasets"]["dem/"]["done"] == last["datasets"]["dem/"]["total"] == len(DATA) + 5000
     assert {e["dataset"] for e in events if e["event"] == "fetched"} == {"dem/", "b.zip", "c.tif"}
+    assert {e["file"] for e in events if e["event"] == "file" and not e["error"]} == {"dem/1.tif", "dem/2.tif", "b.zip", "c.tif"}
     server.asked.clear()
     assert run(tmp_path, datasets)[0] == {} and server.asked == []    # nothing left to do
 
@@ -372,6 +373,43 @@ def test_tab(tab, server):
     (tab.root / "ice" / "a.shp").write_bytes(b"x")
     tab.refresh()
     assert {i.text(3) for i in tab.items.values()} == {"Ready"} and not tab.all_button.isEnabled()
+
+
+def test_files_of_a_dataset(tab, server):
+    """A dataset of tiles opens up: each file has its own bar and status, next to the dataset's."""
+    server.files, server.how = {f"/{n}": DATA for n in "1234"}, {"/2": "slow", "/3": 403, "/4": "slow"}
+    u = server.url
+    write_list(tab.project.folder, entry("dem/"), *(entry(f"dem/{n}.tif", f"{u}/{n}", DATA) for n in "1234"), entry("one/"), entry("one/a.tif", f"{u}/1", DATA),
+               entry("b.zip", f"{u}/1", DATA))
+    tab.refresh()
+    rows, dem = tab.files["dem/"], tab.items["dem/"]
+    assert list(tab.files) == ["dem/"] and [tab.items[p].childCount() for p in ("dem/", "one/", "b.zip")] == [4, 0, 0] and not dem.isExpanded()
+    assert [(r.text(0), r.text(1), r.text(3)) for r in rows.values()] == [(f"{n}.tif", "1,000 KB", "Needs download") for n in "1234"]
+    dem.setExpanded(True)
+    tab.list.setCurrentItem(rows["dem/2.tif"])
+    assert tab.current == "dem/" and tab.one_button.isEnabled()         # a file stands for its dataset
+
+    tab.window_.app_tab.downloads.setValue(1)
+    tab.download("dem/")
+    assert {r.text(3) for r in rows.values()} == {"Queued"}
+    tab.wait(lambda: "dem/2.tif" in tab.file_bars and 0 < tab.file_bars["dem/2.tif"].value() < 1000 and rows["dem/2.tif"].text(3).endswith("/s"))
+    assert rows["dem/1.tif"].text(3) == "Ready" and rows["dem/4.tif"].text(3) == "Queued" and list(tab.file_bars) == ["dem/2.tif"]
+    assert rows["dem/2.tif"].text(3).startswith("Downloading, ") and tab.list.itemWidget(rows["dem/2.tif"], 2).isVisible()
+    assert not tab.bars["dem/"].isHidden() and "of 3.9 MB" in dem.text(3)                 # the whole dataset's, as ever
+    tab.wait(lambda: "dem/4.tif" in tab.file_bars)
+    assert "403" in rows["dem/3.tif"].text(3) and rows["dem/2.tif"].text(3) == "Ready"
+
+    tab.stop_clicked()
+    assert not tab.file_bars and rows["dem/4.tif"].text(3).startswith("Needs download") and tab.list.itemWidget(rows["dem/4.tif"], 2) is None
+    server.how = {}
+    tab.download("dem/")
+    assert rows["dem/3.tif"].text(3) == "Queued"
+    tab.wait(lambda: not tab.running)
+    assert {r.text(3) for r in rows.values()} == {"Ready"} and not tab.file_bars and dem.isExpanded()
+
+    write_list(tab.project.folder, entry("dem/"), *(entry(f"dem/{n}.tif", f"{u}/{n}", DATA) for n in "12345"))      # the list itself changes
+    tab.refresh()
+    assert list(tab.files["dem/"])[-1] == "dem/5.tif" and tab.items["dem/"].isExpanded()
 
 
 def test_another_download_while_one_is_running(tab, server):
