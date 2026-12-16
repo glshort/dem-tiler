@@ -282,9 +282,9 @@ class GenerateTab(QWidget):
 
             field = self.fields["BAMBU_TEMPLATE_3MF"] = PathField("Slicer template", "Bambu Studio projects (*.3mf);;All files (*)")
             field.show_setting(p, p.get("BAMBU_TEMPLATE_3MF"))
-            field.edit.setPlaceholderText("Built in (H2D)")
-            field.setToolTip("Only needed for another printer, or other filament or print settings: a project saved in Bambu Studio, with the filaments in\n"
-                             "the slots above. Its settings go into every tile file. Empty = the one that comes with this app.")
+            field.edit.setPlaceholderText("Built in, for the target printer")
+            field.setToolTip("Only needed for other filament or print settings: a project saved in Bambu Studio, with the filaments in\n"
+                             "the slots above. Its settings go into every tile file. Empty = the one that comes with this app for the target printer.")
             field.changed.connect(lambda v: self._set("BAMBU_TEMPLATE_3MF", v, "plate_fitting"))
             field.edit.editingFinished.connect(self._template_picked)
             form.addRow("Slicer template", field)

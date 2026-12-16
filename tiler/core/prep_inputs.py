@@ -1680,7 +1680,8 @@ _GRID_PLATE_KEYS = ("DUAL_X_MM", "PRIME_TOWER_CORNER", "TILE_SHIFT_FOR_TOWER", "
 def _grid_template(C):
     """(settings of the Studio template, {} if there is none; the prime tower to make room for, None if there is none)"""
     b = C["BUILD"]
-    tpl = parse_template_settings(read_template_raw(template_file("BAMBU_TEMPLATE_3MF", b.get("BAMBU_TEMPLATE_3MF"), Path(C["BUILD_CONFIG"]).parent)))
+    tpl = parse_template_settings(read_template_raw(template_file("BAMBU_TEMPLATE_3MF", b.get("BAMBU_TEMPLATE_3MF"), Path(C["BUILD_CONFIG"]).parent,
+                                                                  b.get("TARGET_PRINTER"))))
     return tpl, tower_box(SimpleNamespace(**b), tpl)
 
 

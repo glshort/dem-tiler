@@ -178,7 +178,7 @@ SURFACE_WATER_MIN_WIDTH_MM = 0.0   # parts of the water polygons narrower than t
 # Changing anything in this section or re-saving BAMBU_TEMPLATE_3MF re-fits the existing tile files on the next run (fast: the
 # geometry and paint are reused, nothing is rebuilt).
 [plate_fitting]
-TARGET_PRINTER = "H2D"             # only a label for the app, which fills in the sizes below when you pick a printer there
+TARGET_PRINTER = "H2D"             # decides which built-in slicer template is used; the app fills in the sizes below when you pick a printer there. Omit = H2D
 BED_W_MM = 350.0                   # fallback bed size, used only when the template has no printable_area (H2D: 350 x 320 mm)
 BED_D_MM = 320.0
 DUAL_W_MM = 300.0                  # width of the zone BOTH nozzles can reach (H2D: 300 x 320 of the 350 x 320 bed). Tiles use two
@@ -202,11 +202,11 @@ ROTATE_MIN_GAIN_MM = 1.0           # an odd angle (not 0/90 deg) is used only if
 PLATE_MARGIN_MM = 5.0              # keys and the prime tower stay this far from the bed edges (tiles are centred on their plate)
 
 # Bambu Studio only treats a 3MF as a full project (creating the plates, printer and filaments) when it carries a complete
-# Metadata/project_settings.config. One comes with the tiler. For another
-# printer or other settings: in Studio pick the H2D, set up the filaments (slots as in [bambu]), save any project
+# Metadata/project_settings.config. One for every Bambu printer
+# comes with the tiler. For other settings: in Studio pick your printer, set up the filaments (slots as in [bambu]), save any project
 # as .3mf, and point this at it. Copied into every tile 3MF and the keys file: its project settings (only the prime tower position
 # is changed), its Studio version and its plate's filament-to-nozzle map. The template's models are ignored.
-BAMBU_TEMPLATE_3MF = ""   # "" or omit = the built-in one (H2D), "none" = none; a file of your own is skipped if it is not there
+BAMBU_TEMPLATE_3MF = ""   # "" or omit = the built-in one for TARGET_PRINTER, "none" = none; a file of your own is skipped if it is not there
 
 
 # ---------------------------------------------------------------- bow-tie connectors (keys from BOWTIES_PATH, pockets open to the bed)
@@ -270,7 +270,7 @@ CUT_TOP_MM = 60.0                  # cutters reach this height (above any terrai
 [mounting_templates]
 TEMPLATES_HEIGHT_MM = 5.0
 TEMPLATES_DOVETAILS = true         # cut the same bow-tie pockets as the tiles, all the way through. Needs BOWTIES_PATH
-TEMPLATES_BAMBU_TEMPLATE_3MF = ""   # "" or omit = the built-in one, "none" = none
+TEMPLATES_BAMBU_TEMPLATE_3MF = ""   # "" or omit = the built-in one for TARGET_PRINTER, "none" = none
 
 
 # ---------------------------------------------------------------- performance

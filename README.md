@@ -97,7 +97,7 @@ when copying, or the prep stages run again.
 | `tiler/core/` | `sources.py` (where projects and sources are), `fetch.py` (source data), `prep_inputs.py`, `build_tiles.py`, `config.py` (tiler settings), `common.py` (shared rules) |
 | `tiler/ui/` | the desktop app (PySide6) |
 | `configs/defaults.toml` | every tiler setting, project-specific ones left empty; what a new project starts with (`prep_defaults.toml`: the same for the prep stages, `prep_optional.toml`: the ones a map may not need) |
-| `assets/` | Bambu Studio projects (H2D) the tile files take their printer, filament and print settings from, unless a project names its own (`BAMBU_TEMPLATE_3MF`) |
+| `assets/` | Bambu Studio projects, one per printer, that the tile files take their printer, filament and print settings from, unless a project names its own (`BAMBU_TEMPLATE_3MF`) |
 | `DEM-Tiler/Projects/<name>/`, outside the repository | one project: `project.toml` (tiler settings), `prep.toml` (prep stages), `SOURCES.md` (what it needs from `Sources/`), and its interim layers, masks and tiles |
 | `DEM-Tiler/Sources/`, outside the repository | the source data of all projects, as downloaded |
 | `tests/` | config checks and end-to-end builds of a small synthetic map (a few minutes) |

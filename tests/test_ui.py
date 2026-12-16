@@ -26,7 +26,7 @@ from tiler.core.prep_inputs import load_config as load_prep_config
 from tiler.ui.main_window import MainWindow
 from tiler.ui import preview
 from tiler.ui.preview import LAYERS
-from tiler.ui.printers import PRINTERS, current_printer
+from tiler.ui.printers import PRINTERS, current_printer, template_printer
 from tiler.ui.project import MADE_UNLESS_GIVEN, OPTIONAL_STAGES, STAGE_RESULTS, Project, ProjectError, list_projects
 from tiler.ui.stages import STAGES
 
@@ -140,7 +140,7 @@ def test_target_printer(window, tmp_path):
     assert project.get("DUAL_X_MM") == "" and project.get("DUAL_W_MM") == 256
     assert window.save()
     read_toml(project.folder / "project.toml")
-    assert "built-in slicer template was saved for the H2D" in window.project_tab.printer_note.text()
+    assert window.project_tab.printer_note.isHidden() and template_printer(project.slicer_template) == "P1S"          # the template goes along
     assert current_printer(Project(project.folder)).name == "P1S"                # others have the same size: the name decides
     project.set("BED_W_MM", 300.0)
     window.project_tab.show_project(project)

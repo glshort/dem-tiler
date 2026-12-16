@@ -46,15 +46,23 @@ PATH_KEYS = (                      # relative paths are resolved against the con
 )
 
 _ASSETS = Path(__file__).resolve().parents[2] / "assets"
-TEMPLATES = {                      # Bambu Studio projects that come with the tiler, used unless the project file names others
+TEMPLATES = {                      # Bambu Studio projects that come with the tiler, made by hand for the H2D
     "BAMBU_TEMPLATE_3MF": _ASSETS / "bambu_template.3mf", "TEMPLATES_BAMBU_TEMPLATE_3MF": _ASSETS / "bambu_layout_template.3mf",
 }
+PRINTER_TEMPLATES = _ASSETS / "printers"                    # the same for the other printers: tools/make_printer_templates.py
 
 
-def template_file(key, value, folder):
-    """The Studio template a setting stands for: the built-in one if it is empty, None for "none", else the file it names (seen from `folder`)."""
-    if not value:
+def built_in_template(key, printer):
+    """The template for a TARGET_PRINTER; none named = the H2D. There is no such file for a printer we don't know."""
+    if printer in (None, "", "H2D"):
         return TEMPLATES[key]
+    return PRINTER_TEMPLATES / f"{printer}{' layout' if key.startswith('TEMPLATES') else ''}.3mf"
+
+
+def template_file(key, value, folder, printer):
+    """The Studio template a setting stands for: the built-in one for the printer if it is empty, None for "none", else the file it names (seen from `folder`)."""
+    if not value:
+        return built_in_template(key, printer)
     return None if value == "none" else Path(folder) / value
 
 
@@ -98,7 +106,7 @@ def read_toml(path):
         if flat.get(key) in (None, ""):
             flat[key] = None
     for key in TEMPLATES:
-        file = template_file(key, flat[key], path.parent)
+        file = template_file(key, flat[key], path.parent, flat["TARGET_PRINTER"])
         flat[key] = file and str(file)
     for key in PATH_KEYS:
         if flat[key] and key not in TEMPLATES:
@@ -129,6 +137,11 @@ def _is_slot(x):
 
 def _check(v):
     """Stop with a clear message on values that cannot work."""
+    for key in TEMPLATES:
+        if v[key] and Path(v[key]).parent == PRINTER_TEMPLATES and not Path(v[key]).is_file():
+            known = sorted(["H2D", *(f.stem for f in PRINTER_TEMPLATES.glob("*.3mf") if not f.stem.endswith(" layout"))])
+            raise SystemExit(f"config: there is no slicer template for TARGET_PRINTER {v['TARGET_PRINTER']!r}. Use one of {', '.join(known)}, or set {key} to a "
+                             f"project saved in Bambu Studio.")
     x = v["DUAL_X_MM"]
     if x is not None and not (isinstance(x, (int, float)) and 0 <= x <= v["BED_W_MM"] - v["DUAL_W_MM"]):
         raise SystemExit("config: DUAL_X_MM must be a number from 0 to BED_W_MM - DUAL_W_MM (or omit it: centred on the bed).")
