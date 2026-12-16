@@ -2074,7 +2074,7 @@ def _process_tile(cfg, job, idx):
 
     def at(text):
         tell(event="tile", tag=tag, state="running", text=text)
-    at("reading the terrain")
+    at("Reading terrain")
     row = job.grid.loc[idx]
     if row.geometry is None or row.geometry.is_empty:
         return ("skip", tag, "empty grid cell", [], [])
@@ -2114,7 +2114,7 @@ def _process_tile(cfg, job, idx):
         z_mm = np.where(_known, z_mm, np.float32(cfg.SEA_Z)).astype(np.float32)
         del _known
 
-    at("making the surface")
+    at("Building mesh")
     verts, faces = build_adaptive_block(cfg, col_coords, row_coords, z_mm)
     del z_mm
     gc.collect()
@@ -2164,7 +2164,7 @@ def _process_tile(cfg, job, idx):
         if not sea_band.is_empty:
             coast_cut = extrude_any_poly(cfg, sea_band, minx, miny, height=cfg.CUT_TOP_MM - cfg.SEA_Z, z_offset=cfg.SEA_Z)
 
-    at("cutting it out")
+    at("Trimming mesh")
     clean_tile, note = boolean_chain(verts, faces, prism, cutters, [c for c in (coast_cut,) if c is not None])
     if note:
         warns.append(_bare(note))
@@ -2200,11 +2200,11 @@ def _process_tile(cfg, job, idx):
         av_fin, fo_fin = _fin(job.allveg_by_tile, cfg.ALL_VEG_PATH), _fin(job.forest_by_tile, cfg.FOREST_PATH)
         w_fin, g_fin = _fin(job.water_by_tile, cfg.SURFACE_WATER_PATH), _fin(job.glacier_by_tile, cfg.SURFACE_ICE_PATH)
         u_fin, c_fin = _fin(job.unmapped_by_tile, cfg.UNMAPPED_PATH), _fin(job.crops_by_tile, cfg.CROPS_PATH)
-        at("painting")
+        at("Painting")
         clean_tile, paint, paint_note = paint_tile(cfg, clean_tile, av_fin, fo_fin, w_fin, g_fin, u_fin, c_fin)
         details.append(_bare(paint_note))
     watertight = bool(clean_tile.is_watertight)
-    at("writing the file")
+    at("Writing file")
     with captured(warns, details):                   # plate fitting messages (turns, tower moves, template problems)
         export_tile(cfg, clean_tile, out_base, mark_inlay, paint)
     n_faces = len(clean_tile.faces)
@@ -2236,7 +2236,7 @@ def _refit_tile(cfg, job, idx):
     t0 = time.time()
     tag = job.tile_tags[idx]
     path = os.path.join(cfg.OUTPUT_FOLDER, tag + ".3mf")
-    tell(event="tile", tag=tag, state="running", text="fitting it to its plate")
+    tell(event="tile", tag=tag, state="running", text="Fitting to plate")
     if not os.path.exists(path):
         return ("skip", tag, "no tile file", [], [])
     V, F, flag, paint = read_tile_3mf(path)
@@ -2327,12 +2327,13 @@ def layout_signature(cfg):
 
 
 def _layout_status(cfg, record):
-    """(state, text) of the layout templates; unavailable = its files aren't there."""
+    """(state, text, fingerprint) of the layout templates; unavailable = its files aren't there."""
     try:
         layout_files(cfg)
     except SystemExit as e:
-        return "unavailable", str(e) if cfg.OVERHANG_PATH else "needs the Layout border: add that stage in the Prep tab"
-    return _tile_state(cfg, record, LAYOUT, layout_signature(cfg) if output_exists(cfg, LAYOUT) else "", None)
+        return "unavailable", str(e) if cfg.OVERHANG_PATH else "needs the Layout border: add that stage in the Prep tab", None
+    sig = layout_signature(cfg)
+    return *_tile_state(cfg, record, LAYOUT, sig, None), sig
 
 
 class TileStatus(NamedTuple):
@@ -2341,6 +2342,7 @@ class TileStatus(NamedTuple):
     state: str                     # new, current, empty (nothing to build), outdated, refit (only has to be put on its plate again), unknown,
                                    # or unavailable (the layout, without an outline)
     text: str
+    sig: str | None                # fingerprint of what it would be built from now; None if that isn't known
 
 
 def tile_status(cfg):
@@ -2348,11 +2350,11 @@ def tile_status(cfg):
     job, record, problem, sig, fit = load_grid(cfg), TileRecord(cfg), "", None, None
     try:
         input_files(cfg)
-        if any(record.of(tag) or output_exists(cfg, tag) for tag in job.tile_tags.values()):       # else it makes no difference, and it takes a few seconds
+        if any(record.name(tag) in record.files or output_exists(cfg, tag) for tag in job.tile_tags.values()):       # else it makes no difference, and it takes a few seconds
             sig, fit = tile_signature(cfg), plate_fit_signature(cfg)
     except SystemExit as e:
         problem = str(e)
-    return [TileStatus(tag, tile_label(job, i), *_tile_state(cfg, record, tag, sig, fit)) for i, tag in job.tile_tags.items()] + [
+    return [TileStatus(tag, tile_label(job, i), *_tile_state(cfg, record, tag, sig, fit), sig and f"{sig} {fit}") for i, tag in job.tile_tags.items()] + [
         TileStatus(LAYOUT, "Layout", *_layout_status(cfg, record))], problem
 
 
@@ -2576,7 +2578,7 @@ def build_layout(cfg, job, record, rebuild=False):
         tell(event="tile", tag=LAYOUT, state="ok", text="up to date", warnings=[])
         return True
     info("Building the layout")
-    tell(event="tile", tag=LAYOUT, state="running", text="being built")
+    tell(event="tile", tag=LAYOUT, state="running", text="")         # seconds: no steps to tell apart
     record.starts([LAYOUT], sig, None)
     try:
         status, _, text, warns, details = _make_layout(cfg, job)

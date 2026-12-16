@@ -946,7 +946,7 @@ def test_build_from_the_generate_tab(window, generate):
     tab.wait(lambda: seen.update(tile_texts(tab)) or tab.idle())
     assert tile_texts(tab) == ["Up to date", "Not built yet"] * 2 and tab.ticked == []
     assert sorted(p.name for p in folder.glob("*.3mf")) == ["tile_01.3mf", "tile_03.3mf"]
-    assert {"Queued", "Painting"} <= seen and any(t.startswith("Done: ") for t in seen), seen
+    assert {"Queued", "Running: Painting"} <= seen and any(t.startswith("Done: ") for t in seen), seen
     log = tab.log.toPlainText()
     assert "\x1e" not in log and "Building 2 tiles on 2 workers" in log and tab.progress.isHidden()
 
@@ -999,14 +999,17 @@ def test_what_is_up_to_date_is_asked_about(window, generate, monkeypatch):
     window.prep_tab.run()                                            # not at the same time
     assert "being built" in window.errors.pop() and not window.prep_tab.running
     run = tab._run
-    run.event.emit({"event": "tile", "tag": "tile_01", "state": "running", "text": "painting"})
-    assert tab.progress_text.text() == "1 being built, 0 waiting" and tile_texts(tab)[0] == "Painting"
+    run.event.emit({"event": "tile", "tag": "tile_01", "state": "running", "text": "Painting"})
+    assert tab.progress_text.text() == "1 being built, 0 waiting" and tile_texts(tab)[0] == "Running: Painting"
     run.event.emit({"event": "tile", "tag": "tile_01", "state": "fail", "text": "MemoryError()", "warnings": []})
     run.ended.emit(True)
     assert tab.tiles["tile_01"]["state"] == "failed" and "tile_01" in tab.ticked
-    tab._check.event.emit({"event": "status", "problem": "", "tiles": [{"tag": "tile_01", "label": "1", "state": "new", "text": "not built yet"}]})
-    tab._check.ended.emit(True)
-    assert tile_texts(tab) == ["Error: see below"] and tab.ticked == ["tile_01"]
+    for sig, text in (("a", "Error: see below"), ("a", "Error: see below"), ("b", "Not built yet")):        # until its settings change
+        if not tab._check:
+            tab.check()
+        tab._check.event.emit({"event": "status", "problem": "", "tiles": [{"tag": "tile_01", "label": "1", "state": "new", "text": "not built yet", "sig": sig}]})
+        tab._check.ended.emit(True)
+        assert tile_texts(tab) == [text] and tab.ticked == ["tile_01"]
 
 
 def test_layout_in_the_list(window, generate):

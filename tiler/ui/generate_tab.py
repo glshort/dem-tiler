@@ -19,7 +19,7 @@ from tiler.ui.project_tab import AXES, PathField
 from tiler.ui.stages import Setting
 
 TO_BUILD = ("new", "outdated", "refit", "failed")                   # states of tiles that a build does something for
-DOTS = {**COLOURS, "new": "", "empty": "", "unknown": "", "unavailable": "", "refit": COLOURS["outdated"], "failed": COLOURS["problem"]}
+DOTS = {**COLOURS, "empty": "", "unknown": "", "unavailable": "", "refit": COLOURS["outdated"], "failed": COLOURS["problem"]}
 SLOTS = 18                         # as many as the tiler can paint with; the Studio template usually has fewer
 
 
@@ -452,12 +452,13 @@ class GenerateTab(QWidget):
 
     def _got_status(self, event):
         if event["event"] == "status":
-            failed = {tag for tag, t in self.tiles.items() if t["state"] == "failed"}
+            failed = {tag: t.get("seen") for tag, t in self.tiles.items() if t["state"] == "failed"}
             kept = {tag: t.get("warnings", []) for tag, t in self.tiles.items()}
             self.tiles = {t["tag"]: {**t, "warnings": kept.get(t["tag"], []) if t["state"] == "current" else []} for t in event["tiles"]}
-            for tag in failed & set(self.tiles):                    # said until it is built, or the app is closed
-                if self.tiles[tag]["state"] in TO_BUILD:
-                    self.tiles[tag] |= {"state": "failed", "text": "error: see below"}
+            for tag in failed.keys() & self.tiles.keys():           # said until it is built, or its settings or input files change
+                now = [self.tiles[tag].get(k) for k in ("state", "text", "sig")]
+                if now[0] in TO_BUILD and failed[tag] in (None, now):           # None: the first check after the error
+                    self.tiles[tag] |= {"state": "failed", "text": "error: see below", "seen": now}
             self.problem, self._told = event["problem"], True
             self._fill_list()
 
@@ -552,12 +553,12 @@ class GenerateTab(QWidget):
         elif event["event"] == "tile" and event["tag"] in self.tiles:
             tag, state = event["tag"], event["state"]
             if state == "running":
-                self.tiles[tag] |= {"state": "running", "text": event["text"]}
+                self.tiles[tag] |= {"state": "running", "text": f"running: {event['text']}" if event["text"] else "running"}
             else:
                 self._todo.discard(tag)
                 self.tiles[tag] |= {"ok": {"state": "current", "text": f"done: {event['text']}"},
                                     "skip": {"state": "empty", "text": f"nothing to build: {event['text']}"},
-                                    "fail": {"state": "failed", "text": "error: see below"}}[state] | {"warnings": event["warnings"]}
+                                    "fail": {"state": "failed", "text": "error: see below", "seen": None}}[state] | {"warnings": event["warnings"]}
                 if state != "fail":
                     self._filling = True
                     self.items[tag].setCheckState(0, Qt.CheckState.Unchecked)          # what is left ticked is what is left to do
@@ -572,7 +573,7 @@ class GenerateTab(QWidget):
         self._run.deleteLater()
         self._run = None
         for tag in self._todo:                                      # it ended before they were done: out of memory, a missing file, ...
-            self.tiles[tag] |= {"state": "failed", "text": "error: see below"}
+            self.tiles[tag] |= {"state": "failed", "text": "error: see below", "seen": None}
         failed = sum(t["state"] == "failed" for t in self.tiles.values())
         add_text(self.log, "\n" if ok and not failed else "Stopped by an error, see above.\n\n" if not ok else f"{failed} failed, see above.\n\n")
         self._show_tiles()
