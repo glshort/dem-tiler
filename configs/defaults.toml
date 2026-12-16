@@ -48,7 +48,7 @@ STEP = 1                           # DEM block-average factor: 1 with a DEM from
                                    # The script warns when DEM cell x STEP is far from the cell the print size and nozzle call for
 OCEAN_LAYER_MM = 0.20              # layer height everywhere below sea level (first layer included)
 BASE_MM = 10.0                     # solid base under sea level (Z=0) = 50 x 0.20 mm layers, so sea level is a layer boundary
-VERT_EXAG = 2.0                    # vertical exaggeration
+VERT_EXAG = 2.0                    # vertical exaggeration; the prep stage dem says what would suit the heights of the map, and so does the Generate tab
 COAST_STEP_MM = 0.24               # added to every land cell (DEM > 0): three 0.08 mm layers, so land always starts on a layer boundary
 NODATA = -9999.0
 MIN_LAND_ELEV_M = 2.0              # land mask (LAND_MASK_PATH): DEM cells inside the mask are raised to at least this elevation (m); higher cells are untouched.

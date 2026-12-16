@@ -11,12 +11,12 @@ from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import QApplication
 from shapely.geometry import Point, box
 
-from synthetic import CRS, make_project
+from synthetic import CENTRE, CRS, make_project
 from test_pipeline import run
 from test_sources import set_line
 from tiler.core import fetch
 from tiler.core.config import read_toml
-from tiler.core.outline import joined_outline
+from tiler.core.outline import joined_outline, with_sea
 from tiler.core.prep_inputs import load_config, read_union
 from tiler.ui import us_states
 from tiler.ui.main_window import MainWindow
@@ -81,6 +81,19 @@ def test_sizes_are_written_down_after_the_first_download(tmp_path):
         assert len(new.split(newline)) == len(text.split("\n")) + 2 and ("\r" in new) == (newline == "\r\n")
 
 
+def test_strip_of_sea_for_coastal_states(tmp_path):
+    inland = {"AR", "AZ", "CO", "DC", "IA", "ID", "KS", "KY", "MO", "MT", "ND", "NE", "NM", "NV", "OK", "SD", "TN", "UT", "VT", "WV", "WY"}
+    assert {s for s in us_states.names() if not us_states.on_a_coast([s])} == inland and us_states.on_a_coast(["IA", "WI"])
+    plain, project = Project.create("plain", tmp_path), Project.create("sea", tmp_path)
+    us_states.fill(plain, ["WA"], 300)
+    us_states.fill(project, ["WA"], 300, 10)
+    C = load_config(project.folder / "prep.toml")
+    assert C["OCEAN_SEA_MM"] == 10 and C["OCEAN_MARGIN_MM"] == 0 and load_config(plain.folder / "prep.toml")["OCEAN_SEA_MM"] is None
+    assert fetch.not_there(project.folder, C["OCEAN_NEIGHBOURS"])
+    paths = [{f.path for ds in fetch.read(p.folder) for f in ds.files} for p in (plain, project)]
+    assert paths[1] - paths[0] == {us_states.COUNTRIES} and us_states.download_bytes(["WA"], True) - us_states.download_bytes(["WA"]) == 5_103_737
+
+
 # ---------------------------------------------------------------- the dialog
 @pytest.fixture
 def app():
@@ -110,8 +123,12 @@ def test_dialog(app, tmp_path):
     d.name.setText("Corn")                                            # the user's own name stays
     tick(d, "Nebraska")
     assert d.name.text() == "Corn" and d.states == ["IA", "MO", "NE"]
+    d.sea.setValue(10)                                                # no coast yet
+    assert not d.sea.isEnabled() and d.sea_mm == 0 and "off the coast" not in d.about.text()
+    tick(d, "Wisconsin")
+    assert d.sea.isEnabled() and d.sea_mm == 10 and "10 mm off the coast" in d.about.text()
     d.kind.setCurrentIndex(0)
-    assert d.states == [] and d.ok.isEnabled()
+    assert d.states == [] and d.ok.isEnabled() and d.sea_mm == 0
 
 
 def test_new_state_project_in_the_window(app, tmp_path):
@@ -155,6 +172,61 @@ def test_islands_are_joined_to_the_outline():
     assert line.contains(Point(50, 50))
     line, _ = joined_outline(ring, box(40, 40, 60, 60), 4, 0)
     assert line.contains(Point(30, 30)) and not line.contains(Point(50, 50))
+
+
+def test_strip_of_sea():
+    """A state with the sea in the west and north-west, a neighbour in the south and one across a strait in the north."""
+    state, south, across = box(0, 0, 400, 300), box(0, -300, 400, 0), box(-100, 312, 400, 500)
+    east = box(400.2, -300, 700, 500)                                 # drawn from another source: a crack along the border
+    near, far = Point(-8, 150).buffer(1), Point(-100, 150).buffer(1)
+    land = shapely.union_all([state, near, far])
+    others = shapely.union_all([south, across, east])
+    line, dropped = with_sea(land, land, others, 20, 25)
+    assert line.geom_type == "Polygon" and not line.interiors and line.contains(state.buffer(-0.01)) and line.contains(near) and not line.intersects(far)
+    assert [d.equals(far) for d in dropped] == [True]
+    assert line.intersection(others).area < 1e-6
+    assert line.bounds == pytest.approx((-20, 0, 400, 306), abs=0.7)  # as wide as asked, half way across the strait, no sea in the crack
+    assert line.contains(Point(-18, 3)) and not line.intersects(box(-30, -30, -1, -2))          # straight out from where the border meets the sea
+    alone, _ = with_sea(state, state, shapely.Polygon(), 20, 0)
+    assert alone.area == pytest.approx(state.buffer(20).area, rel=0.01)
+
+
+def test_strip_of_sea_in_the_stage(tmp_path):
+    """From the settings to the border: the width on the print, the print size with the sea in it, neighbours from both files."""
+    _, prep = make_project(tmp_path, overrides={"paths": {"OCEAN_PATH": "interim/ocean_border.gpkg"}})
+    (tmp_path / "ocean_border.gpkg").unlink()
+    cx, cy = CENTRE
+    mine, theirs, abroad = box(cx - 20_000, cy - 10_000, cx, cy + 10_000), box(cx, cy - 10_000, cx + 20_000, cy + 10_000), box(cx - 60_000, cy - 40_000, cx + 60_000, cy - 10_000)
+    gpd.GeoDataFrame({"name": ["mine", "theirs"]}, geometry=[mine, theirs], crs=CRS).to_file(tmp_path / "land_source.gpkg", driver="GPKG")
+    world = gpd.GeoDataFrame({"name": ["home", "abroad"]}, geometry=[mine.union(theirs), abroad.segmentize(1_000)], crs=CRS).to_crs(4326)
+    world.to_file(tmp_path / "world.gpkg", driver="GPKG")
+    plain = """
+[ocean_border]
+OCEAN_MARGIN_MM = 0
+OCEAN_CLOSE_GAPS_MM = 2.0
+OCEAN_SMOOTH_MM = 0.5
+OCEAN_SMOOTH_PASSES = 3
+OCEAN_STRAIGHT_MIN_MM = 60.0
+OCEAN_MIN_PART_PERCENT = 0
+"""
+    text = prep.read_text(encoding="utf-8").replace("[land_mask]", "[land_mask]\nLAND_WHERE = \"name = 'mine'\"") + plain
+    prep.write_text(text, encoding="utf-8")
+
+    def border():
+        run("tiler.core.prep_inputs", prep, "--only", "ocean_border")
+        return gpd.read_file(tmp_path / "interim" / "ocean_border.gpkg").union_all()
+    assert border().symmetric_difference(mine).area < 1
+    sea = "OCEAN_SEA_MM = 5.0\nOCEAN_NEIGHBOURS = \"world.gpkg\"\nOCEAN_NEIGHBOURS_WHERE = \"name <> 'home'\"\n"
+    prep.write_text(text + sea, encoding="utf-8")
+    g = border()
+    mm = load_config(prep)["SCALE"] / 1000
+    x0, y0, x1, y1 = g.bounds
+    assert max(x1 - x0, y1 - y0) / mm == pytest.approx(80) and (cx - 20_000 - x0) / mm == pytest.approx(5, abs=0.05)
+    assert (y1 - cy - 10_000) / mm == pytest.approx(5, abs=0.05) and max(x1 - cx, cy - 10_000 - y0) < 0.15 * mm       # half a step of the line half way
+    assert g.intersection(theirs.union(abroad)).area < 0.01 * mm ** 2
+    assert "Ocean border: up to date" in run("tiler.core.prep_inputs", prep, "--only", "ocean_border")
+    (tmp_path / "world.gpkg").unlink()
+    assert "world.gpkg" in run("tiler.core.prep_inputs", prep, "--status").split("\n")[0]
 
 
 def test_several_water_files(tmp_path):

@@ -81,17 +81,17 @@ class MainWindow(QMainWindow):
     def ask_new(self):
         dialog = NewProjectDialog(self.projects_folder, self)
         if dialog.exec():
-            self.new_project(dialog.name.text().strip(), dialog.states, dialog.size.value())
+            self.new_project(dialog.name.text().strip(), dialog.states, dialog.size.value(), dialog.sea_mm)
         dialog.deleteLater()
 
-    def new_project(self, name, states=(), print_mm=None):
-        """states: codes of US states to fill it in for; print_mm: how long the map's longer side gets."""
+    def new_project(self, name, states=(), print_mm=None, sea_mm=0):
+        """states: codes of US states to fill it in for; print_mm: how long the map's longer side gets; sea_mm: strip of sea along its coasts."""
         if not self.may_leave():
             return
         try:
             project = Project.create(name, self.projects_folder)
             if states:
-                us_states.fill(project, states, print_mm)
+                us_states.fill(project, states, print_mm, sea_mm)
             self._show_project(project)
             if states:
                 self.tabs.setCurrentWidget(self.sources_tab)        # what to do next

@@ -185,6 +185,51 @@ def joined_outline(land, others, join, smallest):
     return shapely.union_all(keep), parts[len(keep):]
 
 
+def _nearer_to(others, outline, width, step):
+    """The area that is nearer to `others` than to the outline, as far as `width` off the outline."""
+    def points(g):
+        return shapely.get_coordinates(shapely.segmentize(shapely.simplify(g, step / 4).boundary, step)).round(1)
+    theirs = points(others)
+    at = shapely.points(theirs)
+    shapely.prepare(outline)
+    # along a shared border the two lines are the same one: no sea there to divide
+    theirs = np.unique(theirs[shapely.dwithin(outline, at, 2.5 * width) & ~shapely.dwithin(outline, at, step / 2)], axis=0)
+    if not len(theirs):
+        return Polygon()
+    every, at = np.unique(np.vstack([theirs, points(outline)]), axis=0, return_inverse=True)
+    cells = shapely.get_parts(shapely.voronoi_polygons(shapely.multipoints(every), extend_to=shapely.box(*outline.bounds).buffer(3 * width), ordered=True))
+    cells = shapely.make_valid(cells[np.unique(np.ravel(at)[:len(theirs)])])          # points in regular rows give cells with hair-thin folds
+    return shapely.union_all(cells, grid_size=step / 1000)
+
+
+def with_sea(outline, land, others, width, smallest):
+    """joined_outline's result with a strip of sea along its coasts -> (outline, pieces left out). The strip is `width` wide, bays narrower than that
+    are filled; it has none of `others` (the neighbours' land), and where they are near, it ends half way: the edge leaves the coast where the border
+    does, and runs down the middle of a strait. Pieces with less land than `smallest` (m2) get no sea of their own: they are part of the map where
+    they lie in the sea of the others, else left out."""
+    step, sliver = width / 25, width / 20
+    parts = sorted(polygons(outline), key=lambda p: -p.area)
+    big = [p for i, p in enumerate(parts) if i == 0 or p.intersection(land).area >= smallest]
+    small = parts[len(big):]
+    main = shapely.union_all(big)
+    grown = shapely.buffer(shapely.buffer(shapely.simplify(main, step / 4), 1.5 * width), -0.5 * width)
+    grown = shapely.union_all([Polygon(p.exterior) for p in polygons(grown)])
+    # rocks too small to see would only make dents in the edge
+    others = shapely.union_all([p for p in polygons(others.intersection(shapely.box(*grown.bounds).buffer(2 * width))) if p.area > (width / 10) ** 2])
+    sea = grown.difference(shapely.union_all([main, others]))
+    if not others.is_empty:
+        sea = sea.difference(_nearer_to(others, main, width, step))
+    # two sources never draw a border quite the same: no sea in the cracks between them
+    sea = shapely.buffer(shapely.buffer(sea, -sliver), 1.5 * sliver).intersection(sea)
+    whole = [p for p in polygons(shapely.union_all([main, *polygons(sea)])) if p.intersection(main).area > 0]
+    inside = shapely.union_all(whole)
+    whole = shapely.union_all([*whole, *(p for p in small if p.intersects(inside))])
+    old = shapely.union_all([Polygon(r) for p in big for r in p.interiors])
+    holes = [h for p in polygons(whole) for h in map(Polygon, p.interiors)
+             if h.area < (width / 10) ** 2 or h.area < max(smallest, width ** 2 / 4) and not old.intersects(h.representative_point())]
+    return shapely.union_all([whole, *holes]), [p for p in small if not p.intersects(inside)]
+
+
 def map_outline(land, margin, close, simplify, passes, min_straight, tol, min_part=0.0):
     """land -> (outline, report). margin: from the coast to the outline; close: bays and straits up to twice this wide are bridged;
     simplify, passes: smoothing; min_straight: shortest straight border to follow exactly (0 = none); tol: how far from straight it may be;

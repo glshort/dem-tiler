@@ -1025,6 +1025,21 @@ def test_what_is_up_to_date_is_asked_about(window, generate, monkeypatch):
         assert tile_texts(tab) == [text] and tab.ticked == ["tile_01"]
 
 
+def test_suggested_exaggeration(window, generate):
+    """Told by the check, once there is a DEM; used only when asked for."""
+    tab = generate
+    tab.wait(lambda: tab._check is None)
+    assert tab.heights["factor"] > 0 and tab.heights["text"] in tab.heights_text.text() and tab.fields["VERT_EXAG"].value() == 2
+    tab.heights = {"factor": 12, "text": "12 (some words)"}
+    tab._show_heights()
+    assert "x 12" in tab.heights_text.text() and tab.heights_button.isEnabled() and not window.project.modified
+    tab.heights_button.click()
+    assert window.project.get("VERT_EXAG") == 12 and window.project.modified and not tab.heights_button.isEnabled()
+    tab.heights = None
+    tab._show_heights()
+    assert "Prep tab" in tab.heights_text.text() and tab.heights_button.isHidden()
+
+
 def test_layout_in_the_list(window, generate):
     """Last in the list, not ticked by itself, and not to be had without its outline, which a prep stage makes."""
     tab, project = generate, window.project

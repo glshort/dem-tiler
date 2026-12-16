@@ -45,6 +45,7 @@ from typing import NamedTuple
 ROOT = Path(__file__).resolve().parents[2]   # repository folder
 from tiler.core import common
 from tiler.core.common import LAYOUT, crs_label, file_bytes_id, map_extent_m, utf8_output, vector_id
+from tiler.core import relief
 from tiler.core.config import load_config
 from tiler.core.layout import (BULLNOSE_ANGLE_DEG, bowtie_pockets, key_shapes, load_bowties, _rot_bounds, _rot_cs, _tpl_values, best_plate_angle, bullnose_levels, dual_zone_x,
                                grid_clip_box, load_mount_points, load_outline, mount_circles, template_bed_size, tile_areas, tower_box,
@@ -2921,9 +2922,12 @@ def main(argv=None):
     cfg = load_config(Path(a.config).resolve())
     if a.status:
         tiles, problem = tile_status(cfg)
-        tell(event="status", tiles=[t._asdict() for t in tiles], problem=problem)
+        found = relief.suggest(cfg.DEM_PATH, cfg.SCALE)
+        tell(event="status", tiles=[t._asdict() for t in tiles], problem=problem, heights=found and {"factor": found.factor, "text": found.text})
         for t in tiles:
             info(f"{t.tag}: {t.text}")
+        if found:
+            info(f"VERT_EXAG is {cfg.VERT_EXAG:g}, suggested: {found.text}")
         if problem:
             raise SystemExit(problem)
     else:

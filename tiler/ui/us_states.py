@@ -15,6 +15,7 @@ from tiler.ui.project import ROOT, ProjectError
 # places in the folder all projects share
 OUTLINES = "outlines/us_states/cb_2023_us_state_500k.zip"
 RIVERS = "water/hydrorivers/HydroRIVERS_v10_na_shp.zip"
+COUNTRIES = "outlines/natural_earth/ne_10m_admin_0_countries_lakes.zip"
 HEIGHTS = "elevation/usgs_3dep_1arcsec"
 LAND_COVER = "land_cover/nlcd_2021"
 RIVER_MM2 = 630                    # rivers drawn as lines: those that drain at least this much on the print (judged on Iowa: 2,000 km2 at 1 : 1.78 million)
@@ -70,6 +71,17 @@ common), followed by `- key: value` lines:
 - licence: public domain (US government)
 """
 
+COUNTRIES_BYTES = 5_103_737
+COUNTRIES_ENTRY = f"""## {COUNTRIES}
+- url: https://naciscdn.org/naturalearth/10m/cultural/ne_10m_admin_0_countries_lakes.zip
+- page: https://www.naturalearthdata.com/downloads/10m-cultural-vectors/10m-admin-0-countries/ (without large lakes)
+- what: Natural Earth 1:10 million: countries, without the big lakes
+- used by: OCEAN_NEIGHBOURS: the strip of sea stays off Canada and Mexico
+- licence: public domain
+- size: {COUNTRIES_BYTES}
+- sha256: 3f1596b05b4a19bd97f3a54731497cffbb4dbed4cda494084e73dd6dd3d37264
+"""
+
 
 @cache
 def data():
@@ -79,6 +91,11 @@ def data():
 def names():
     """{code: name}, by name."""
     return {code: s["name"] for code, s in data()["states"].items()}
+
+
+def on_a_coast(states):
+    """Does any of them lie on the sea or a Great Lake?"""
+    return any(data()["states"][s]["coast"] for s in states)
 
 
 def in_words(states):
@@ -96,16 +113,16 @@ def _square_bytes():
     return (data()["nlcd_cell"] // 30) ** 2               # a byte per cell of 30 m
 
 
-def download_bytes(states):
+def download_bytes(states, sea=False):
     dem, nlcd = _pieces(states)
-    return (FIXED_BYTES + sum(data()["dem_bytes"][t] for t in dem) + len(nlcd) * _square_bytes()
+    return (FIXED_BYTES + (COUNTRIES_BYTES if sea else 0) + sum(data()["dem_bytes"][t] for t in dem) + len(nlcd) * _square_bytes()
             + sum(data()["states"][s]["water_bytes"] for s in states))
 
 
-def bytes_here(states):
+def bytes_here(states, sea=False):
     """How much of that another project has brought already."""
     root = shared_folder()
-    return sum(f.about_size for ds in fetch.parse(sources_list("", states)) for f in ds.files if (root / f.path).is_file())
+    return sum(f.about_size for ds in fetch.parse(sources_list("", states, sea)) for f in ds.files if (root / f.path).is_file())
 
 
 def _bounds(states):
@@ -135,11 +152,11 @@ def smallest_river_km2(scale):
     return max(10, int(round(km2, digits)))
 
 
-def sources_list(name, states):
-    """The text of SOURCES.md."""
+def sources_list(name, states, sea=False):
+    """The text of SOURCES.md. sea: with what a strip of sea needs."""
     dem, nlcd = _pieces(states)
     cell, offset = data()["nlcd_cell"], data()["nlcd_offset"]
-    out = [HEAD.format(name=name, states=in_words(states))]
+    out = [HEAD.format(name=name, states=in_words(states))] + ([COUNTRIES_ENTRY] if sea else [])
     for t in dem:
         out.append(f"## {HEIGHTS}/USGS_1_{t}.tif\n- url: {USGS}/Elevation/1/TIFF/current/{t}/USGS_1_{t}.tif\n- about: {data()['dem_bytes'][t]}\n")
     for i, j in nlcd:
@@ -159,8 +176,8 @@ def _water(state):
     return f"water/nhd/NHD_H_{data()['states'][state]['water']}_State_GPKG.zip"
 
 
-def fill(project, states, print_mm):
-    """Set up a new, empty project for these states, and save it."""
+def fill(project, states, print_mm, sea_mm=0):
+    """Set up a new, empty project for these states, and save it. sea_mm: width of a strip of sea along the coasts, 0 = none."""
     states = sorted(states, key=names().get)
     for stage in ("all_veg", "forest", "crops", "water"):
         project.add_stage(stage)
@@ -176,6 +193,8 @@ def fill(project, states, print_mm):
         return project.to_setting(shared_folder() / path)
     codes = ", ".join(f"'{s}'" for s in states)
     prep("ocean_border", OCEAN_MARGIN_MM=0.0, OCEAN_JOIN_ISLANDS_MM=2.0, OCEAN_MIN_PART_MM2=25.0)
+    if sea_mm:
+        prep("ocean_border", OCEAN_SEA_MM=float(sea_mm), OCEAN_NEIGHBOURS=source(COUNTRIES), OCEAN_NEIGHBOURS_WHERE="ADM0_A3 <> 'USA'")
     prep("land_mask", LAND_SOURCE=source(OUTLINES), LAND_WHERE=f"STUSPS IN ({codes})")
     prep("dem", DEM_SOURCES=[source(HEIGHTS)])
     prep("all_veg", ALL_VEG_SOURCE=source(LAND_COVER), ALL_VEG_CLASSES=[52, 71, 95])
@@ -186,7 +205,7 @@ def fill(project, states, print_mm):
          WATER_WHERE="FType IN (390, 436, 460)", WATER_LINES_SOURCE=source(RIVERS),
          WATER_LINES_WHERE=f"UPLAND_SKM >= {smallest_river_km2(rough_scale(states, print_mm))}")
     try:
-        (project.folder / fetch.LIST).write_text(sources_list(project.name, states), encoding="utf-8", newline="\n")
+        (project.folder / fetch.LIST).write_text(sources_list(project.name, states, bool(sea_mm)), encoding="utf-8", newline="\n")
     except OSError as e:
         raise ProjectError(f"The list of sources can't be written: {e}")
     project.save()

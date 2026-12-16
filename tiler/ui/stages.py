@@ -86,12 +86,17 @@ STAGES = (
           "and follows straight land borders exactly. You can change the result by hand. Sizes are on the print.",
           "ocean_border.gpkg", "ocean_border_debug.gpkg",
           (Setting("OCEAN_MARGIN_MM", "Distance from the coast", "number",
-                   "None: the land's own outline is the border (a state, a country without a coast); of the settings below only the next two count then",
+                   "None: the land's own outline is the border (a state, a country without a coast); of the settings below only those that start with Outline count then",
                    "mm", "none, the land's outline"),
            Setting("OCEAN_JOIN_ISLANDS_MM", "Outline: join islands", "number", "Only without a distance from the coast: water up to twice this wide between "
                    "islands, or in a bay, becomes part of the map. Neighbouring land in the same file never does", "mm", "none"),
            Setting("OCEAN_MIN_PART_MM2", "Outline: smallest piece", "number", "Only without a distance from the coast: smaller separate pieces are left out",
                    "mm²", "keep all"),
+           Setting("OCEAN_SEA_MM", "Outline: strip of sea", "number", "Only without a distance from the coast: sea this wide along the coasts. It stops at "
+                   "neighbouring land, and half way to it across a strait", "mm", "none"),
+           Setting("OCEAN_NEIGHBOURS", "Outline: neighbours", "vector", "Land polygons of the neighbouring countries, so the strip of sea stays off them. The "
+                   "rest of the land polygons' own file counts anyway. Optional"),
+           _where("OCEAN_NEIGHBOURS", "SQL filter that leaves out the map's own country, e.g. ADM0_A3 <> 'USA'; empty = everything"),
            Setting("OCEAN_CLOSE_GAPS_MM", "Bridge bays", "number", "Bays and straits up to twice this wide are bridged", "mm", "none"),
            Setting("OCEAN_SMOOTH_MM", "Even out bends below", "number", "Smaller bends in the line disappear", "mm", "none"),
            Setting("OCEAN_SMOOTH_PASSES", "Smoothing passes", "whole", "Each pass rounds the corners and doubles the points", "", "none", maximum=6),

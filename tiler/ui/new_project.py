@@ -29,6 +29,9 @@ class NewProjectDialog(QDialog):
             self.list.addItem(item)
         self.size = QDoubleSpinBox(minimum=10, maximum=100_000, decimals=0, value=300, singleStep=50, suffix=" mm")
         self.size.setToolTip("Length of the map's longer side on the print. It can be changed later.")
+        self.sea = QDoubleSpinBox(minimum=0, maximum=100, decimals=0, value=0, singleStep=5, suffix=" mm", specialValueText="none")
+        self.sea.setToolTip("Width on the print. For states on the sea or a Great Lake: none = the map ends at the shore. The strip stops where a neighbour's\n"
+                            "coast begins. It can be changed later, in the Prep tab (Ocean border).")
         self.about = QLabel()
         self.about.setWordWrap(True)
         self.states_part = QWidget()
@@ -38,6 +41,7 @@ class NewProjectDialog(QDialog):
         column.addWidget(self.list, 1)
         form = QFormLayout()
         form.addRow("Print size", self.size)
+        form.addRow("Strip of sea", self.sea)
         column.addLayout(form)
         column.addWidget(self.about)
 
@@ -66,6 +70,7 @@ class NewProjectDialog(QDialog):
         self.list.itemChanged.connect(self._update)
         self.list.itemActivated.connect(self._toggle)
         self.size.valueChanged.connect(self._update)
+        self.sea.valueChanged.connect(self._update)
         self._kind_changed()
 
     def _kind_changed(self):
@@ -81,6 +86,11 @@ class NewProjectDialog(QDialog):
         items = (self.list.item(i) for i in range(self.list.count()))
         return [i.data(Qt.ItemDataRole.UserRole) for i in items if i.checkState() == Qt.CheckState.Checked]
 
+    @property
+    def sea_mm(self):
+        """Width of the strip of sea; 0 for states without a coast."""
+        return self.sea.value() if self.states and us_states.on_a_coast(self.states) else 0.0
+
     def _toggle(self, item):
         checked = item.checkState() == Qt.CheckState.Checked
         item.setCheckState(Qt.CheckState.Unchecked if checked else Qt.CheckState.Checked)
@@ -93,7 +103,8 @@ class NewProjectDialog(QDialog):
             item.setHidden(not found and item.checkState() != Qt.CheckState.Checked)
 
     def _update(self):
-        states = self.states
+        states, sea = self.states, self.sea_mm
+        self.sea.setEnabled(bool(states) and us_states.on_a_coast(states))
         self.states_part.setVisible(self.kind.currentIndex() == 1)
         if self.name.text() == self._suggested:
             self._suggested = (us_states.in_words(states) if len(states) < 4 else f"{len(states)} states") if states else ""
@@ -102,11 +113,11 @@ class NewProjectDialog(QDialog):
             self.name.blockSignals(False)
         if states:
             scale = float(f"{us_states.rough_scale(states, self.size.value()):.2g}")
-            here = us_states.bytes_here(states)
-            left = max(0, us_states.download_bytes(states) - here)
+            here = us_states.bytes_here(states, sea > 0)
+            left = max(0, us_states.download_bytes(states, sea > 0) - here)
             self.about.setText(f"{len(states)} picked. " + (f"About {size_text(left)} to download" if left else "Nothing to download")
                                + (f" ({size_text(here)} more is here already)" if here and left else "") + f", scale about 1 : {scale:,.0f}. "
-                               "The map ends at the outline.")
+                               + (f"The map ends {sea:g} mm off the coast, and elsewhere at the outline." if sea else "The map ends at the outline."))
         else:
             self.about.setText("Tick one or more. The lower 48 and DC are here: the land cover used ends there.")
         problem = "" if states or self.kind.currentIndex() == 0 else "No state is picked yet."

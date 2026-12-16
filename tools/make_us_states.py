@@ -1,8 +1,9 @@
 """Makes configs/us_states.json: which pieces of the national datasets each state needs (see tiler/ui/us_states.py, which uses it).
 
-  python tools/make_us_states.py sources/outlines/us_states/cb_2023_us_state_500k.zip
+  python tools/make_us_states.py sources/outlines/us_states/cb_2023_us_state_500k.zip sources/outlines/natural_earth/ne_10m_admin_0_countries_lakes.zip
 
-Only needed again when the agencies offer other files. The argument is the Census Bureau's state outlines; the rest is asked from the USGS server."""
+Only needed again when the agencies offer other files. The arguments are the Census Bureau's state outlines and Natural Earth's countries without the big
+lakes; the rest is asked from the USGS server."""
 import json
 import re
 import sys
@@ -45,12 +46,23 @@ def squares(geometry, size, offset=0):
     return [c for c, hit in zip(cells, shapely.intersects(geometry, boxes)) if hit]
 
 
+def on_a_coast(states, countries):
+    """{code: whether it has a shore, on the sea or a Great Lake}: more than 8 km of its outline are 5 km or more from any other land."""
+    flat = states.to_crs(5070)
+    abroad = gpd.read_file(countries, where="ADM0_A3 IN ('CAN', 'MEX')").clip((-130, 20, -60, 55)).to_crs(5070).union_all()
+    out = {}
+    for s in flat.itertuples():
+        others = shapely.union_all([*flat.geometry[(flat.STUSPS != s.STUSPS) & flat.intersects(s.geometry.buffer(20_000))], abroad])
+        out[s.STUSPS] = bool(s.geometry.boundary.difference(others.buffer(5_000)).length > 8_000)
+    return out
+
+
 def main():
     states = gpd.read_file(sys.argv[1])
     states = states[~states.STUSPS.isin(NOT_COVERED)].sort_values("NAME")
     tiles = {m[1]: n for k, n in listing(DEM).items() if (m := re.search(r"/(n\d\dw\d\d\d)/USGS_1_\1\.tif$", k))}
     water = {m[1]: n for k, n in listing(NHD).items() if (m := re.search(r"/NHD_H_(\w+)_State_GPKG\.zip$", k))}
-    out, used = {}, set()
+    coast, out, used = on_a_coast(states, sys.argv[2]), {}, set()
     for s, near in zip(states.itertuples(), states.geometry.to_crs(5070).buffer(5000)):
         wanted = [f"n{j + 1:02d}w{-i:03d}" for i, j in squares(s.geometry.buffer(0.02), 1)]           # named after their north-west corner
         land = {f"n{j + 1:02d}w{-i:03d}" for i, j in squares(s.geometry, 1)}
@@ -59,7 +71,7 @@ def main():
         dem = sorted(t for t in wanted if t in tiles)
         used |= set(dem)
         name = s.NAME.replace(" ", "_")
-        out[s.STUSPS] = {"name": s.NAME, "bounds": [round(v, 3) for v in s.geometry.bounds], "water": name, "water_bytes": water[name],
+        out[s.STUSPS] = {"name": s.NAME, "bounds": [round(v, 3) for v in s.geometry.bounds], "water": name, "water_bytes": water[name], "coast": coast[s.STUSPS],
                          "dem": dem, "nlcd": squares(near, CELL, OFFSET)}
     data = {"nlcd_cell": CELL, "nlcd_offset": OFFSET, "dem_bytes": {t: tiles[t] for t in sorted(used)}, "states": out}
     text = json.dumps(data, indent=1)

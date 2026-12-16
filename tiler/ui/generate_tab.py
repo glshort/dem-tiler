@@ -179,7 +179,7 @@ class GenerateTab(QWidget):
     # ---------------------------------------------------------------- project
     def show_project(self, project):
         self.stop()
-        self.project, self.tiles, self.problem, self._stale = project, {}, "", True
+        self.project, self.tiles, self.problem, self._stale, self.heights = project, {}, "", True, None
         self.log.clear()
         self._fill_list()
         self._show_settings()
@@ -217,6 +217,16 @@ class GenerateTab(QWidget):
             field.setToolTip("How much higher the mountains are than at the true scale")
             field.valueChanged.connect(lambda v: self._set("VERT_EXAG", v, "terrain"))
             form.addRow("Vertical exaggeration", field)
+            self.heights_text, self.heights_button = QLabel(), QPushButton("Use")
+            self.heights_text.setWordWrap(True)
+            self.heights_text.setToolTip("Worked out from the heights on the map and its scale")
+            self.heights_button.clicked.connect(lambda: self.fields["VERT_EXAG"].setValue(self.heights["factor"]))
+            field.valueChanged.connect(self._show_heights)
+            line = QHBoxLayout()
+            line.addWidget(self.heights_text, 1)
+            line.addWidget(self.heights_button)
+            form.addRow("", line)
+            self._show_heights()
             for key, section, text, tip in SWITCHES:
                 value = p.get(key)
                 box = self.fields[key] = QCheckBox(text)
@@ -272,6 +282,13 @@ class GenerateTab(QWidget):
             self.at_once.setValue(workers if isinstance(workers, int) else 1)
             self._filling = False
         self.panel.setWidget(page)
+
+    def _show_heights(self):
+        """The exaggeration that suits the map, once its heights are there."""
+        if self.project:
+            self.heights_text.setText(f"Suggested: x {self.heights['text']}" if self.heights else "A suggestion comes here once the DEM is made in the Prep tab.")
+            self.heights_button.setVisible(bool(self.heights))
+            self.heights_button.setEnabled(bool(self.heights) and self.fields["VERT_EXAG"].value() != self.heights["factor"])
 
     def _switched(self, key, on, section):
         self._set(key, on, section)
@@ -458,7 +475,8 @@ class GenerateTab(QWidget):
                 now = [self.tiles[tag].get(k) for k in ("state", "text", "sig")]
                 if now[0] in TO_BUILD and failed[tag] in (None, now):           # None: the first check after the error
                     self.tiles[tag] |= {"state": "failed", "text": "error: see below", "seen": now}
-            self.problem, self._told = event["problem"], True
+            self.problem, self._told, self.heights = event["problem"], True, event.get("heights")
+            self._show_heights()
             self._fill_list()
 
     def _check_ended(self, ok):

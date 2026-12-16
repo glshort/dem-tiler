@@ -49,7 +49,8 @@ except ModuleNotFoundError:        # Python < 3.11: pip install tomli
 
 ROOT = Path(__file__).resolve().parents[2]   # repository folder
 from tiler.core.coast import ease_coast
-from tiler.core.outline import joined_outline, map_outline
+from tiler.core import relief
+from tiler.core.outline import joined_outline, map_outline, with_sea
 from tiler.core.tile_grid import largest_tile_mm, make_grid
 from tiler.core.config import load_config as load_tiler_config
 from tiler.core.layout import EDGE_TOL_MM, Bowtie, bowtie_pockets, grid_clip_box, load_bowties, load_outline, place_bowties
@@ -79,13 +80,13 @@ _OPTIONAL_STAGES = {"ocean_border": ("OCEAN_MARGIN_MM", "OCEAN_CLOSE_GAPS_MM", "
                     "forest": tuple(f"FOREST_{k}" for k in _COVER_NEEDED),
                     "ice": ("ICE_SOURCE",),
                     "water": ("WATER_SOURCE",)}
-_OPTIONAL = ("VERBOSE", "OCEAN_JOIN_ISLANDS_MM", "OCEAN_MIN_PART_MM2", "OCEAN_EDITS", "LAND_SOURCE_LAYER", "LAND_WHERE", "LAND_EDITS", "UNMAPPED_SOURCE_LAYER", "UNMAPPED_WHERE", "UNMAPPED_EASE_RATIO", "UNMAPPED_EASE_MAX_M",
+_OPTIONAL = ("VERBOSE", "OCEAN_JOIN_ISLANDS_MM", "OCEAN_MIN_PART_MM2", "OCEAN_SEA_MM", "OCEAN_NEIGHBOURS", "OCEAN_NEIGHBOURS_WHERE", "OCEAN_EDITS", "LAND_SOURCE_LAYER", "LAND_WHERE", "LAND_EDITS", "UNMAPPED_SOURCE_LAYER", "UNMAPPED_WHERE", "UNMAPPED_EASE_RATIO", "UNMAPPED_EASE_MAX_M",
              "UNMAPPED_EDITS", "DEM_RES_M",
              "ALL_VEG_EDITS", "CROPS_EDITS", "FOREST_EDITS", "ICE_SOURCE_LAYER", "ICE_EDITS",
              "WATER_SOURCE_LAYER", "WATER_WHERE", "WATER_JOIN_BY", "WATER_EDITS",
              "WATER_LINES_SOURCE", "WATER_LINES_SOURCE_LAYER", "WATER_LINES_WHERE",
              "BOWTIE_SMALLER_SIZES", "BOWTIE_TWO_FROM_WIDTHS", "BOWTIE_TWO_INSET", *print_sizes.KEYS)
-_PATH_KEYS = ("BUILD_CONFIG", "INTERIM_FOLDER", "OCEAN_EDITS", "LAND_SOURCE", "LAND_EDITS", "UNMAPPED_SOURCE", "UNMAPPED_EDITS",
+_PATH_KEYS = ("BUILD_CONFIG", "INTERIM_FOLDER", "OCEAN_NEIGHBOURS", "OCEAN_EDITS", "LAND_SOURCE", "LAND_EDITS", "UNMAPPED_SOURCE", "UNMAPPED_EDITS",
               "ALL_VEG_SOURCE", "ALL_VEG_EDITS", "CROPS_SOURCE", "CROPS_EDITS", "FOREST_SOURCE", "FOREST_EDITS", "ICE_SOURCE", "ICE_EDITS",
               "WATER_LINES_SOURCE", "WATER_EDITS")
 _PATH_LIST_KEYS = ("DEM_SOURCES",)
@@ -711,6 +712,29 @@ def need_own_path(C, key, out, section):
                          f"the interim folder, or remove [{section}] from the prep config")
 
 
+def sea_strip_mm(C):
+    """Width of the strip of sea along the land's own outline; with a distance from the coast there is sea anyway."""
+    return (C["OCEAN_SEA_MM"] or 0) if not C["OCEAN_MARGIN_MM"] else 0
+
+
+def read_neighbours(C, land, reach):
+    """Land that isn't the map's, up to `reach` (m) around it: the rest of LAND_SOURCE, and OCEAN_NEIGHBOURS."""
+    crs, area, found = C["CRS"], shapely.box(*land.bounds).buffer(reach, join_style="mitre"), []
+    if C["LAND_WHERE"]:
+        found.append(read_union(source_path(C, "LAND_SOURCE"), crs, C["LAND_SOURCE_LAYER"], f"NOT ({C['LAND_WHERE']})", touching=area)[0])
+    if sea_strip_mm(C) and C["OCEAN_NEIGHBOURS"]:
+        path = source_path(C, "OCEAN_NEIGHBOURS")
+        own = gpd.read_file(path, rows=1).crs
+        if own is None:
+            raise SystemExit(f"{path} has no CRS; set one in QGIS (Layer Properties -> Source) and save again")
+        # cut out in the file's own projection: a whole world doesn't survive being reprojected to a map of one state
+        window = gpd.GeoSeries([shapely.segmentize(area.buffer(reach), reach)], crs=crs).to_crs(own).iloc[0]
+        gdf = gpd.read_file(path, bbox=window.bounds, **({"where": C["OCEAN_NEIGHBOURS_WHERE"]} if C["OCEAN_NEIGHBOURS_WHERE"] else {}))
+        cut = shapely.intersection(shapely.make_valid(np.array(gdf.geometry.values, dtype=object)), shapely.box(*window.bounds))
+        found.append(polys_only(shapely.union_all(shapely.make_valid(gpd.GeoSeries(cut, crs=own).to_crs(crs).values))))
+    return polys_only(shapely.union_all(found)) if found else Polygon()
+
+
 def plan_ocean(C, create=False):
     out = Path(C["INTERIM_FOLDER"]) / "ocean_border.gpkg"
     need_own_path(C, "OCEAN_PATH", out, "ocean_border")
@@ -722,11 +746,19 @@ def plan_ocean(C, create=False):
     if not C["FIXED_SCALE"] and C["PRINT_SIZE_MM"] <= 2 * C["OCEAN_MARGIN_MM"]:
         raise SystemExit("config: PRINT_SIZE_MM must be more than twice OCEAN_MARGIN_MM")
     params = {k: C[k] for k in (*keys, "LAND_SOURCE_LAYER", "PRINT_SIZE_MM", "PRINT_SIZE_AXIS", "FIXED_SCALE", "CRS_WKT")} | _land_where(C)
-    extra = ("OCEAN_JOIN_ISLANDS_MM", "OCEAN_MIN_PART_MM2")
+    extra = ("OCEAN_JOIN_ISLANDS_MM", "OCEAN_MIN_PART_MM2", "OCEAN_SEA_MM")
     need_numbers(C, [k for k in extra if C[k] is not None])
     params |= {k: C[k] for k in extra if C[k] and not C["OCEAN_MARGIN_MM"]}          # only when used: borders made before these came stay up to date
+    raw = [C["LAND_SOURCE"]]
+    if sea_strip_mm(C):
+        if not C["FIXED_SCALE"] and C["PRINT_SIZE_MM"] <= 2 * C["OCEAN_SEA_MM"]:
+            raise SystemExit("config: PRINT_SIZE_MM must be more than twice OCEAN_SEA_MM")
+        if C["OCEAN_NEIGHBOURS"]:
+            need_source(C, "OCEAN_NEIGHBOURS")
+            raw.append(C["OCEAN_NEIGHBOURS"])
+            params["OCEAN_NEIGHBOURS_WHERE"] = C["OCEAN_NEIGHBOURS_WHERE"]
     params["edits"] = edits_id(C, "OCEAN_EDITS", create)
-    return Plan(stage_signature("ocean_border", OCEAN_VERSION, params, [C["LAND_SOURCE"]]), out, [out.with_name("ocean_border_debug.gpkg")])
+    return Plan(stage_signature("ocean_border", OCEAN_VERSION, params, raw), out, [out.with_name("ocean_border_debug.gpkg")])
 
 
 def stage_ocean(C, force):
@@ -755,12 +787,21 @@ def stage_ocean(C, force):
         scale = scale_of(land)
         if C["OCEAN_MARGIN_MM"] == 0:                     # the land's own outline (a state, a country without a coast): all of it, as it is
             line, report = land, {"straight": [], "dropped": []}
-            join, smallest = (C["OCEAN_JOIN_ISLANDS_MM"] or 0) * scale / 1e3, (C["OCEAN_MIN_PART_MM2"] or 0) * (scale / 1e3) ** 2
-            if join or smallest:
-                others = Polygon()
-                if join and C["LAND_WHERE"]:              # the rest of the file: land of the neighbours, not water to bridge
-                    others, _ = read_union(source_path(C, "LAND_SOURCE"), crs, C["LAND_SOURCE_LAYER"], f"NOT ({C['LAND_WHERE']})", touching=land)
-                line, report["dropped"] = joined_outline(land, others, join, smallest)
+            sea = sea_strip_mm(C)
+            others = None
+            for _ in range(5 if sea else 1):              # again with a strip of sea: the same print size then covers more
+                line, mm = land, scale / 1000.0
+                join, smallest = (C["OCEAN_JOIN_ISLANDS_MM"] or 0) * mm, (C["OCEAN_MIN_PART_MM2"] or 0) * mm ** 2
+                if others is None:                        # land of the neighbours, not water to bridge
+                    others = read_neighbours(C, land, 4 * sea * mm) if join or sea else Polygon()
+                if join or smallest:
+                    line, report["dropped"] = joined_outline(land, others, join, 0 if sea else smallest)
+                if not sea:
+                    break
+                line, report["dropped"] = with_sea(line, land, others, sea * mm, smallest)
+                before, scale = scale, scale_of(line)
+                if abs(scale / before - 1) < 0.001:
+                    break
         for _ in range(3 if C["OCEAN_MARGIN_MM"] else 0):                                # again when far-off land is left out: the same print size then covers less
             mm = scale / 1000.0
             line, report = map_outline(land, C["OCEAN_MARGIN_MM"] * mm, C["OCEAN_CLOSE_GAPS_MM"] * mm, C["OCEAN_SMOOTH_MM"] * mm,
@@ -776,7 +817,7 @@ def stage_ocean(C, force):
         write_layers(dbg, {"left_out": parts_gdf(report["dropped"], crs), "straight_edges": straight, "edits_added": parts_gdf(shapely.get_parts(added), crs),
                            "edits_removed": parts_gdf(shapely.get_parts(removed), crs)}, crs)
     info(f"  {len(parts)} outline{'s' if len(parts) != 1 else ''}, {line.area / 1e6:,.0f} km2, "
-         + (f"about {C['OCEAN_MARGIN_MM'] * scale / 1e6:,.0f} km off the coast" if C["OCEAN_MARGIN_MM"] else "the land's own outline")
+         + (f"about {C['OCEAN_MARGIN_MM'] * scale / 1e6:,.0f} km off the coast" if C["OCEAN_MARGIN_MM"] else "the land's own outline" + (f" and {sea_strip_mm(C) * scale / 1e6:,.0f} km of sea along its coasts" if sea_strip_mm(C) else ""))
          + edits_note(added, removed))
     for g in report["straight"]:
         x0, y0, x1, y1 = g.bounds
@@ -1144,6 +1185,8 @@ def stage_dem(C, force):
              f"DEM_FILL_MAX_DIST_KM from any data (see the still_empty layer in {dbg.name}); add a source that covers them "
              f"or raise DEM_FILL_MAX_DIST_KM")
     stage_done(C, "dem", plan)
+    if found := relief.suggest(out, C["SCALE"]):
+        info(f"  suggested VERT_EXAG: {found.text} (project.toml has {C['BUILD'].get('VERT_EXAG')})")
 
 
 # ---------------------------------------------------------------- stages 4 and 5: vegetation (land cover classes -> smooth outlines)
