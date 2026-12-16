@@ -1,15 +1,14 @@
 """A vertical exaggeration that suits the map: hills that can be seen and felt, without mountains like needles.
 
-It goes by how high the land would be on the print at the true scale, and by two maps set by hand: Alaska at 1 : 1.86 million gets x 4, Iowa at
-1 : 1.78 million x 20. That makes 4.9 and 3.1 mm between their low and their high ground: flat land is raised more, but stays the flatter one."""
+The one map it is judged on is Alaska at 1 : 1.86 million, where x 4 was chosen by eye: 4.9 mm between its low and its high ground. Every other map
+gets the same height on the print, whatever its scale and size. With more maps judged by eye, this can become a better rule."""
 import math
 from typing import NamedTuple
 
 import numpy as np
 import rasterio
 
-ALASKA, IOWA = (1.224, 4.0), (0.153, 20.0)          # (mm between low and high ground at the true scale, exaggeration); low, high: 1st, 99th percentile
-POWER = math.log(IOWA[1] / ALASKA[1]) / math.log(ALASKA[0] / IOWA[0])          # 0.77; 1 would give every map the same height
+RELIEF_MM = 4.9                    # wanted between the low and the high ground (1st and 99th percentile of the land's heights): Alaska's at x 4
 HIGHEST_MM = 15.0                  # the highest point stays below this, above the sea: a lone peak, or a high plateau on a thick slab
 STEPS = (1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 40, 50)          # beyond 50, flat land is mostly noise and road banks
 CELLS = 2_000_000                  # enough to judge by
@@ -41,6 +40,5 @@ def suggest(dem_path, scale):
     if relief <= 0:
         return None
     wanted = [s for s in STEPS if s * highest <= HIGHEST_MM] or STEPS[:1]
-    ideal = ALASKA[1] * (ALASKA[0] / relief) ** POWER
-    factor = min(wanted, key=lambda s: abs(math.log(s / ideal)))
+    factor = min(wanted, key=lambda s: abs(math.log(s * relief / RELIEF_MM)))
     return Suggestion(factor, factor * relief, factor * highest)
