@@ -1213,3 +1213,16 @@ def test_the_app_starts_without_a_console():
             "try:\n    import tiler.ui.__main__, tiler.ui.main_window\nexcept BaseException as e:\n    out.write(repr(e)); sys.exit(1)")
     run = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True)
     assert run.returncode == 0, run.stderr
+
+
+def test_show_all_layers(window, generate):
+    """Every layer the project has is switched on and drawn; those it doesn't use stay off."""
+    tab, view = generate, generate.preview
+    off = {name for name, box in view.boxes.items() if not box.isEnabled()}
+    assert "crops" in off and not view.boxes["forest"].isChecked()
+    view.all_button.click()
+    tab.wait(lambda: not view.busy)
+    there = set(view.boxes) - off
+    assert all(view.boxes[n].isChecked() and view.items[n].isVisible() for n in there) and not view.boxes["crops"].isChecked()
+    fit, every = view.fit_button.geometry(), view.all_button.geometry()
+    assert every.top() >= fit.bottom() and (every.left(), every.width()) == (fit.left(), fit.width())

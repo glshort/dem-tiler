@@ -489,9 +489,15 @@ class Preview(QWidget):
             rows[0 if layer.shown else 1].addWidget(box)
         self.fit_button = QPushButton("Zoom to fit")
         self.fit_button.clicked.connect(self.view.fit)
+        self.all_button = QPushButton("Show all")
+        self.all_button.setToolTip("Switch on every layer this project has")
+        self.all_button.clicked.connect(self.show_all)
+        width = max(b.sizeHint().width() for b in (self.fit_button, self.all_button))
         for row in rows:
             row.addStretch(1)
-        rows[0].addWidget(self.fit_button)
+        for row, button in zip(rows, (self.fit_button, self.all_button)):
+            button.setFixedWidth(width)
+            row.addWidget(button)
         self.note = QLabel(self.view)                               # over the map's lower edge: below it, the map would jump whenever it comes or goes
         self.note.setWordWrap(True)
         self.note.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
@@ -511,6 +517,14 @@ class Preview(QWidget):
         self.to_make, self.making = set(), set()
         for layer in LAYERS:
             self._drop(layer.name)
+        self.refresh()
+
+    def show_all(self):
+        for box in self.boxes.values():
+            if box.isEnabled():                                     # not those the project doesn't use
+                box.blockSignals(True)                              # one refresh for all of them
+                box.setChecked(True)
+                box.blockSignals(False)
         self.refresh()
 
     def refresh(self):
