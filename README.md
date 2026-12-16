@@ -28,8 +28,10 @@ Then, on every system:
 
 ```
 python -m pip install -r requirements.txt
-python -m pytest
+python -m pytest -n auto --dist worksteal
 ```
+
+`-n auto` runs the tests side by side, one per processor thread; a number instead of `auto` sets how many, and without it they run one by one.
 
 `.venv` is not in git and cannot be moved or copied; recreate it with the lines above. `environment.yml` is an optional conda
 alternative (not tested).

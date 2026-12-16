@@ -271,7 +271,8 @@ def test_bad_vegetation_settings(tmp_path, key, value):
 
 
 def test_command_line_with_workers(tmp_path):
-    cfg, _ = project(tmp_path, n_workers=2)
+    """With colour borders as fine as in a real project; most other tests have coarser ones, to save time."""
+    cfg, _ = project(tmp_path, n_workers=2, fine_paint=True)
     out = run("tiler.core.build_tiles", cfg)
     assert "4 built" in out and "FAILED" not in out and "NOT WATERTIGHT" not in out, out
     tiles = contents(tmp_path / "tiles")
@@ -291,6 +292,18 @@ def test_every_optional_feature(tmp_path, capsys):
     build(load_config(cfg))
     assert "4 already built" in capsys.readouterr().out
     assert contents(tmp_path / "tiles") == first
+
+
+def test_fine_colour_borders(tmp_path):
+    """A tile with every feature, as fine as in a real project: more paint than with coarse borders, on the same mesh."""
+    models = []
+    for fine in (False, True):
+        cfg, _ = project(tmp_path / str(fine), variant="full", fine_paint=fine)
+        out = run("tiler.core.build_tiles", cfg, "--tiles", "4")
+        assert "1 built" in out and "FAILED" not in out and "WARNING" not in out, out
+        models.append(contents(tmp_path / str(fine) / "tiles")["tile_04.3mf"]["3D/3dmodel.model"])
+    coarse, fine = ([sum(map(len, re.findall(rb'paint_color="(\w+)"', m))), re.findall(rb"<vertex [^>]*>", m)] for m in models)
+    assert fine[0] > 2 * coarse[0] > 0 and fine[1] == coarse[1]
 
 
 def test_layout(tmp_path, capsys):
@@ -593,7 +606,7 @@ def alive(pid):
 
 def test_workers_end_with_the_main_process(tmp_path):
     """Stopped in any way, even killed: the workers don't go on by themselves."""
-    cfg, _ = project(tmp_path, n_workers=2, variant="full")             # its tile 2 takes minutes
+    cfg, _ = project(tmp_path, n_workers=2, variant="full")             # its tile 2 takes a while
     p = subprocess.Popen([sys.executable, "-m", "tiler.core.build_tiles", str(cfg), "--tiles", "2", "4", "--events"], cwd=ROOT, stdout=subprocess.PIPE,
                          text=True, encoding="utf-8")
     pids, at_work = [], set()

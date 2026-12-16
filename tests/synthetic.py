@@ -102,9 +102,10 @@ def land_cover(path):
         dst.write(a, 1)
 
 
-def make_project(folder, n_workers=1, variant="basic", overrides=None):
+def make_project(folder, n_workers=1, variant="basic", overrides=None, fine_paint=False):
     """Write sources, masks, project.toml and prep.toml into `folder`; returns (build config, prep config).
-    overrides: {section: {key: value}} on top of the variant."""
+    overrides: {section: {key: value}} on top of the variant. fine_paint: colour borders as fine as in a real project, which takes most of
+    the time of a build (3 to 4 times as long); without it 0.2 mm."""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     cx, cy = CENTRE
@@ -146,6 +147,8 @@ def make_project(folder, n_workers=1, variant="basic", overrides=None):
         FOREST_PATH="forest.gpkg", SURFACE_WATER_PATH="water.gpkg", SURFACE_ICE_PATH="ice.gpkg")
     cfg["print"].update(CRS=CRS, PRINT_SIZE_MM=80.0)
     cfg["performance"]["N_WORKERS"] = n_workers
+    if not fine_paint:
+        cfg["paint"]["PAINT_LEAF_MM"] = 0.2
     for changes in (VARIANTS[variant], overrides or {}):
         for section, values in changes.items():
             owner = {k: s for s, table in cfg.items() for k in table}        # a key keeps the section the defaults have it in

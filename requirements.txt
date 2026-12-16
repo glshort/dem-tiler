@@ -35,3 +35,4 @@ tomlkit==0.15.3
 
 # tests
 pytest==9.2.0
+pytest-xdist==3.9.0            # tests side by side
