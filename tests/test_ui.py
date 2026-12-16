@@ -371,7 +371,7 @@ def test_queue_runs_side_by_side_in_the_right_order(queue):
     tab = queue
     tab.run()
     tab.wait(lambda: tab.running)
-    assert tab.going() == {"ocean_border"} and tab.items["dem"].text(1) == "In the queue, after Ocean border and Land mask and Unmapped land"
+    assert tab.going() == {"ocean_border"} and tab.items["dem"].text(1) == "Queued pending Ocean border, Land mask, Unmapped land"
     tab.end("ocean_border")
     assert tab.going() == {"land_mask", "tile_grid", "layout_border"}
     tab.end("layout_border")
@@ -397,7 +397,7 @@ def test_an_error_only_stops_what_depends_on_it(queue):
         tab.end(name)
     tab.end("unmapped", ok=False)
     assert "dem" not in tab._queue and tab.going() == {"tile_grid", "all_veg", "crops", "forest", "ice", "water", "layout_border"} and "DEM is left out" in tab.log.toPlainText()
-    assert "Stopped by an error" in tab.items["unmapped"].text(1)
+    assert tab.items["unmapped"].text(1) == "Error: see below" and tab.items["dem"].text(1) == "Blocked: Unmapped land"
     tab.run("unmapped")                                              # it can be tried again
     tab.run("dem")
     assert "unmapped" in tab.going() and set(tab._queue) == {"dem", "mount_points"} and tab._failed == []

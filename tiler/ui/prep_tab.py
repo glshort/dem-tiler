@@ -513,7 +513,7 @@ class PrepTab(QWidget):
             elif s.name in self._queue:
                 first = [b.label for b in STAGES if b.name in BEFORE[s.name] and (b.name in self._runs or b.name in self._queue)]
                 first += [b.label for b in STAGES if b.name in self._runs and s.name in BEFORE[b.name]]         # they read its old result
-                state, text = "waiting", f"in the queue, after {' and '.join(first)}" if first else "in the queue"
+                state, text = "waiting", f"queued pending {', '.join(first)}" if first else "queued"
             elif status is None or status["state"] == "off":
                 state, text = None, "checking..." if self._check else "not known"
             else:
@@ -572,7 +572,7 @@ class PrepTab(QWidget):
         if "run" in self.buttons:
             current = self.status.get(self.stage.name, {}).get("state") == "current"
             name = self.stage.name
-            self.buttons["run"].setText("In the queue" if name in self._queue else "Start again" if name in self._runs else "Run again" if current else "Run this stage")
+            self.buttons["run"].setText("Queued" if name in self._queue else "Start again" if name in self._runs else "Run again" if current else "Run this stage")
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -812,11 +812,11 @@ class PrepTab(QWidget):
             self._mark_after_queue(name)
         else:
             self._failed.append(name)
-            self.status[name] = {**self.status[name], "state": "outdated", "text": "stopped by an error, see below"}
+            self.status[name] = {**self.status[name], "state": "outdated", "text": "error: see below"}
             dropped = [s.name for s in STAGES if s.name in self._queue and name in BEFORE[s.name]]
             for d in dropped:
                 del self._queue[d]
-                self.status[d] = {**self.status[d], "text": f"left out: no new {BY_NAME[name].label}"}
+                self.status[d] = {**self.status[d], "text": f"blocked: {BY_NAME[name].label}"}
                 self._say(f"{BY_NAME[d].label} is left out: it needs {BY_NAME[name].label}\n")
             ended += dropped
         self.preview.stages_end(ended)
