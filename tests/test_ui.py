@@ -1025,9 +1025,16 @@ def test_layout_in_the_list(window, generate):
     assert window.save()
     tab.check()
     tab.wait(tab.idle)
-    assert tab.items["layout"].isDisabled() and "Layout border" in tab.items["layout"].text(1) and tab.ticked == []
+    assert "layout" not in tab.items and len(tab.items) == 4 and tab.ticked == []          # not in the list without its prep stage
     tab.all_button.click()
-    assert "layout" not in tab.ticked
+    assert tab.build_button.text() == "Build 4 tiles"
+    project.set("OVERHANG_PATH", "gone.gpkg")
+    assert window.save()
+    tab.check()
+    tab.wait(tab.idle)
+    assert tab.items["layout"].isDisabled() and "OVERHANG_PATH not found" in tab.items["layout"].text(1) and "layout" not in tab.ticked
+    project.set("OVERHANG_PATH", "")
+    assert window.save()
 
     window.tabs.setCurrentWidget(window.prep_tab)
     select(window.prep_tab, "layout_border")

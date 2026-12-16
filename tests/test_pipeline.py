@@ -320,7 +320,7 @@ def test_layout(tmp_path, capsys):
     assert state()[2] == "current" and path.read_bytes() != old
     key = re.search(r"(?m)^OVERHANG_PATH.*\n", text)[0]
     cfg.write_text(text.replace(key, ""), encoding="utf-8")
-    assert state()[2] == "unavailable"
+    assert state()[2] == "off"
     with pytest.raises(SystemExit, match="layout_border"):
         build(load_config(cfg), tiles=[LAYOUT])
 

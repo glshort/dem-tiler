@@ -2327,11 +2327,13 @@ def layout_signature(cfg):
 
 
 def _layout_status(cfg, record):
-    """(state, text, fingerprint) of the layout templates; unavailable = its files aren't there."""
+    """(state, text, fingerprint) of the layout templates; off = it has no outline, so it isn't wanted; unavailable = its files aren't there."""
+    if not cfg.OVERHANG_PATH:
+        return "off", "not used: it needs the prep stage layout_border", None
     try:
         layout_files(cfg)
     except SystemExit as e:
-        return "unavailable", str(e) if cfg.OVERHANG_PATH else "needs the Layout border: add that stage in the Prep tab", None
+        return "unavailable", str(e), None
     sig = layout_signature(cfg)
     return *_tile_state(cfg, record, LAYOUT, sig, None), sig
 
@@ -2340,7 +2342,7 @@ class TileStatus(NamedTuple):
     tag: str                       # name of its file, without the ending
     label: str                     # its name in the grid
     state: str                     # new, current, empty (nothing to build), outdated, refit (only has to be put on its plate again), unknown,
-                                   # or unavailable (the layout, without an outline)
+                                   # or, only the layout: off (not used), unavailable (its files aren't there)
     text: str
     sig: str | None                # fingerprint of what it would be built from now; None if that isn't known
 

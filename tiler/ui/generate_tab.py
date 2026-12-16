@@ -454,7 +454,8 @@ class GenerateTab(QWidget):
         if event["event"] == "status":
             failed = {tag: t.get("seen") for tag, t in self.tiles.items() if t["state"] == "failed"}
             kept = {tag: t.get("warnings", []) for tag, t in self.tiles.items()}
-            self.tiles = {t["tag"]: {**t, "warnings": kept.get(t["tag"], []) if t["state"] == "current" else []} for t in event["tiles"]}
+            self.tiles = {t["tag"]: {**t, "warnings": kept.get(t["tag"], []) if t["state"] == "current" else []} for t in event["tiles"]
+                          if t["state"] != "off"}                   # no layout without the prep stage for its outline
             for tag in failed.keys() & self.tiles.keys():           # said until it is built, or its settings or input files change
                 now = [self.tiles[tag].get(k) for k in ("state", "text", "sig")]
                 if now[0] in TO_BUILD and failed[tag] in (None, now):           # None: the first check after the error
