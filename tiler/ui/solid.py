@@ -101,9 +101,10 @@ def _quads(a, b, c, d):
 
 
 def lines(tile):
-    """The other tiles, along the top and the bottom of their base: n x NUMBERS, two rows each."""
+    """The other tiles, along the top and the bottom of their base, and down where seams end: n x NUMBERS, two rows each."""
     x, y = tile.others[..., 0].ravel(), tile.others[..., 1].ravel()
-    return np.concatenate([_corners(x, y, z, material=LINE) for z in (tile.base_mm, 0.0)])
+    (a, b), (bottom, top) = np.repeat(tile.posts, 2, axis=0).T, (0.0, tile.base_mm)
+    return np.concatenate([*(_corners(x, y, z, material=LINE) for z in (top, bottom)), _corners(a, b, np.tile([bottom, top], len(tile.posts)), material=LINE)])
 
 
 def _outward(edge):
@@ -310,15 +311,6 @@ class SolidView(QWidget):
             self.target = QVector3D(*(right * shift[0] + up * shift[1] + near * down))
             self.away = 1.04 * max(away) - down
         self._changed()
-
-    def from_above(self):
-        self.turned, self.up = 0.0, 90.0
-        self.fit()
-
-    def from_below(self):
-        """As if turned over sideways, with the number upright."""
-        self.turned, self.up = (180.0 - (self.tile.back_turn if self.tile else 0.0)) % 360, -90.0
-        self.fit()
 
     def _plane(self):
         return self.tile.base_mm if self.up >= 0 else 0.0

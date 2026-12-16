@@ -138,21 +138,6 @@ def test_pockets_are_open_at_the_side(project):
     assert np.hypot(*(sides[:, 1] - sides[:, 0]).T).sum() == pytest.approx(tile.length - np.hypot(*(over[0, 1] - over[0, 0])[:2]), abs=0.01)
 
 
-def test_the_number_is_upright_from_below(project):
-    """Its lower left corner, as read from the back, is at the lower left of the picture; the arrow points the way the map's north does."""
-    solid = pytest.importorskip("tiler.ui.solid")
-    tile = read_tile(load_config(project), "3")._replace(back_turn=30.0)
-    class Seen:
-        turned = up = 0.0
-        fit = lambda self: None
-    seen = Seen()
-    seen.tile = tile
-    solid.SolidView.from_below(seen)
-    right, up, near = (v.toTuple() for v in solid.SolidView._axes(seen))
-    a = np.radians(30.0)
-    assert up == pytest.approx((np.sin(a), np.cos(a), 0), abs=1e-5) and right == pytest.approx((-np.cos(a), np.sin(a), 0), abs=1e-5) and near == pytest.approx((0, 0, -1), abs=1e-5)
-
-
 def test_drawn_by_the_graphics_card(project, tmp_path):
     """In a process of its own, with the system's real screen: the other tests run without one."""
     tile_preview.save(read_tile(load_config(project), "4"), tmp_path / "t.npz")
@@ -169,7 +154,8 @@ if not v.start():
 tile = tile_preview.load(sys.argv[1])
 colours = {m: (40 * i % 256, 90, 250 - 25 * i) for i, m in enumerate(tile_preview.MATERIALS)}
 v.show_tile(tile, colours, 2.0)
-v.from_above()
+v.turned, v.up = 0.0, 90.0
+v.fit()
 far = v.render(400, 300)
 assert far.pixelColor(2, 2).getRgb()[:3] == (220, 220, 220)
 seen = {far.pixelColor(x, y).getRgb()[:3] for x in range(0, 400, 4) for y in range(0, 300, 4)}
@@ -192,7 +178,8 @@ def white(image):
     return sum(min(image.pixelColor(x, y).getRgb()[:3]) > 225 for x in range(400) for y in range(300))
 v.show_tile(tile, colours, 2.0)
 assert not white(v.render(400, 300))
-v.from_below()
+v.turned, v.up = 180.0, -90.0
+v.fit()
 assert not white(v.render(400, 300))
 v.show_tile(tile, colours | {"MARK_FILAMENT": (255, 255, 255)}, 2.0)
 assert white(v.render(400, 300)) > 100
@@ -232,6 +219,8 @@ def test_the_other_tiles_as_lines(project):
         left, bottom = (tile.size_mm[0] - 40 if west else 0), (tile.size_mm[1] - 30 if south else 0)           # the rounded edge lies further out
         lines = tile.others - (left, bottom) + (west, south)
         assert np.abs(lines).max(axis=(0, 1)) == pytest.approx([40, 30], abs=0.3)
+        # posts: where the two seams meet the border, but not at this tile's own corners
+        assert sorted(np.round(tile.posts - (left, bottom) + (west, south), 1).tolist()) == ([[-40, 0], [0, -30]] if name == "4" else [[0, 30], [40, 0]])
         ends = np.abs(lines)
         on_border = (np.abs(ends[..., 0] - 40) < 0.3).all(axis=1) | (np.abs(ends[..., 1] - 30) < 0.3).all(axis=1)
         between = (ends[..., 0] < 0.3).all(axis=1) | (ends[..., 1] < 0.3).all(axis=1)

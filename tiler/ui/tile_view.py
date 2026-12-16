@@ -92,16 +92,10 @@ class TileView(QWidget):
         self.views = QStackedWidget()
         self.views.addWidget(self.view)
         self.views.addWidget(self.solid)
-        self.above_button, self.below_button, self.fit_button = (QPushButton(t) for t in ("From above", "From below", "Zoom to fit"))
-        self.above_button.clicked.connect(self.solid.from_above)
-        self.below_button.clicked.connect(self.solid.from_below)
-        for button in (self.above_button, self.below_button):
-            button.hide()
+        self.fit_button = QPushButton("Zoom to fit")
         self.fit_button.clicked.connect(lambda: self.views.currentWidget().fit())
         line = QHBoxLayout()
         line.addWidget(self.text, 1)
-        line.addWidget(self.above_button)
-        line.addWidget(self.below_button)
         line.addWidget(self.fit_button)
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 0, 0, 0)
@@ -259,8 +253,6 @@ class TileView(QWidget):
             pass
         elif in_3d:
             self.views.setCurrentWidget(self.solid)
-            self.above_button.show()
-            self.below_button.show()
             self.solid.show_tile(self.tile, colours, exaggeration)
             self._drawn = colours, exaggeration
         else:
@@ -291,8 +283,6 @@ class TileView(QWidget):
             text = f"Tile {self.label} can't be shown: {self.error}" if self.error else ""
         self.text.setText(text)
         self.fit_button.setEnabled(self.tile is not None)
-        self.above_button.setEnabled(self.tile is not None)
-        self.below_button.setEnabled(self.tile is not None)
 
     def showEvent(self, event):
         super().showEvent(event)

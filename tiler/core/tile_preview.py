@@ -50,7 +50,7 @@ class TilePicture(NamedTuple):
     back_walls: np.ndarray         # of holes and pockets, and above a pocket that is open at the side: n x 2 corners x (x, y, z), opposite ones
     marks: np.ndarray              # triangles of number and north arrow on the back: n x 3 x (x, y); there whether they are switched on or not
     others: np.ndarray             # pieces of line along the ocean border and between the tiles, without this one's own: n x 2 ends x (x, y)
-    back_turn: float               # degrees: how far the number is turned from north, seen from above
+    posts: np.ndarray              # where a seam between two tiles ends, at the ocean border or at other seams, not on this tile: n x (x, y)
     base_mm: float                 # thickness up to the sea
     rim_mm: float                  # width of the rounded edge, 0 = none
     wall_colour_mm: float          # how far the colour on top runs down a wall
@@ -178,16 +178,21 @@ def _underside(tile, flat, cuts, base_mm, mm):
 
 
 def _other_tiles(areas, idx, ocean, mm):
-    """Lines along the ocean border and the edges between the tiles, in pieces: n x 2 ends x (x, y). Not those of tile idx."""
+    """(others, posts) of TilePicture, in metres."""
     parts = {i: g.intersection(ocean) for i, g in areas.items() if g is not None and not g.is_empty}
-    lines = shapely.union_all([g.boundary for i, g in parts.items() if i != idx and not g.is_empty])
-    lines = lines.difference(parts[idx].boundary.buffer(2 * OTHERS_MM * mm))
+    own = parts[idx].boundary.buffer(2 * OTHERS_MM * mm)
+    every = shapely.line_merge(shapely.union_all([g.boundary for g in parts.values() if not g.is_empty], grid_size=0.01 * mm))
+    ends = [c[k] for c in map(shapely.get_coordinates, shapely.get_parts(every)) if len(c) for k in (0, -1)]
+    places, n = np.unique(np.round(np.reshape(ends, (-1, 2)) / (0.02 * mm)), axis=0, return_counts=True)
+    posts = places[n != 2] * 0.02 * mm                               # two: just where the line round a tile begins, or goes on
+    posts = posts[~shapely.intersects_xy(own, posts)]
+    lines = every.difference(own)
     out = [np.empty((0, 2, 2))]
     for line in shapely.get_parts(shapely.simplify(shapely.line_merge(lines), OTHERS_MM * mm)):
         if line.geom_type == "LineString" and line.length > 4 * OTHERS_MM * mm:
             c = shapely.get_coordinates(line)
             out.append(np.stack([c[:-1], c[1:]], axis=1))
-    return np.concatenate(out)
+    return np.concatenate(out), posts
 
 
 def read_tile(cfg, name):
@@ -282,6 +287,8 @@ def read_tile(cfg, name):
     rim, squares = _rim(tile, job.ocean_union, mm) if rim_mm else (np.empty((0, 5)), np.empty((0, 4), dtype=np.uint32))
     sea = _triangles(flat.simplify(0.01 * mm))
 
+    others, posts = _other_tiles(job.areas, idx, job.ocean_union, mm)
+
     def on_print(a, *more):                                         # y as the pixels count it: their last row can reach a little past the tile
         return np.concatenate([(a[..., :1] - x0) / mm, shape[0] * pixel_mm - (y1 - a[..., 1:2]) / mm, a[..., 2:], *more], axis=-1).astype(np.float32)
     rim[:, 2] = np.minimum(rim[:, 2] / mm, rim_mm)
@@ -289,7 +296,7 @@ def read_tile(cfg, name):
     return TilePicture(material, z, np.array([(xs[0] - x0) / mm, shape[0] * pixel_mm - (y1 - ys[0]) / mm, (xs[1] - xs[0]) / mm, (ys[0] - ys[1]) / mm]),
                        on_print(walls), on_print(sides, past[..., None]), on_print(rim), squares, on_print(sea),
                        on_print(back), on_print(back_walls), on_print(marks),
-                       on_print(_other_tiles(job.areas, idx, job.ocean_union, mm)), float(np.degrees(turn)), cfg.BASE_MM, float(rim_mm),
+                       on_print(others), on_print(posts), cfg.BASE_MM, float(rim_mm),
                        cfg.WALL_COLOR_DEPTH_MM, pixel_mm, float(heights.max()) if heights.size else 0.0, 1 / mm, cfg.COAST_STEP_MM)
 
 
