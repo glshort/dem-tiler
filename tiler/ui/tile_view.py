@@ -66,7 +66,7 @@ class Kept(NamedTuple):
 
 
 class TileView(QWidget):
-    working = Signal()                                              # what works_on() says has changed
+    working = Signal()                                              # what works_on() or is_ready() says has changed
 
     def __init__(self, may_read, busy):
         """may_read(): False while the files are being replaced. busy(): True while tiles are being built, which needs the memory: then only the
@@ -77,6 +77,7 @@ class TileView(QWidget):
         self.tile, self.error = None, ""                            # what is on screen, or why nothing is
         self._kept = {}                                             # {(project folder, tag): Kept}, the one used last at the end
         self._todo, self._runs = [], {}                             # tags still to do, {tag: its process}
+        self._old = set()                                           # tags whose picture was out of date when the tab was opened, until the new one is there
         self._item = self._drawn = None
 
         self.text = QLabel()
@@ -113,7 +114,7 @@ class TileView(QWidget):
     def show_project(self, project, look):
         """look() -> ({setting of a colour: (r, g, b)}, vertical exaggeration), as they are in the window now."""
         self.stop()
-        self.project, self.look = project, look
+        self.project, self.look, self._old = project, look, set()
         self.show_tile(None)
 
     def show_tile(self, tag, label=""):
@@ -138,10 +139,17 @@ class TileView(QWidget):
             self._end_run(tag)
         self._todo = [t for t in tags if t not in self._runs and not ((kept := self._kept.get(self._key(t))) and kept.state == state)]
         self._todo.sort(key=lambda t: t != self.tag)                # the one on screen first
+        self._old = {*self._todo, *self._runs}
         self.go_on()
+        self.working.emit()
 
     def works_on(self, tag):
         return tag in self._runs
+
+    def is_ready(self, tag):
+        """Whether its picture is there and not waiting for a newer one."""
+        kept = self._kept.get(self._key(tag)) if self.project else None
+        return bool(kept and kept.tile) and tag not in self._old and tag not in self._runs
 
     def _key(self, tag):
         return str(self.project.folder), tag
@@ -208,8 +216,10 @@ class TileView(QWidget):
                 break
             if old not in (key, self.tag and self._key(self.tag)):
                 size -= self._kept.pop(old).size
+        self._old.discard(tag)
         if tag == self.tag:
             self._show(kept)
+        self.working.emit()
 
     def _end_run(self, tag):
         run = self._runs.pop(tag)

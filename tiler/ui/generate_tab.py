@@ -48,6 +48,7 @@ SWITCHES = (                       # (setting, section, text, help)
     ("MARKS_ENABLED", "marks", "Number and north arrow on the back", "Set into the flat back, in a colour of their own"),
     ("BULLNOSE_ENABLED", "top_edge", "Rounded outer edge", "Grows a little out from the ocean border, also past the edge of the tile grid"),
 )
+AT_REST = {"pending", "out of date", "up to date", "needs plate fitting"}       # statuses that also say whether the preview is ready
 
 
 def template_colours(project):
@@ -407,6 +408,8 @@ class GenerateTab(QWidget):
             t = self.tiles[tag]
             if self.tile_view.works_on(tag) and t["state"] != "running" and not (self.running and tag in self._todo):       # building it says more
                 t = {"state": "running", "text": "building preview"}
+            elif t["text"] in AT_REST and self.tile_view.is_ready(tag):
+                t = t | {"text": f"{t['text']}: preview ready"}
             item.setIcon(1, self.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxWarning) if t.get("warnings") or tag in unfit and t["state"] != "running"
                          else _dot(DOTS[t["state"]]))
             item.setText(1, capital(t["text"]) + (", does not fit the printer" if tag in unfit else ""))

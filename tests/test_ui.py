@@ -949,13 +949,13 @@ def tile_texts(tab):
 def test_build_from_the_generate_tab(window, generate):
     """Ticked tiles are built, with their state in the list; a changed setting puts them out of date."""
     tab, folder = generate, window.project.folder / "tiles"
-    assert list(tab.items) == ["tile_01", "tile_02", "tile_03", "tile_04", "layout"] and tile_texts(tab) == ["Pending"] * 4
+    assert list(tab.items) == ["tile_01", "tile_02", "tile_03", "tile_04", "layout"] and tile_texts(tab) == ["Pending: preview ready"] * 4
     assert tab.build_button.text() == "Build 4 tiles" and not window.isWindowModified()
     tab.tick(["tile_01", "tile_03"])
     seen = set()
     tab.build()
     tab.wait(lambda: seen.update(tile_texts(tab)) or tab.idle())
-    assert tile_texts(tab) == ["Up to date", "Pending"] * 2 and tab.ticked == []
+    assert tile_texts(tab) == ["Up to date: preview ready", "Pending: preview ready"] * 2 and tab.ticked == []
     assert sorted(p.name for p in folder.glob("*.3mf")) == ["tile_01.3mf", "tile_03.3mf"]
     assert {"Queued", "Running: Painting"} <= seen and any(t.startswith("Done: ") for t in seen), seen
     log = tab.log.toPlainText()
@@ -975,7 +975,7 @@ def test_build_from_the_generate_tab(window, generate):
     window.ask = lambda *a: True
     tab.build()
     tab.wait(tab.idle)
-    assert tile_texts(tab)[0] == "Up to date" and tile_texts(tab)[2].startswith("Out of date") and window.errors == []
+    assert tile_texts(tab)[0] == "Up to date: preview ready" and tile_texts(tab)[2].startswith("Out of date") and window.errors == []
 
 
 def test_what_is_up_to_date_is_asked_about(window, generate, monkeypatch):
@@ -1015,7 +1015,7 @@ def test_what_is_up_to_date_is_asked_about(window, generate, monkeypatch):
     run.event.emit({"event": "tile", "tag": "tile_01", "state": "fail", "text": "MemoryError()", "warnings": []})
     run.ended.emit(True)
     assert tab.tiles["tile_01"]["state"] == "failed" and "tile_01" in tab.ticked
-    for sig, text in (("a", "Error: see below"), ("a", "Error: see below"), ("b", "Pending")):        # until its settings change
+    for sig, text in (("a", "Error: see below"), ("a", "Error: see below"), ("b", "Pending: preview ready")):        # until its settings change
         if not tab._check:
             tab.check()
         tab._check.event.emit({"event": "status", "problem": "", "tiles": [{"tag": "tile_01", "label": "1", "state": "new", "text": "pending", "sig": sig}]})
@@ -1096,7 +1096,7 @@ def test_stop_building(window, generate):
     window.choose = lambda *a: 0                                     # one may have been finished
     tab.build()
     tab.wait(tab.idle)
-    assert tile_texts(tab) == ["Up to date"] * 4
+    assert tile_texts(tab) == ["Up to date: preview ready"] * 4
 
 
 def test_settings_of_the_tiler(window, generate):
@@ -1168,7 +1168,8 @@ def test_tile_previews(window, generate, monkeypatch):
     monkeypatch.setattr(tile_view.TileView, "_start", lambda v, tag: (start(v, tag), started.append(tag), most.append(len(v._runs))))
     tab.wait(lambda: previews_done(tab))
     kept = lambda tag: view._kept[view._key(tag)]
-    assert tab.seen == {"Pending", "Building preview"} and tile_texts(tab) == ["Pending"] * 4
+    assert tab.seen == {"Pending", "Building preview", "Pending: preview ready"} and tile_texts(tab) == ["Pending: preview ready"] * 4
+    assert tab.items["layout"].text(1) == "Pending"                  # has none
     assert len(view._kept) == 4 and all(k.tile and k.state for k in view._kept.values())
     assert tab.list.currentItem() is tab.items["tile_01"] and view.tile is kept("tile_01").tile     # the first one, without a click
     assert view.text.text().startswith("Tile 1: 4") and "north up" in view.text.text() and view._item is not None
@@ -1236,7 +1237,7 @@ def test_tile_previews(window, generate, monkeypatch):
     assert started == ["tile_01", "tile_02", "tile_03", "tile_04"] and max(most) == 4 and view.tile is first and "being updated" in view.text.text()
     assert tile_texts(tab) == ["Building preview"] * 4
     assert window.may_prep() and not view._runs and not view._todo   # ended at once
-    assert tile_texts(tab) == ["Pending"] * 4
+    assert tile_texts(tab) == ["Pending"] * 4                        # the old pictures are still there, but out of date
     reopen(window, tab)
     tab.wait(lambda: previews_done(tab))
     assert view.tile is not first and tab.list.currentItem() is tab.items["tile_01"]
