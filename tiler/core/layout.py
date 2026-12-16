@@ -540,21 +540,30 @@ def check_grid(cfg, grid, ocean_path):
     return GridCheck(*_check_fit(cfg, grid, load_outline(cfg, ocean_path, grid_clip_box(cfg, grid.total_bounds))))
 
 
-def _check_fit(cfg, grid, ocean):
-    """(fits, why) of GridCheck. A rounded edge (bullnose) is part of the tiles, like on the print."""
+def plate_check(cfg, ocean):
+    """A function: area of a tile -> what keeps it from being printed, empty if nothing does, None if there is no tile in it. A rounded edge
+    (bullnose) is part of the tiles, like on the print. ocean: from load_outline."""
     outline = ocean.buffer(bullnose_levels(cfg)[1] * cfg.MM_TO_M, join_style=1) if cfg.BULLNOSE_ENABLED else ocean
     tpl = parse_template_settings(read_template_raw(cfg.BAMBU_TEMPLATE_3MF))
     bed_w, bed_d = template_bed_size(tpl, cfg.BED_W_MM, cfg.BED_D_MM)
     tower = tower_box(cfg, tpl)
-    fits, why = {}, {}
-    for i, area in tile_areas(cfg, grid, ocean).items():
+
+    def problem(area):
         empty = area is None or area.is_empty or ocean.intersection(area).is_empty
         tile = None if empty else shapely.convex_hull(outline.intersection(area))
         if tile is None or tile.geom_type != "Polygon":
-            fits[i] = None
-            continue
-        why_not = tile_problem(cfg, shapely.get_coordinates(tile.exterior)[:-1] / cfg.MM_TO_M, bed_w, bed_d, tower)
-        fits[i] = not why_not
+            return None
+        return tile_problem(cfg, shapely.get_coordinates(tile.exterior)[:-1] / cfg.MM_TO_M, bed_w, bed_d, tower)
+    return problem
+
+
+def _check_fit(cfg, grid, ocean):
+    """(fits, why) of GridCheck."""
+    problem = plate_check(cfg, ocean)
+    fits, why = {}, {}
+    for i, area in tile_areas(cfg, grid, ocean).items():
+        why_not = problem(area)
+        fits[i] = None if why_not is None else not why_not
         if why_not:
             why[i] = why_not
     return fits, why

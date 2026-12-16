@@ -268,6 +268,11 @@ class Project:
     def modified(self):
         return any(tomlkit.dumps(d) != self._text[w] for w, d in self._doc.items())
 
+    def unsaved(self, keys):
+        """{setting of project.toml: its value now} of those that differ from the saved file; "" = left out."""
+        saved = {k: v for table in tomlkit.parse(self._text["project"]).unwrap().values() if isinstance(table, dict) for k, v in table.items()}
+        return {k: value for k in keys if (value := self.get(k, "")) != saved.get(k, "")}
+
     def changed_on_disk(self):
         """Names of the files that someone else (a text editor) changed since they were read."""
         out = []

@@ -1,6 +1,8 @@
 """The ocean border and the tile grid: their geometry on simple shapes, and a map made without any of its own."""
+import json
 import subprocess
 import sys
+import zipfile
 from types import SimpleNamespace
 
 import geopandas as gpd
@@ -14,7 +16,7 @@ from synthetic import CENTRE, CRS, make_project
 from test_pipeline import ROOT, run
 from tiler.core.build_tiles import build
 from tiler.core.config import load_config
-from tiler.core.layout import bullnose_levels, check_grid, tile_areas, unprinted_parts_mm2
+from tiler.core.layout import bullnose_levels, check_grid, plate_check, tile_areas, unprinted_parts_mm2
 from tiler.core.outline import map_outline
 from tiler.core.tile_grid import largest_tile_mm, make_grid
 
@@ -81,6 +83,25 @@ def test_grid_covers_the_outline_and_fits():
     one, *_ = make_grid(box(0, 0, 200, 200), sizes, 3, 0.1)
     assert len(one) == 1
     assert largest_tile_mm(50, 60, 5, 60) == []
+
+
+def test_grid_leaves_room_for_the_prime_tower(tmp_path):
+    """Every tile passes the check of the app and the tiler: the tower is as big as the Studio template says, and the tile at the turn the tiler picks."""
+    path, _ = make_project(tmp_path)
+    with zipfile.ZipFile(tmp_path / "template.3mf", "w") as z:
+        z.writestr("Metadata/project_settings.config", json.dumps({"enable_prime_tower": "1", "prime_tower_width": "60", "prime_tower_brim_width": "-1"}))
+    cfg = load_config(path, PRIME_TOWER_AUTOPLACE=True, BAMBU_TEMPLATE_3MF=str(tmp_path / "template.3mf"))
+    mm = cfg.MM_TO_M
+    outline = box(0, 0, 253 * mm, 253 * mm)                          # like the tiles of Iowa that got through
+    problem = plate_check(cfg, outline)
+
+    def problems(strip, printable):
+        sizes = [(w * mm, d * mm) for w, d in largest_tile_mm(300, 320, 5, strip)]
+        return [problem(c) for c in make_grid(outline, sizes, 3 * mm, 0, None, printable)[0]]
+    old = problems(50, None)                                         # a strip for a tower of some size
+    assert len(old) == 1 and "prime tower" in old[0]
+    assert problems(0, lambda cell: not problem(cell)) == ["", ""]
+    assert make_grid(outline, [(290 * mm, 310 * mm)], 3 * mm, 0, None, lambda cell: False) is None
 
 
 def test_islands_get_their_own_tiles():
@@ -167,6 +188,8 @@ GRID_JOIN_BELOW_PERCENT = 10.0
     assert len(border) == 2 and grid.geometry.iloc[-1].contains(land[1]) and not grid.geometry.iloc[:-1].intersects(land[1]).any()
     again = run("tiler.core.prep_inputs", prep)
     assert all(f"{s}: up to date" in again for s in ("Ocean border", "Land mask", "DEM", "Tile grid"))
+    other = run("tiler.core.prep_inputs", prep, "--status", "--with", '{"PRINT_SIZE_MM": 70}')
+    assert "Ocean border: out of date" in other and "Tile grid: out of date" in other
     build(c)
     assert len(list((tmp_path / "tiles").glob("*.3mf"))) == len(grid) > 1
 

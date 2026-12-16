@@ -2,6 +2,8 @@
 
 Stages run from a queue, each in a process of its own, several at a time: a stage starts when nothing it reads is still to be made, and nothing
 that is running reads what it makes."""
+import json
+
 from PySide6.QtCore import QLocale, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap, QTextCursor
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel,
@@ -19,6 +21,7 @@ from tiler.ui.stages import BEFORE, BY_NAME, CHOICES, STAGES, can_run, shown
 
 RASTER_FILTER = "Rasters (*.tif *.tiff *.img *.vrt);;Packed downloads (*.zip *.tar *.gz *.tgz);;All files (*)"
 COLOURS = {"current": "#2e9e4f", "outdated": "#e0a100", "new": "#e0a100", "waiting": "#e0a100", "problem": "#d03a3a", "running": "#2f7fd6"}
+NOT_SAVED_YET = ("PRINT_SIZE_MM", "PRINT_SIZE_AXIS")                 # these count for the states as they are in the window, saved or not
 AT_ONCE_KEY, AT_ONCE = "stages_at_once", 3                          # in the app's settings; the biggest stages take several GB of memory each
 
 
@@ -250,6 +253,7 @@ class PrepTab(QWidget):
         self._asking = False                                        # a question is open: start nothing meanwhile
         self._todo = None                                           # what to put in the queue once the check is done
         self._stale = True                                          # the status on screen may be old
+        self._live = {}                                             # the NOT_SAVED_YET settings it was worked out with that aren't saved
 
         self.list = QTreeWidget()
         self.list.setHeaderLabels(["Stage", "Status"])
@@ -340,7 +344,7 @@ class PrepTab(QWidget):
     def show_project(self, project):
         self.stop()
         self.project, self.status, self.problem, self._stale = project, {}, "", True
-        self._trouble = {}
+        self._trouble, self._live = {}, {}
         self.log.clear()
         self.pages.setCurrentIndex(0 if project is None or project.has("prep") else 1)
         self._show_status()
@@ -498,10 +502,16 @@ class PrepTab(QWidget):
 
     # ---------------------------------------------------------------- state
     def show_saved(self):
-        """What the line under the list says. The stages run from the files, so the states are those of the saved project."""
+        """What the line under the list says. The stages run from the files, so the states are those of the saved project; only a new print size
+        counts at once, because nearly everything depends on it."""
         unsaved = bool(self.project and self.project.modified)
-        self.note.setText("\n".join(t for t in (self.problem, "There are unsaved changes: the list shows the saved project." if unsaved else "") if t))
+        live = self.project.unsaved(NOT_SAVED_YET) if unsaved else {}
+        text = "There are unsaved changes: the list shows the saved project" + (", but with the new print size." if live else ".")
+        self.note.setText("\n".join(t for t in (self.problem, text if unsaved else "") if t))
         self.note.setVisible(bool(self.note.text()))
+        if live != self._live:
+            self._live = live
+            self.refresh()
 
     def _show_status(self):
         for s in STAGES:
@@ -595,7 +605,7 @@ class PrepTab(QWidget):
         if self._check:
             self._check.stop()
         self._stale = False
-        self._check = p = PrepProcess(self.project.folder / FILES["prep"], ["--status"], self)
+        self._check = p = PrepProcess(self.project.folder / FILES["prep"], ["--status", *(["--with", json.dumps(self._live)] if self._live else [])], self)
         p.event.connect(self._got_status)
         p.ended.connect(self._check_ended)
         self.status, self.problem = {}, ""

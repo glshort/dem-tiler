@@ -27,6 +27,7 @@ import time
 import warnings
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Callable, NamedTuple
 
 import numpy as np
@@ -53,7 +54,8 @@ from tiler.core import relief
 from tiler.core.outline import joined_outline, map_outline, with_sea
 from tiler.core.tile_grid import largest_tile_mm, make_grid
 from tiler.core.config import load_config as load_tiler_config
-from tiler.core.layout import EDGE_TOL_MM, Bowtie, bowtie_pockets, grid_clip_box, load_bowties, load_outline, place_bowties
+from tiler.core.layout import (EDGE_TOL_MM, Bowtie, bowtie_pockets, check_grid, grid_clip_box, load_bowties, load_outline, parse_template_settings,
+                               place_bowties, plate_check, read_template_raw, template_bed_size, tower_box)
 from tiler.core.mount_holes import place_holes
 from tiler.core import fetch
 from tiler.core import print_sizes
@@ -93,7 +95,8 @@ _PATH_LIST_KEYS = ("DEM_SOURCES",)
 
 
 # ---------------------------------------------------------------- config
-def load_config(path):
+def load_config(path, **changes):
+    """changes: values to use instead of those in the tiler's config (BUILD_CONFIG); only to find out the state of the stages."""
     try:
         with open(path, "rb") as fh:
             raw = tomllib.load(fh)
@@ -160,6 +163,7 @@ def load_config(path):
             b = {k: v for t in tomllib.load(fh).values() if isinstance(t, dict) for k, v in t.items()}
     except FileNotFoundError:
         raise SystemExit(f"BUILD_CONFIG not found: {bc}")
+    b.update(changes)
     for k in ("CRS", "OCEAN_PATH", "NODATA", "STEP", "PRINT_SIZE_MM", "PRINT_SIZE_AXIS", "NOZZLE_MM", "CELL_NOZZLE_RATIO"):
         if k not in b:
             raise SystemExit(f"{bc}: needs {k}")
@@ -1669,8 +1673,17 @@ def stage_water(C, force):
 
 
 # ---------------------------------------------------------------- stage 8: tile grid
-GRID_VERSION = "grid-v3"
+GRID_VERSION = "grid-v4"
 _GRID_BUILD_KEYS = ("DUAL_W_MM", "DUAL_D_MM", "PRIME_TOWER_AUTOPLACE", "PRIME_TOWER_DEPTH_MM", "PRIME_TOWER_GAP_MM", "BASE_MM")
+_GRID_PLATE_KEYS = ("DUAL_X_MM", "PRIME_TOWER_CORNER", "TILE_SHIFT_FOR_TOWER", "TILE_SHIFT_STEP_MM", "ROTATE_FOR_BALANCE", "ROTATE_MIN_GAIN_MM",
+                    "PLATE_MARGIN_MM", "BULLNOSE_ENABLED", "SIMPLIFY_MM")                 # how the tiler puts a tile on its plate
+
+
+def _grid_template(C):
+    """(settings of the Studio template, {} if there is none; the prime tower to make room for, None if there is none)"""
+    b, path = C["BUILD"], C["BUILD"].get("BAMBU_TEMPLATE_3MF")
+    tpl = parse_template_settings(read_template_raw(path and str(Path(C["BUILD_CONFIG"]).parent / path)))
+    return tpl, tower_box(SimpleNamespace(**b), tpl)
 
 
 def plan_grid(C, create=False):
@@ -1682,7 +1695,9 @@ def plan_grid(C, create=False):
     missing = [k for k in _GRID_BUILD_KEYS if k not in C["BUILD"]]
     if missing:
         raise SystemExit(f"{Path(C['BUILD_CONFIG']).name}: needs {', '.join(missing)}")
-    params = {k: C[k] for k in (*keys, "SCALE", "CRS_WKT")} | {k: C["BUILD"][k] for k in _GRID_BUILD_KEYS}
+    params = {k: C[k] for k in (*keys, "SCALE", "CRS_WKT")} | {k: C["BUILD"][k] for k in _GRID_BUILD_KEYS} | {k: C["BUILD"].get(k) for k in _GRID_PLATE_KEYS}
+    tpl, tower = _grid_template(C)
+    params |= {"TOWER": tower, "BED": template_bed_size(tpl, C["BUILD"].get("BED_W_MM"), C["BUILD"].get("BED_D_MM"))}
     own, made = ocean_input(C)
     return Plan(stage_signature("tile_grid", GRID_VERSION, params, own, made), out, [out.with_name("tile_grid_debug.gpkg")])
 
@@ -1697,7 +1712,8 @@ def _upright_size(g, mm):
 
 
 def stage_grid(C, force):
-    """Rows and columns of tiles along parallels and meridians, as few as the printer allows. A first version, to be refined by hand."""
+    """Rows and columns of tiles along parallels and meridians, as few as the printer allows, by the same rules as the tiler
+    (layout.plate_check). A first version, to be refined by hand."""
     if C["GRID_TILE_MARGIN_MM"] is None:
         info("Tile grid: your own file (no [tile_grid] section)")
         return
@@ -1705,14 +1721,22 @@ def stage_grid(C, force):
     if stage_is_current(C, "tile_grid", "Tile grid", plan, force):
         return
     out, (dbg,), crs, b, mm = plan.out, plan.others, C["CRS"], C["BUILD"], C["SCALE"] / 1000.0
-    tower = b["PRIME_TOWER_DEPTH_MM"] + b["PRIME_TOWER_GAP_MM"] if b["PRIME_TOWER_AUTOPLACE"] else 0.0
-    sizes = largest_tile_mm(b["DUAL_W_MM"], b["DUAL_D_MM"], C["GRID_TILE_MARGIN_MM"], tower)
+    tpl, tower = _grid_template(C)
+    # without a template nobody knows how big the tower is, and the tiler doesn't place it: a strip for it. With one, every tile is tried on the plate
+    strip = b["PRIME_TOWER_DEPTH_MM"] + b["PRIME_TOWER_GAP_MM"] if b["PRIME_TOWER_AUTOPLACE"] and not tpl else 0.0
+    sizes = largest_tile_mm(b["DUAL_W_MM"], b["DUAL_D_MM"], C["GRID_TILE_MARGIN_MM"], strip)
     if not sizes:
         raise SystemExit("config: no room for a tile on the plate: lower GRID_TILE_MARGIN_MM")
     info(f"Tile grid for a {b['DUAL_W_MM']:g} x {b['DUAL_D_MM']:g} mm plate: tiles up to {' or '.join(f'{w:g} x {d:g}' for w, d in sizes)} mm"
-         + (" (the rest is for the prime tower)" if tower else ""))
+         + (" (the rest is for the prime tower)" if strip else f", with room for a prime tower of {tower[0]:g} x {tower[1]:g} mm" if tower else ""))
+    cfg = load_tiler_config(C["BUILD_CONFIG"])
+    problem = plate_check(cfg, load_outline(cfg, cfg.OCEAN_PATH))
     reach = max(3.0, 0.25 * b["BASE_MM"]) * mm            # a bullnose edge grows about 0.21 x BASE_MM out of the border
-    cells, held, graticule = make_grid(ocean_border(C), [(w * mm, d * mm) for w, d in sizes], reach, C["GRID_JOIN_BELOW_PERCENT"] / 100.0, crs)
+    with step("Trying grids on the plate"):
+        found = make_grid(ocean_border(C), [(w * mm, d * mm) for w, d in sizes], reach, C["GRID_JOIN_BELOW_PERCENT"] / 100.0, crs, lambda cell: not problem(cell))
+    if found is None:
+        raise SystemExit("No grid was found whose tiles all fit the printer: lower GRID_TILE_MARGIN_MM, or check the sizes of the printer")
+    cells, held, graticule = found
     if not graticule:
         info("  meridians and parallels make no grid here (the map lies around a pole, or where its projection ends): the lines follow the map's own x and y")
     size = [_upright_size(g, mm) for g in held]
@@ -1728,6 +1752,9 @@ def stage_grid(C, force):
     split = [str(i) for i, g in zip(ids, held) if len(shapely.get_parts(g)) > 1]
     if split:
         info(f"  in more than one piece: tile {', '.join(split)}")
+    check = check_grid(cfg, grid, cfg.OCEAN_PATH)                     # once more, as the app and the tiler do it: the grid as a whole
+    for i, why in check.why.items():
+        warn(f"tile {grid.at[i, 'tile_id']} does not fit the printer: {why}")
     info("  a first version: move the lines in QGIS as you like, your version is kept")
     stage_done(C, "tile_grid", plan)
 
@@ -1991,10 +2018,15 @@ def main():
     ap.add_argument("--overwrite-edits", action="store_true", help="replace results that were edited by hand (normally a stage stops)")
     ap.add_argument("--overwrite-edits-of", metavar="STAGES", help="the same for these stages only (comma-separated)")
     ap.add_argument("--status", action="store_true", help="only say which stages are out of date; changes nothing")
+    ap.add_argument("--with", dest="settings", default="{}", help="with --status: settings to use instead of those in the tiler's config, as JSON: "
+                                                                  "{\"PRINT_SIZE_MM\": 800}")
     ap.add_argument("--events", action="store_true", help="also write the status and progress in a form the app can read")
     a = ap.parse_args()
     EVENTS = a.events
-    C = load_config(Path(a.config).resolve())
+    changes = json.loads(a.settings)
+    if changes and not a.status:
+        raise SystemExit("--with only goes with --status: the stages use the settings in the files")
+    C = load_config(Path(a.config).resolve(), **changes)
     VERBOSE = C["VERBOSE"]
     names = [s.name for s in STAGES]
 

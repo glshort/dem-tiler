@@ -117,24 +117,29 @@ def _cells(lines, bounds, nx, ny, cover, reach):
     return cells, usual, max(a, b) / min(a, b)
 
 
-def make_grid(outline, sizes, reach, small, crs=None):
+def make_grid(outline, sizes, reach, small, crs=None, printable=None):
     """outline -> (cells, what each cell holds of the outline, whether the lines follow meridians and parallels), from the top left, row by row.
     Separate outlines (far-off islands) that fit on a plate get a tile each, after the others; the biggest one always goes by rows and columns.
     sizes: what fits, see largest_tile_mm (in metres on the map); reach: how far the tiles may grow outside the outline (a rounded edge), so
     the outer cells go further out; small: pieces under this share of a usual tile are joined to a neighbour where that still fits.
-    crs: of the map. Without it, or where meridians and parallels make no grid (around a pole), the lines follow the map's own x and y."""
+    crs: of the map. Without it, or where meridians and parallels make no grid (around a pole), the lines follow the map's own x and y.
+    printable: cell -> whether the printer can do its tile, for what a size alone doesn't say (is there room for the prime tower?).
+    None if there is no such grid."""
+    def fits(held, cell):
+        return _fits(held, sizes) and (printable is None or printable(cell))
     if crs is not None:
-        made = _make_grid(Graticule(crs, outline), outline, sizes, reach, small)
+        made = _make_grid(Graticule(crs, outline), outline, sizes, reach, small, fits)
         if made is not None:
             return *made, True
-    return *_make_grid(MapLines(), outline, sizes, reach, small), False
+    made = _make_grid(MapLines(), outline, sizes, reach, small, fits)
+    return made and (*made, False)
 
 
-def _make_grid(lines, outline, sizes, reach, small):
+def _make_grid(lines, outline, sizes, reach, small, fits):
     parts = sorted(shapely.get_parts(outline), key=lambda p: -p.area)
-    alone = [p for p in parts[1:] if _fits(p.buffer(reach, join_style="mitre"), sizes)]
+    alone = [p for p in parts[1:] if fits(room := p.buffer(reach, join_style="mitre"), room)]
     if alone:
-        made = _rows_and_columns(lines, shapely.union_all([p for p in parts if p not in alone]), sizes, reach, small)
+        made = _rows_and_columns(lines, shapely.union_all([p for p in parts if p not in alone]), sizes, reach, small, fits)
         if made is None:
             return None
         cells, held = made
@@ -151,7 +156,7 @@ def _make_grid(lines, outline, sizes, reach, small):
             cells = [c.difference(cell) if c.intersects(cell) else c for c in cells] + [cell]
             held.append(room.intersection(cell))
         return cells, held
-    return _rows_and_columns(lines, outline, sizes, reach, small)
+    return _rows_and_columns(lines, outline, sizes, reach, small, fits)
 
 
 def _slid(bounds, nx, ny, right, up):
@@ -161,7 +166,7 @@ def _slid(bounds, nx, ny, right, up):
     return u0 + min(right, 0) * du, v0 + min(up, 0) * dv, u1 + max(right, 0) * du, v1 + max(up, 0) * dv
 
 
-def _rows_and_columns(lines, outline, sizes, reach, small):
+def _rows_and_columns(lines, outline, sizes, reach, small, fits):
     """The regular grid with the fewest tiles that all fit. First every number of rows and columns, the grid just as big as the map; then the best
     few of those, and one row or column more, slid over the map in steps (SLIDES)."""
     whole = outline.buffer(reach, join_style="mitre")
@@ -169,7 +174,7 @@ def _rows_and_columns(lines, outline, sizes, reach, small):
     if bounds is None:
         return None
     x0, y0, x1, y1 = whole.bounds
-    most = math.ceil(1.5 * math.hypot(x1 - x0, y1 - y0) / min(min(s) for s in sizes)) + 2
+    most = math.ceil(2 * math.hypot(x1 - x0, y1 - y0) / min(min(s) for s in sizes)) + 2
     largest = max(a * b for a, b in sizes)
     rough = whole.simplify(reach)                             # quick to cut: sorts out most of the grids before the real outline is cut
     shapely.prepare(whole)
@@ -188,9 +193,9 @@ def _rows_and_columns(lines, outline, sizes, reach, small):
             return None
         held = shapely.intersection(whole, np.array(cells))
         areas = shapely.area(held)
-        if areas.max() > largest or not all(_fits(g, sizes) for g in held[np.argsort(-areas)] if not g.is_empty):
+        if areas.max() > largest or not all(fits(held[i], cells[i]) for i in np.argsort(-areas) if not held[i].is_empty):
             return None
-        tiles = _join_crumbs([[c, g] for c, g in zip(cells, held) if not g.is_empty], sizes, small * usual)
+        tiles = _join_crumbs([[c, g] for c, g in zip(cells, held) if not g.is_empty], fits, small * usual)
         tiles = [(c, g) for c, g in tiles if not outline.intersection(c).is_empty]
         # fewest tiles; then no crumbs; then the squarest
         return (len(tiles), sum(g.area < small * usual for _, g in tiles), round(stretched, 6), abs(right) + abs(up), right, up, nx, ny), tiles
@@ -217,7 +222,7 @@ def _rows_and_columns(lines, outline, sizes, reach, small):
     return [c for c, _ in best[1]], [g for _, g in best[1]]
 
 
-def _join_crumbs(tiles, sizes, crumb):
+def _join_crumbs(tiles, fits, crumb):
     stuck = set()
     while True:                                           # the smallest piece first, to the neighbour it shares the longest edge with
         order = [i for i in sorted(range(len(tiles)), key=lambda i: tiles[i][1].area) if tiles[i][1].area < crumb and id(tiles[i]) not in stuck]
@@ -229,9 +234,9 @@ def _join_crumbs(tiles, sizes, crumb):
         for shared, _, k in near:
             if shared <= 0:
                 break
-            both = shapely.union_all([held, tiles[k][1]])
-            if _fits(both, sizes):
-                tiles[k] = [shapely.union_all([cell, tiles[k][0]]), both]
+            both, joined = shapely.union_all([held, tiles[k][1]]), shapely.union_all([cell, tiles[k][0]])
+            if fits(both, joined):
+                tiles[k] = [joined, both]
                 del tiles[i]
                 break
         else:

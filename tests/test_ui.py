@@ -669,6 +669,22 @@ def test_border_and_grid_are_made_unless_given(window, prep_tab, tmp_path):
     assert tab.items["tile_grid"].text(1) == "Up to date" and window.errors == []
 
 
+def test_a_new_print_size_counts_at_once(window, prep_tab):
+    """Not saved yet, and the stages that depend on it are out of date already; back to the old size, and they are not."""
+    tab, project = prep_tab, window.project
+    tab.run()
+    tab.wait(tab.idle)
+    before = {s.name: tab.items[s.name].text(1) for s in STAGES}
+    assert before["dem"] == "Up to date"
+    window.project_tab.size.setValue(project.get("PRINT_SIZE_MM") / 2)
+    tab.wait(tab.idle)
+    assert window.isWindowModified() and "new print size" in tab.note.text()
+    assert tab.items["dem"].text(1) == "Out of date" and tab.items["land_mask"].text(1) == before["land_mask"]
+    window.project_tab.size.setValue(project.get("PRINT_SIZE_MM") * 2)
+    tab.wait(tab.idle)
+    assert {s.name: tab.items[s.name].text(1) for s in STAGES} == before and window.errors == []
+
+
 def test_preview(window, prep_tab):
     """The map shows the files the tiler will use: some at the start, others once switched on, and again when a file changes."""
     tab, view, interim = prep_tab, prep_tab.preview, window.project.folder / "interim"
