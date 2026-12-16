@@ -113,6 +113,31 @@ def test_the_shape_in_3d(project, rounded):
     assert len(over) and (over[:, 0, 2] == np.float32(cfg.DOVETAIL_HEIGHT_MM)).all() and (over[:, 1, 2] == cfg.BASE_MM).all()
 
 
+def across_openings(tile):
+    """How many pieces of the tile's sides stand in the open side of a pocket."""
+    n, middle = 0, tile.sides[:, :, :2].mean(axis=1)
+    for a, b in tile.back_walls[tile.back_walls[:, 0, 2] > 0][:, :, :2]:
+        long = np.hypot(*(b - a))
+        if long < 0.1:
+            continue
+        along, beside = (b - a) / long, middle - a
+        n += ((np.abs(beside @ (-along[1], along[0])) < 0.01) & (beside @ along > 0.05) & (beside @ along < long - 0.05)).sum()
+    return n
+
+
+def test_pockets_are_open_at_the_side(project):
+    from shapely.geometry import Polygon
+    cfg = load_config(project)
+    assert [across_openings(read_tile(cfg, name)) for name in "1234"] == [0] * 4
+    # a slanted seam, where the corners of a pocket can't lie exactly on it
+    tile = Polygon([(0, 0), (100, 7), (93, 61), (-3, 55)])
+    pocket = Polygon([(31.3, -5), (44.7, -5), (47.1, 11.3), (29.9, 12.7)])
+    sides, back, walls = tile_preview._underside(tile, tile, [(pocket, 7.4)], 10.0, 1.0)
+    over = walls[walls[:, 0, 2] > 0]
+    assert len(over) == 1 and 13 < np.hypot(*(over[0, 1] - over[0, 0])[:2]) < 16
+    assert np.hypot(*(sides[:, 1] - sides[:, 0]).T).sum() == pytest.approx(tile.length - np.hypot(*(over[0, 1] - over[0, 0])[:2]), abs=0.01)
+
+
 def test_the_number_is_upright_from_below(project):
     """Its lower left corner, as read from the back, is at the lower left of the picture; the arrow points the way the map's north does."""
     solid = pytest.importorskip("tiler.ui.solid")

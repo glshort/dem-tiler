@@ -166,7 +166,7 @@ def _underside(tile, flat, cuts, base_mm, mm):
     def walls(edge, z0, z1):
         return np.dstack([edge, np.tile([z0, z1], (len(edge), 1))])
     cuts = [(g, depth) for p, depth in cuts if (g := p.intersection(tile)).area > 0]
-    whole = shapely.union_all([g for g, _ in cuts])
+    whole = shapely.union_all([g for g, _ in cuts]).buffer(tol)      # a hair more: rounding would leave a thin wall across a pocket that is open at the side
     back, sides = [level(flat.difference(whole), 0.0)], _edge(tile.difference(whole), np.inf)
     out = []
     for g, depth in cuts:
