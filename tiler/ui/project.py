@@ -1,4 +1,4 @@
-"""A project folder (projects/<name>/) as the app sees it: create, open, change settings, save. No Qt in here.
+"""A project folder (Projects/<name>/) as the app sees it: create, open, change settings, save. No Qt in here.
 
 The two TOML files stay the only place settings are kept, so the command line and a text editor work on the same project. They are
 edited in place: comments, order and untouched values stay exactly as they are."""
@@ -13,7 +13,6 @@ from tomlkit.exceptions import TOMLKitError
 from tiler.core.sources import home_of
 
 ROOT = Path(__file__).resolve().parents[2]   # repository folder
-PROJECTS = ROOT / "projects"
 FILES = {"project": "project.toml", "prep": "prep.toml"}
 TEMPLATES = {"project": ROOT / "configs" / "defaults.toml", "prep": ROOT / "configs" / "prep_defaults.toml"}
 
@@ -59,7 +58,7 @@ class ProjectError(Exception):
     """Something the user has to fix; the text says what."""
 
 
-def check_name(name, parent=PROJECTS):
+def check_name(name, parent):
     """Stop on project names that are taken or that some system can't use as a folder name."""
     if not name or name != name.strip() or name.startswith(".") or name.endswith("."):
         raise ProjectError("The name can't be empty, start or end with a space or a dot.")
@@ -71,7 +70,7 @@ def check_name(name, parent=PROJECTS):
         raise ProjectError(f"There is already a project called {name}.")
 
 
-def list_projects(parent=PROJECTS):
+def list_projects(parent):
     """Folders in `parent` that hold a project."""
     parent = Path(parent)
     return sorted((p for p in parent.iterdir() if (p / FILES["project"]).is_file()), key=lambda p: p.name.lower()) if parent.is_dir() else []
@@ -118,7 +117,7 @@ class Project:
                 raise ProjectError(f"{path} is not valid TOML: {e}")
 
     @classmethod
-    def create(cls, name, parent=PROJECTS):
+    def create(cls, name, parent):
         """New project folder with both files filled from the defaults; what depends on the map is left empty."""
         check_name(name, parent)
         texts = {which: _from_template(which, name) for which in TEMPLATES}

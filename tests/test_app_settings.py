@@ -109,7 +109,7 @@ def test_the_repository_can_be_the_folder(make_window):
     """To go on with the projects in there."""
     w = make_window()
     w.app_tab.set_folder(ROOT)
-    assert w.projects_folder == ROOT / "projects" and {"Alaska", "Iowa"} <= {w.list.item(i).text() for i in range(w.list.count())}
+    assert w.projects_folder == ROOT / "projects"
     assert sources.shared_folder() == ROOT / "sources"
 
 

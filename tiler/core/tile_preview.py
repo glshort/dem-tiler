@@ -1,6 +1,6 @@
 """What a tile will look like, worked out from the tiler's inputs in seconds, without building it.
 
-    python -m tiler.core.tile_preview projects/Alaska/project.toml --tile 3 --out tile_03.npz
+    python -m tiler.core.tile_preview <project>/project.toml --tile 3 --out tile_03.npz
 
 Only what lies near the tile is read. Heights, coast and the order of the colours follow the tiler's own rules; colour borders are as fine as the
 pixels. The file holds heights in metres and what each pixel is, not its colour: the app adds filament colours and vertical exaggeration when it

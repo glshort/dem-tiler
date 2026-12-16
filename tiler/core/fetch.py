@@ -1,7 +1,7 @@
 """Download a project's source data, as listed in its SOURCES.md, into the folder all projects share (see sources.py).
 
-  python -m tiler.core.fetch projects/Iowa              # download what is missing; say how to get what can't be downloaded by a program
-  python -m tiler.core.fetch projects/Iowa --status     # only say what is there and what isn't
+  python -m tiler.core.fetch <project>              # download what is missing; say how to get what can't be downloaded by a program
+  python -m tiler.core.fetch <project> --status     # only say what is there and what isn't
 
 SOURCES.md has one `## path` heading per file, then `- key: value` lines (explained at its top). A heading that ends in / is a folder: what it
 says goes for the files listed below it, and they count as one dataset. Any other file is a dataset of its own. The paths are those in the shared

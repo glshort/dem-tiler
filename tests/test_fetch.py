@@ -14,7 +14,7 @@ import pytest
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
 
-from synthetic import ROOT
+from synthetic import EXAMPLES, ROOT
 from tiler.core import fetch
 from tiler.ui.main_window import MainWindow
 
@@ -103,7 +103,7 @@ def states(root, datasets):
 @pytest.mark.parametrize("name", ["Alaska", "Iowa"])
 def test_lists_of_the_projects(tmp_path, name):
     """Every dataset can be downloaded, or comes with instructions."""
-    datasets = fetch.read(ROOT / "projects" / name)
+    datasets = fetch.read(EXAMPLES / name)
     for ds in datasets:
         assert fetch.to_load(tmp_path, ds) or fetch.instructions(tmp_path, ds), ds.path
     by_hand = {ds.path for ds in datasets if fetch.instructions(tmp_path, ds)}

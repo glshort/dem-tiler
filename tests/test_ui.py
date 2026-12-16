@@ -19,7 +19,7 @@ from PySide6.QtWidgets import QApplication, QGraphicsScene
 from shapely import affinity
 from shapely.geometry import Point
 
-from synthetic import CENTRE, CRS, ROOT, make_project, tomllib
+from synthetic import CENTRE, CRS, EXAMPLES, ROOT, make_project, tomllib
 from tiler.core import layout, prep_inputs
 from tiler.core.config import load_config, read_toml
 from tiler.core.prep_inputs import load_config as load_prep_config
@@ -49,7 +49,7 @@ def window(app, tmp_path):
 
 # ---------------------------------------------------------------- project files
 def test_changes_leave_the_rest_of_the_file_alone(tmp_path):
-    original = (ROOT / "projects" / "Alaska" / "project.toml").read_bytes().replace(b"\r\n", b"\n")
+    original = (EXAMPLES / "Alaska" / "project.toml").read_bytes().replace(b"\r\n", b"\n")
     for newline in (b"\n", b"\r\n"):
         path = tmp_path / "project.toml"
         path.write_bytes(original.replace(b"\n", newline))
@@ -102,7 +102,7 @@ def test_paths_are_written_the_same_on_every_system(tmp_path):
     assert "\\" not in outside and p.to_path(outside) == tmp_path / "x.gpkg"
     shared = ROOT / "assets" / "bambu_template.3mf"
     assert p.get("OUTPUT_FOLDER") == "a_tiles" and shared.is_file() and p.to_path(p.get("BAMBU_TEMPLATE_3MF")) == shared          # a new project starts with it
-    assert Project(ROOT / "projects" / "Alaska").to_setting(shared) == "../../assets/bambu_template.3mf"
+    assert Project(EXAMPLES / "Alaska").to_setting(shared) == "../../../assets/bambu_template.3mf"
 
 
 # ---------------------------------------------------------------- window
@@ -163,7 +163,7 @@ def test_printer_of_an_older_project(window, tmp_path):
 
 
 def test_opening_a_project_changes_nothing(window):
-    window.open_project(ROOT / "projects" / "Alaska")
+    window.open_project(EXAMPLES / "Alaska")
     assert window.project.name == "Alaska" and not window.isWindowModified() and window.errors == []
 
 
@@ -223,7 +223,7 @@ def test_stage_texts_match_the_core():
 
 def test_add_and_remove_stages(tmp_path):
     for f in ("project.toml", "prep.toml"):
-        (tmp_path / f).write_bytes((ROOT / "projects" / "Alaska" / f).read_bytes().replace(b"\r\n", b"\n"))
+        (tmp_path / f).write_bytes((EXAMPLES / "Alaska" / f).read_bytes().replace(b"\r\n", b"\n"))
     p = Project(tmp_path)                                            # Alaska may be using these two or not: start with its own files
     for stage, own in (("ocean_border", "ocean_border.gpkg"), ("tile_grid", "alaska_tiles.gpkg")):
         if p.has_stage(stage):

@@ -1,4 +1,4 @@
-# Tiler defaults: what a new project's project.toml starts with (the app copies it; by hand: copy it to projects/<name>/project.toml).
+# Tiler defaults: what a new project's project.toml starts with (the app copies it; by hand: copy it to <project>/project.toml).
 #
 # Tiler configuration (tiler/core/build_tiles.py).
 #

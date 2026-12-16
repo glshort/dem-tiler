@@ -225,16 +225,11 @@ __marimo__/
 # The source data of all projects, as downloaded
 /sources/
 
-# Project data: interim layers and built tiles live in projects/<name>/ beside its .toml files. Tracked: the .toml files, the list of
-# sources (SOURCES.md: what to download, from where), and the vector files right in the project folder, which are your own and can't be
-# rebuilt from the sources (hand edits, your own tile grid or border)
-/projects/*/*
-!/projects/*/*.toml
-!/projects/*/SOURCES.md
+# Projects are the user's own and normally lie elsewhere (App settings)
+/projects/
 *.gpkg
 *.gpkg-shm
 *.gpkg-wal
-!/projects/*/*.gpkg
 *.tif
 *.tiff
 *.tif.aux.xml

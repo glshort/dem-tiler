@@ -1,8 +1,8 @@
 """Builds the print tiles of one project: one 3MF (or STL) per tile of the grid.
 
-    python -m tiler.core.build_tiles projects/Alaska/project.toml              # every tile that isn't there yet
-    python -m tiler.core.build_tiles projects/Alaska/project.toml --tiles 3 7  # only these, also if they are there but out of date
-    python -m tiler.core.build_tiles projects/Alaska/project.toml --status     # only say what there is; changes nothing
+    python -m tiler.core.build_tiles <project>/project.toml              # every tile that isn't there yet
+    python -m tiler.core.build_tiles <project>/project.toml --tiles 3 7  # only these, also if they are there but out of date
+    python -m tiler.core.build_tiles <project>/project.toml --status     # only say what there is; changes nothing
 
 What each finished tile was built with is recorded next to the tiles' folder, in OUTPUT_FOLDER.built.json."""
 import argparse
@@ -42,7 +42,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple
 
-ROOT = Path(__file__).resolve().parents[2]   # repository folder
 from tiler.core import common
 from tiler.core.common import KEYS, LAYOUT, crs_label, file_bytes_id, map_extent_m, utf8_output, vector_id
 from tiler.core import relief
@@ -3049,7 +3048,7 @@ def build(cfg, rebuild=False, tiles=None):
 def main(argv=None):
     global _TELL
     ap = argparse.ArgumentParser(description="Build the print tiles of one project.")
-    ap.add_argument("config", nargs="?", default=str(ROOT / "projects" / "Alaska" / "project.toml"), help="project TOML file (default: projects/Alaska/project.toml)")
+    ap.add_argument("config", help="the project.toml of a project")
     ap.add_argument("--rebuild", action="store_true", help="if settings or inputs changed: delete OUTPUT_FOLDER and build every tile again (normally it stops). "
                     "With --tiles: build those again even if they are up to date, and leave the others alone")
     ap.add_argument("--tiles", nargs="+", metavar="TILE", help="build only these tiles (3 or tile_03), also if they are out of date; the others stay as they are. "

@@ -112,7 +112,7 @@ class SourcesTab(QWidget):
                 datasets = fetch.read(self.project.folder)
                 if datasets is None:
                     note = (f"This project has no list of its source data. With one, {self.project.folder / fetch.LIST}, the data can be downloaded here; the "
-                            f"lists of the projects Alaska and Iowa show how it is written. Without it, put your files anywhere and pick them in the Prep tab.")
+                            f"list of a new project for a US state shows how it is written. Without it, put your files anywhere and pick them in the Prep tab.")
             except fetch.Problem as e:
                 note = str(e)
         self.note.setText(note)

@@ -82,5 +82,5 @@ def test_tower_search_skips_only_hopeless_shifts(tmp_path, monkeypatch):
 
 
 def test_shipped_configs_have_every_key():
-    for p in ("configs/defaults.toml", "projects/Alaska/project.toml"):
+    for p in ("configs/defaults.toml", "tests/projects/Alaska/project.toml"):
         read_toml(ROOT / p)

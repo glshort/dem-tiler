@@ -39,15 +39,17 @@ alternative (not tested).
 ## Run (from this folder, environment activated)
 
 ```
-python -m tiler.core.fetch projects/Alaska                        # download the raw sources
-python -m tiler.core.prep_inputs projects/Alaska/prep.toml        # raw sources -> interim layers
-python -m tiler.core.build_tiles projects/Alaska/project.toml     # interim layers -> one 3MF per tile
+python -m tiler.core.fetch <project>                        # download the raw sources
+python -m tiler.core.prep_inputs <project>/prep.toml        # raw sources -> interim layers
+python -m tiler.core.build_tiles <project>/project.toml     # interim layers -> one 3MF per tile
 ```
+
+`<project>` is the folder of a project, for instance `~/DEM-Tiler/Projects/Alaska`. The repository comes without any: the app makes them.
 
 `fetch` gets what is listed in the project's `SOURCES.md` and isn't there yet, checks it, and says how to get by hand what a program can't
 download (an account is needed, for instance). Stopped downloads go on where they were. `--status` only says what is there, `--only` picks datasets.
 
-All projects share one folder for these downloads, `sources` next to `projects` (not in git), so each file is kept and downloaded once. A project only uses the files on its
+All projects share one folder for these downloads, `Sources` next to `Projects`, so each file is kept and downloaded once. A project only uses the files on its
 own list, also where its settings name a whole folder of tiles. If two downloads need the same file at the same time, one gets it and the other waits.
 Before you delete anything in there, look whether another project's `SOURCES.md` lists it.
 
@@ -66,7 +68,7 @@ through, one plate per tile in `layout.3mf`. Its outline comes from the `[layout
 (Bowties, or `--tiles bowties`).
 
 For a map of one or more US states (the lower 48 and DC), the app fills in a whole project: New project > US states. It lists the source data each
-state needs, ready to download, and sets the projection, the layers and the rivers to suit the print size. States with a coast can get a strip of sea. Iowa is an example of the result, set up by hand.
+state needs, ready to download, and sets the projection, the layers and the rivers to suit the print size. States with a coast can get a strip of sea.
 
 Or use the app: it creates projects, downloads their source data, edits their settings, runs the prep stages and builds the tiles you pick from a list, with a 3D preview of what each one will look like. Double-click
 `DEM Tiler.bat` (Windows) or `DEM Tiler.command` (macOS, and Linux if the file manager runs scripts), or:
@@ -84,8 +86,8 @@ there, too. The commands above find the sources by themselves: next to the folde
 If settings or inputs changed since the tiles in `OUTPUT_FOLDER` were built, `build_tiles` without `--tiles` stops. Run it with `--rebuild` to
 delete that whole folder and build every tile again. (`RESUME = false` in `project.toml` does that on every run, without asking.)
 
-A project folder can be copied to another place or computer (as `projects/<name>` in a copy of the repository, or `Projects/<name>` in a `DEM-Tiler` folder; its sources are downloaded again, or copy
-`sources/` too). Finished tiles are still recognised; keep the files' modification times
+A project folder can be copied to another place or computer (as `Projects/<name>` in a `DEM-Tiler` folder; its sources are downloaded again, or copy
+`Sources/` too; pick the slicer templates again if this repository lies somewhere else there). Finished tiles are still recognised; keep the files' modification times
 when copying, or the prep stages run again.
 
 ## Layout
@@ -96,6 +98,6 @@ when copying, or the prep stages run again.
 | `tiler/ui/` | the desktop app (PySide6) |
 | `configs/defaults.toml` | every tiler setting, project-specific ones left empty; what a new project starts with (`prep_defaults.toml`: the same for the prep stages, `prep_optional.toml`: the ones a map may not need) |
 | `assets/` | Bambu Studio projects (H2D) the tile files take their printer, filament and print settings from; shared by all projects |
-| `projects/<name>/` | one project: `project.toml` (tiler settings), `prep.toml` (prep stages), `SOURCES.md` (what it needs from `sources/`), and its interim layers, masks and tiles (data not in git) |
-| `sources/` | the source data of all projects, as downloaded (not in git) |
+| `DEM-Tiler/Projects/<name>/`, outside the repository | one project: `project.toml` (tiler settings), `prep.toml` (prep stages), `SOURCES.md` (what it needs from `Sources/`), and its interim layers, masks and tiles |
+| `DEM-Tiler/Sources/`, outside the repository | the source data of all projects, as downloaded |
 | `tests/` | config checks and end-to-end builds of a small synthetic map (a few minutes) |

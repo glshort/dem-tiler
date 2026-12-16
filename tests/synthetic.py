@@ -19,6 +19,7 @@ try:
 except ModuleNotFoundError:        # Python < 3.11
     import tomli as tomllib
 
+EXAMPLES = Path(__file__).resolve().parent / "projects"                       # settings and lists of real projects, without their data
 ROOT = Path(__file__).resolve().parent.parent
 CRS = 3338
 NODATA = -9999.0
