@@ -222,14 +222,15 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-# Project data: sources, interim layers and built tiles live in projects/<name>/ beside its .toml files. Tracked: the .toml files, the list of
-# sources (sources/SOURCES.md: what to download, from where), and the vector files right in the project folder, which are your own and can't be
+# The source data of all projects, as downloaded
+/sources/
+
+# Project data: interim layers and built tiles live in projects/<name>/ beside its .toml files. Tracked: the .toml files, the list of
+# sources (SOURCES.md: what to download, from where), and the vector files right in the project folder, which are your own and can't be
 # rebuilt from the sources (hand edits, your own tile grid or border)
 /projects/*/*
 !/projects/*/*.toml
-!/projects/*/sources/
-/projects/*/sources/*
-!/projects/*/sources/SOURCES.md
+!/projects/*/SOURCES.md
 *.gpkg
 *.gpkg-shm
 *.gpkg-wal

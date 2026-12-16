@@ -1,17 +1,21 @@
-"""The Sources tab: the source data listed in sources/SOURCES.md, what is there, a download of the rest with its progress, and instructions for
-what has to be got by hand."""
+"""The Sources tab: the source data listed in the project's SOURCES.md, what is there (in the folder all projects share), a download of the rest with its progress, and instructions for
+what has to be got by hand.
+
+Every click on a download button starts a run of its own (a process), also while others are going on. Each brings several files at a time."""
 import html
 import re
 
 from PySide6.QtCore import QEvent, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QHeaderView, QLabel, QPlainTextEdit, QProgressBar, QPushButton, QSplitter, QTextBrowser,
+from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QHeaderView, QLabel, QPlainTextEdit, QProgressBar, QPushButton, QSpinBox, QSplitter, QTextBrowser,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from tiler.core import fetch
+from tiler.core.sources import shared_folder
 from tiler.ui.prep_process import PrepProcess
 from tiler.ui.prep_tab import COLOURS, _dot, add_text
 
+AT_ONCE_KEY, AT_ONCE_MOST = "downloads_at_once", 10                  # in the app's settings; more would be rude to the servers
 ABOUT = (("what", "What"), ("used by", "Used by"), ("licence", "Licence"), ("cite", "Cite"), ("downloaded", "Listed version"), ("note", "Note"))
 
 
@@ -35,10 +39,10 @@ class SourcesTab(QWidget):
         self.datasets, self.status = {}, {}                         # by heading
         self.errors = {}                                            # {dataset: why its download failed}
         self.items, self.bars = {}, {}
-        self._process, self._loading = None, set()                  # the datasets that are being downloaded
+        self._runs, self._heard_last = {}, {}                       # {process: datasets it still has to bring}, {process: its last progress}
 
         self.list = QTreeWidget()
-        self.list.setHeaderLabels(["Dataset", "Size", "Progress", "State"])
+        self.list.setHeaderLabels(["Dataset", "Size", "Progress", "Status"])
         self.list.setRootIsDecorated(False)
         self.list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         for column in (0, 1):
@@ -58,6 +62,12 @@ class SourcesTab(QWidget):
         for b in (self.all_button, self.one_button, self.stop_button, self.folder_button):
             buttons.addWidget(b)
         buttons.addStretch(1)
+        self.at_once = QSpinBox(minimum=1, maximum=AT_ONCE_MOST, prefix="Up to ", suffix=" files at a time")
+        self.at_once.setToolTip("How many files a download brings side by side. Downloads you start while others are running come on top.\n"
+                                "Counts from the next download you start.")
+        self.at_once.setValue(int(window.settings.value(AT_ONCE_KEY, fetch.AT_ONCE)))
+        self.at_once.valueChanged.connect(lambda n: window.settings.setValue(AT_ONCE_KEY, n))
+        buttons.addWidget(self.at_once)
 
         self.total_text, self.total = QLabel(), QProgressBar()
         self.details = QTextBrowser()
@@ -94,7 +104,7 @@ class SourcesTab(QWidget):
 
     @property
     def root(self):
-        return self.project.folder / "sources"
+        return shared_folder()
 
     @property
     def current(self):
@@ -106,9 +116,9 @@ class SourcesTab(QWidget):
         datasets, note = None, ""
         if self.project:
             try:
-                datasets = fetch.read(self.root)
+                datasets = fetch.read(self.project.folder)
                 if datasets is None:
-                    note = (f"This project has no list of its source data. With one, {self.root / fetch.LIST}, the data can be downloaded here; the "
+                    note = (f"This project has no list of its source data. With one, {self.project.folder / fetch.LIST}, the data can be downloaded here; the "
                             f"lists of the projects Alaska and Iowa show how it is written. Without it, put your files anywhere and pick them in the Prep tab.")
             except fetch.Problem as e:
                 note = str(e)
@@ -161,8 +171,10 @@ class SourcesTab(QWidget):
     def _show_state(self, path):
         item, status = self.items[path], self.status[path]
         state, text = status["state"], status["text"]
+        if state != "problem":                                      # that one starts with a file name
+            text = text[:1].upper() + text[1:]
         if path in self._loading:
-            state, text = "running", item.text(3) if item.text(3).startswith(("downloading", "checking")) else "downloading"
+            state, text = "running", item.text(3) if item.text(3).startswith(("Downloading", "Checking", "Waiting")) else "Downloading"
         elif path in self.errors:
             state, text = "problem", self.errors[path]
         item.setIcon(3, _dot(COLOURS.get("new" if state == "manual" else state)))
@@ -181,7 +193,7 @@ class SourcesTab(QWidget):
             out.append(f"<p><b>The download failed:</b> {_linked(self.errors[ds.path])}</p>")
         elif self.status[ds.path]["state"] == "problem":
             out.append(f"<p><b>{html.escape(self.status[ds.path]['text'])}.</b> It may be an unfinished download or another version. Move it away to "
-                       f"have it downloaded again, or correct its size in {fetch.LIST} if it is the right one.</p>")
+                       f"have it downloaded again (other projects may use it, too), or correct its size in {fetch.LIST} if it is the right one.</p>")
         if todo := fetch.instructions(self.root, ds, failed):
             why, steps = todo
             head = "Or get it by hand:" if failed else f"To get by hand, because {why}:"
@@ -196,10 +208,10 @@ class SourcesTab(QWidget):
         self._show_running()
 
     def _show_running(self):
-        busy = self.running
+        busy, loading = self.running, self._loading
         ds = self.datasets.get(self.current)
-        self.all_button.setEnabled(not busy and any(fetch.to_load(self.root, d) for d in self.datasets.values()))
-        self.one_button.setEnabled(not busy and ds is not None and bool(fetch.to_load(self.root, ds)))
+        self.all_button.setEnabled(any(path not in loading and fetch.to_load(self.root, d) for path, d in self.datasets.items()))
+        self.one_button.setEnabled(ds is not None and ds.path not in loading and bool(fetch.to_load(self.root, ds)))
         self.stop_button.setEnabled(busy)
         self.folder_button.setEnabled(ds is not None)
         self.total.setVisible(busy)
@@ -219,59 +231,78 @@ class SourcesTab(QWidget):
     # ---------------------------------------------------------------- download
     @property
     def running(self):
-        return self._process is not None
+        return bool(self._runs)
+
+    @property
+    def _loading(self):
+        """The datasets that are being downloaded."""
+        return set().union(*self._runs.values())
 
     def download(self, only=None):
-        """One dataset, or all that is missing and can be downloaded."""
+        """One dataset, or all that is missing and can be downloaded; those that are coming already aren't started twice."""
         self.refresh()                                              # files may have come or gone
-        load = {path for path, ds in self.datasets.items() if only in (None, path) and fetch.to_load(self.root, ds)}
-        if self.running or not load:
+        load = {path for path, ds in self.datasets.items() if only in (None, path) and path not in self._loading and fetch.to_load(self.root, ds)}
+        if not load:
             return
-        self._loading = load
         for path in load:
             self.errors.pop(path, None)
             self.bars[path].setRange(0, 1000)
             self.bars[path].setValue(0)
-        self._process = p = FetchProcess(self.project.folder, ["--only", *(ds for ds in self.datasets if ds in load)], self)
+            self.items[path].setText(3, "")
+        p = FetchProcess(self.project.folder, ["--at-once", str(self.at_once.value()), "--only", *(ds for ds in self.datasets if ds in load)], self)
+        self._runs[p] = load
         p.text.connect(lambda text: add_text(self.log, text))
-        p.event.connect(self._heard)
-        p.ended.connect(self._ended)
-        self.total.setRange(0, 0)
-        self.total_text.setText("All: starting")
+        p.event.connect(lambda event: self._heard(p, event))
+        p.ended.connect(lambda ok: self._ended(p, ok))
+        if len(self._runs) == 1:
+            self.total.setRange(0, 0)
+            self.total_text.setText("All: starting")
         self.refresh()
         p.start()
 
-    def _heard(self, event):
+    def _heard(self, run, event):
         if event["event"] == "progress":
             for path, p in event["datasets"].items():
-                if path in self._loading and path in self.items:
+                if path in self._runs[run] and path in self.items:
                     self._show_bar(self.bars[path], p)
-                    text = "checking" if p["checking"] else "downloading"
-                    self.items[path].setText(3, f"{text}, {fetch.size_text(p['done'])}" + (f" of {fetch.size_text(p['total'])}" if p["total"] else ""))
-            self._show_bar(self.total, event)
-            self.total_text.setText(f"All: {fetch.progress_text(event)}")
+                    text = "Checking" if p["checking"] else "Waiting for another download" if p["waiting"] else "Downloading"
+                    self.items[path].setText(3, f"{text}, {fetch.size_text(p['done'])}" + (f" of {fetch.size_text(p['total'])}" if p["total"] else "")
+                                             + (f", {fetch.size_text(int(p['rate']))}/s" if p["rate"] and not p["checking"] else ""))
+            self._heard_last[run] = event
+            self._show_total()
         elif event["event"] == "fetched":
-            self._loading.discard(event["dataset"])
+            self._runs[run].discard(event["dataset"])
             if event["error"]:
                 self.errors[event["dataset"]] = event["error"]
             self.refresh()
             if not event["error"]:
                 self.arrived.emit()
 
+    def _show_total(self):
+        """Of all runs together."""
+        every = list(self._heard_last.values())
+        if every:
+            totals, rates = [e["total"] for e in every], [e["rate"] for e in every if e["rate"]]
+            p = {"done": sum(e["done"] for e in every), "total": None if None in totals else sum(totals), "rate": sum(rates) if rates else None}
+            self._show_bar(self.total, p)
+            self.total_text.setText(f"All: {fetch.progress_text(p)}")
+
     def _show_bar(self, bar, p):
         bar.setRange(0, 1000 if p["total"] else 0)                  # 0 to 0: moving, no telling how long
         if p["total"]:
             bar.setValue(min(1000 if p["done"] == p["total"] else 999, 1000 * p["done"] // p["total"]))     # 1000 steps: sizes don't fit Qt's numbers
 
-    def _ended(self, ok):
-        output = self._process.output
-        self._process.deleteLater()
-        self._process, unfinished = None, self._loading
-        self._loading = set()
+    def _ended(self, run, ok):
+        output, unfinished = run.output, self._runs.pop(run)
+        self._heard_last.pop(run, None)
+        run.deleteLater()
         if not ok and unfinished:                                   # it didn't get to them: no room on the disk, for instance
             last = (output.strip().splitlines() or ["it ended without a word"])[-1]
             self.errors.update(dict.fromkeys(unfinished, last))
         self.refresh()
+        self._show_total()
+        if self.running:
+            return
         todo = [path for path in self.items if path in self.errors or self.status[path]["state"] == "manual"]
         if todo and self.current not in todo:
             self.list.setCurrentItem(self.items[todo[0]])           # its instructions
@@ -285,8 +316,8 @@ class SourcesTab(QWidget):
         self.refresh()
 
     def stop(self):
-        """End the download, without a word."""
-        if self._process:
-            self._process.stop()
-            self._process.deleteLater()
-        self._process, self._loading = None, set()
+        """End all downloads, without a word."""
+        for run in self._runs:
+            run.stop()
+            run.deleteLater()
+        self._runs, self._heard_last = {}, {}

@@ -1,5 +1,14 @@
-"""On GitHub Actions, failed tests are also written as annotations: those can be read on the run's page without opening the log."""
+"""On GitHub Actions, failed tests are also written as annotations: those can be read on the run's page without opening the log.
+No test touches the real folder of source data: each has one of its own."""
 import os
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def shared_sources(tmp_path, monkeypatch):
+    monkeypatch.setenv("DEM_TILER_SOURCES", str(tmp_path / "sources"))
+    return tmp_path / "sources"
 
 
 def pytest_terminal_summary(terminalreporter):

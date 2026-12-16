@@ -1,5 +1,7 @@
 """Source files kept as they were downloaded: packed (.zip, .tar.gz, ...) or not.
 
+All projects share one folder for them, `sources` in the repository (`shared_folder`), so that each file is kept once.
+
 A source path can name a packed file (`sources/x.zip`) or a file inside one (`sources/x.zip/folder/y.shp`). Packed files are unpacked once, when a
 stage needs them, into the interim folder's `unpacked` folder, and used again until the packed file changes. Reading straight out of one would
 be very slow for big ones: a database or a raster needs to jump around in its file, and a packed file can only be read from the start."""
@@ -21,6 +23,11 @@ except ImportError:          # Windows
 PACKED = (".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz")
 VECTORS = {".shp", ".gpkg", ".geojson", ".json", ".fgb", ".gdb", ".kml", ".gml", ".sqlite"}
 RASTERS = {".tif", ".tiff", ".img", ".hgt", ".dt0", ".dt1", ".dt2", ".bil", ".flt", ".asc", ".jp2", ".vrt"}
+
+
+def shared_folder():
+    """Where the downloads of all projects are. DEM_TILER_SOURCES (an environment variable) names another place, for the tests."""
+    return Path(os.environ.get("DEM_TILER_SOURCES") or Path(__file__).resolve().parents[2] / "sources").resolve()
 
 
 def is_packed(path):
@@ -63,6 +70,16 @@ def _try_lock(f):
         return True
     except OSError:
         return False
+
+
+@contextmanager
+def try_lock(path):
+    """True if nobody else has this lock: then it is ours until the end of the `with`. False right away otherwise. As for only_one, the system
+    lets go of it when a process ends, and the file stays."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a+b") as f:
+        yield _try_lock(f)
 
 
 @contextmanager

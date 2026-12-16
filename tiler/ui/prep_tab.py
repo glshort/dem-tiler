@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDoubleSpinBox, QFi
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from tiler.core.print_sizes import SIZES, default_mm, on_ground
+from tiler.core.sources import shared_folder
 from tiler.ui.open_file import KEY as QGIS_KEY, open_file, qgis_program
 from tiler.ui.prep_process import PrepProcess
 from tiler.ui.preview import Preview
@@ -103,8 +104,13 @@ class ClassesField(QWidget):
             self.changed.emit([int(w) for w in words])
 
 
+def sources_start(project):
+    """Where to start looking for source data."""
+    return shared_folder() if shared_folder().is_dir() else project.folder
+
+
 class FileListField(QWidget):
-    """A list of files."""
+    """A list of source files."""
     changed = Signal(list)
 
     def __init__(self, title, file_filter, project, value):
@@ -131,11 +137,11 @@ class FileListField(QWidget):
         return [self.list.item(i).text() for i in range(self.list.count())]
 
     def browse(self):
-        paths, _ = QFileDialog.getOpenFileNames(self, self.title, str(self.project.folder), self.file_filter)
+        paths, _ = QFileDialog.getOpenFileNames(self, self.title, str(sources_start(self.project)), self.file_filter)
         self.add(paths)
 
     def browse_folder(self):
-        folder = QFileDialog.getExistingDirectory(self, self.title, str(self.project.folder))
+        folder = QFileDialog.getExistingDirectory(self, self.title, str(sources_start(self.project)))
         self.add([folder] if folder else [])
 
     def add(self, paths):
@@ -191,7 +197,8 @@ def make_field(setting, project, change):
         field.valueChanged.connect(lambda v: change("" if optional and not v else int(v) if whole else v))
     elif setting.kind in ("vector", "raster", "edits"):
         field = PathField(setting.label, RASTER_FILTER if setting.kind == "raster" else VECTOR_FILTER,
-                          "made by the first run" if setting.kind == "edits" else "not found")
+                          "made by the first run" if setting.kind == "edits" else "not found",
+                          start=None if setting.kind == "edits" else sources_start(project))
         field.show_setting(project, value)
         field.changed.connect(change)
     elif setting.kind == "rasters":

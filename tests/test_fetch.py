@@ -88,9 +88,10 @@ def write_list(root, *entries):
     return fetch.read(root)
 
 
-def run(root, datasets):
+def run(root, datasets, project=None):
+    """project: the folder with the list, if that isn't `root`."""
     events = []
-    f = fetch.Fetch(root, datasets, lambda text: None, lambda **e: events.append(e))
+    f = fetch.Fetch(project or root, root, datasets, lambda text: None, lambda **e: events.append(e))
     return f.run(), events
 
 
@@ -102,11 +103,11 @@ def states(root, datasets):
 @pytest.mark.parametrize("name", ["Alaska", "Iowa"])
 def test_lists_of_the_projects(tmp_path, name):
     """Every dataset can be downloaded, or comes with instructions."""
-    datasets = fetch.read(ROOT / "projects" / name / "sources")
+    datasets = fetch.read(ROOT / "projects" / name)
     for ds in datasets:
         assert fetch.to_load(tmp_path, ds) or fetch.instructions(tmp_path, ds), ds.path
     by_hand = {ds.path for ds in datasets if fetch.instructions(tmp_path, ds)}
-    assert by_hand == ({"Alaska_excluding_small_islands/", "canada/lpr_000b21a_e.zip", "glaciers/"} if name == "Alaska" else set())
+    assert by_hand == ({"outlines/alaska_coast/", "outlines/canada_provinces/lpr_000b21a_e.zip", "ice/alaska_glaciers_2020/"} if name == "Alaska" else set())
 
 
 @pytest.mark.parametrize("text", ["## ../x.zip", "## /x.zip", "## C:/x.zip", "## a\\..\\..\\x", "## a/../../x", "## a\n## a", "## a\n- url: file:///etc/passwd",
@@ -141,14 +142,18 @@ def test_instructions(tmp_path):
 
 
 def test_stages_know_what_is_missing(tmp_path):
-    write_list(tmp_path / "sources", entry("dem/", page="https://example.org"), entry("dem/1.tif"), entry("dem/2.tif"), entry("s/a.shp"), entry("s/a.dbf"),
-               entry("z.zip"))
-    s = tmp_path / "sources"
-    (s / "dem").mkdir()
+    p, s = tmp_path / "p", tmp_path / "sources"
+    write_list(p, entry("dem/", page="https://example.org"), entry("dem/1.tif"), entry("dem/2.tif"), entry("s/a.shp"), entry("s/a.dbf"), entry("z.zip"),
+               entry("ice/", page="https://example.org"))
+    (s / "dem").mkdir(parents=True)
     (s / "dem" / "1.tif").write_bytes(b"x")
-    assert fetch.not_there(s / "dem") == ["dem/2.tif"] and fetch.not_there(s / "dem" / "1.tif") == []
-    assert fetch.not_there(s / "s" / "a.shp") == ["s/a.shp", "s/a.dbf"] and fetch.not_there(s / "z.zip" / "in.shp") == ["z.zip"]
-    assert fetch.not_there(tmp_path / "elsewhere.tif") == []
+    assert fetch.not_there(p, s / "dem") == ["dem/2.tif"] and fetch.not_there(p, s / "dem" / "1.tif") == []
+    assert fetch.not_there(p, s / "s" / "a.shp") == ["s/a.shp", "s/a.dbf"] and fetch.not_there(p, s / "z.zip" / "in.shp") == ["z.zip"]
+    assert fetch.not_there(p, tmp_path / "elsewhere.tif") == []
+
+    # of a folder in the shared one, only what the project lists is its own
+    assert fetch.only_listed(p, s / "dem") == {s / "dem" / "1.tif", s / "dem" / "2.tif"} and fetch.only_listed(tmp_path, s / "dem") is None
+    assert fetch.only_listed(p, s / "ice") is None and fetch.only_listed(p, s / "other") is None and fetch.only_listed(p, tmp_path / "dem") is None
 
 
 # ---------------------------------------------------------------- download
@@ -194,7 +199,7 @@ def test_a_newer_version_is_not_glued_to_an_older_one(tmp_path, server):
     """Without a sha256, the server's version mark decides."""
     server.files, server.how = {"/a": DATA}, {"/a": "cut"}
     datasets = write_list(tmp_path, entry("a.zip", f"{server.url}/a"))
-    f = fetch.Fetch(tmp_path, datasets)
+    f = fetch.Fetch(tmp_path, tmp_path, datasets)
     with pytest.raises(ConnectionError):
         f._connect(datasets[0].files[0], tmp_path / "a.zip.part", tmp_path / "a.zip.part.from")
     server.files = {"/a": DATA[::-1]}
@@ -227,9 +232,75 @@ def test_no_room(tmp_path, server):
         run(tmp_path, datasets)
 
 
+# ---------------------------------------------------------------- several at once
+def in_background(project):
+    return subprocess.Popen([sys.executable, "-m", "tiler.core.fetch", str(project)], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                            encoding="utf-8")
+
+
+def wait_for(condition):
+    end = time.monotonic() + 60
+    while not condition():
+        assert time.monotonic() < end
+        time.sleep(0.02)
+
+
+def test_two_projects_need_the_same_file(tmp_path, server):
+    """It comes once, the second one gets on with its other files meanwhile, shows how far it is, and checks and writes it down for itself."""
+    server.files, server.how = {"/a": DATA, "/b": DATA[:7000]}, {"/a": "slow"}
+    root, one, two = tmp_path / "sources", tmp_path / "one", tmp_path / "two"
+    write_list(one, entry("x/a.zip", f"{server.url}/a", DATA))
+    datasets = write_list(two, entry("x/a.zip", f"{server.url}/a"), entry("b.zip", f"{server.url}/b", DATA[:7000]))        # no size or sha256 known
+    first = in_background(one)
+    wait_for(lambda: (fetch.part_of(root, datasets[0].files[0])).exists())
+    errors, events = run(root, datasets, two)
+    assert first.communicate(timeout=60) and first.returncode == 0 and errors == {}
+    assert [p for p, _ in server.asked] == ["/a", "/b"] and (root / "x" / "a.zip").read_bytes() == DATA
+    assert [e["dataset"] for e in events if e["event"] == "fetched"] == ["b.zip", "x/a.zip"]
+    shown = [e["datasets"]["x/a.zip"] for e in events if e["event"] == "progress"]
+    assert any(p["waiting"] and 0 < p["done"] < len(DATA) for p in shown) and not shown[-1]["waiting"] and shown[-1]["done"] == len(DATA)
+    written = fetch.read(two)[0].files[0]
+    assert written.size == len(DATA) and written.sha256 == hashlib.sha256(DATA).hexdigest()
+
+
+def test_taking_over_from_a_stopped_download(tmp_path, server):
+    """Killed, it leaves no lock behind; the one that waited goes on where it stopped."""
+    server.files, server.how = {"/a": DATA}, {"/a": "slow"}
+    root, one, two = tmp_path / "sources", tmp_path / "one", tmp_path / "two"
+    datasets = [write_list(p, entry("a.zip", f"{server.url}/a", DATA)) for p in (one, two)][1]
+    first, second = in_background(one), None
+    try:
+        wait_for(lambda: (root / "a.zip.part").exists() and (root / "a.zip.part").stat().st_size > 100_000)
+        done = []
+        second = threading.Thread(target=lambda: done.append(run(root, datasets, two)[0]))
+        second.start()
+        time.sleep(0.5)
+        assert [p for p, _ in server.asked] == ["/a"]
+        del server.how["/a"]
+    finally:
+        first.kill()
+        first.communicate()
+    second.join(60)
+    assert done == [{}] and (root / "a.zip").read_bytes() == DATA
+    assert len(server.asked) == 2 and server.asked[1][1].startswith("bytes=")
+
+
+def test_another_version_from_another_project(tmp_path, server):
+    """The two lists don't agree on what the file is: the second project says so and leaves it alone."""
+    server.files, server.how = {"/a": DATA}, {"/a": "slow"}
+    root, one, two = tmp_path / "sources", tmp_path / "one", tmp_path / "two"
+    write_list(one, entry("a.zip", f"{server.url}/a", DATA))
+    datasets = write_list(two, entry("a.zip", f"{server.url}/a", DATA[::-1]))
+    first = in_background(one)
+    wait_for((root / "a.zip.part").exists)
+    errors, _ = run(root, datasets, two)
+    first.communicate(timeout=60)
+    assert "not the one on this project's list" in errors["a.zip"] and (root / "a.zip").read_bytes() == DATA
+
+
 def test_command_line(tmp_path, server):
     server.files = {"/a": DATA}
-    write_list(tmp_path / "sources", entry("a.zip", f"{server.url}/a", DATA), entry("ice/", page="https://example.org/ice", login="Some Agency"))
+    write_list(tmp_path, entry("a.zip", f"{server.url}/a", DATA), entry("ice/", page="https://example.org/ice", login="Some Agency"))
 
     def command(*args):
         return subprocess.run([sys.executable, "-m", "tiler.core.fetch", str(tmp_path), *args], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
@@ -268,10 +339,10 @@ def tab(tmp_path, server):
 def test_tab(tab, server):
     server.files, server.how = {"/1": DATA, "/2": DATA, "/b": DATA[::-1]}, {"/b": "slow", "/x": 403}
     u = server.url
-    write_list(tab.root, entry("ice/", page="https://example.org/ice", login="Some Agency"), entry("dem/", what="Heights"), entry("dem/1.tif", f"{u}/1", DATA),
+    write_list(tab.project.folder, entry("ice/", page="https://example.org/ice", login="Some Agency"), entry("dem/", what="Heights"), entry("dem/1.tif", f"{u}/1", DATA),
                entry("dem/2.tif", f"{u}/2", DATA), entry("b.zip", f"{u}/b", DATA[::-1]), entry("x.zip", f"{u}/x", DATA))
     tab.refresh()
-    assert tab.note.isHidden() and [i.text(3) for i in tab.items.values()] == ["to get by hand", "2 of 2 files to download", "to download", "to download"]
+    assert tab.note.isHidden() and [i.text(3) for i in tab.items.values()] == ["To get by hand", "2 of 2 files to download", "To download", "To download"]
     assert "https://example.org/ice" in tab.details.toHtml() and "Some Agency" in tab.details.toPlainText() and not tab.one_button.isEnabled()
     arrived = []
     tab.arrived.connect(lambda: arrived.append(1))
@@ -280,8 +351,9 @@ def test_tab(tab, server):
     assert tab.running and not tab.all_button.isEnabled() and tab.stop_button.isEnabled()
     tab.wait(lambda: 0 < tab.bars["b.zip"].value() < 1000 and tab.total.value() > 0 and "dem/" not in tab._loading)
     assert not tab.bars["b.zip"].isHidden() and tab.bars["ice/"].isHidden() and not tab.total.isHidden()
-    assert tab.items["b.zip"].text(3).startswith("downloading, ") and tab.total_text.text().startswith("All: ")
-    assert tab.items["dem/"].text(3) == "there"
+    assert tab.items["b.zip"].text(3).startswith("Downloading, ") and tab.total_text.text().startswith("All: ")
+    assert tab.items["dem/"].text(3) == "Ready"
+    tab.wait(lambda: tab.items["b.zip"].text(3).endswith("/s") and "/s" in tab.total_text.text())          # how fast
 
     tab.stop_clicked()                                                # halfway
     assert not tab.running and "already" in tab.items["b.zip"].text(3) and (tab.root / "b.zip.part").is_file()
@@ -296,15 +368,35 @@ def test_tab(tab, server):
     tab.list.setCurrentItem(tab.items["x.zip"])
     assert "The download failed" in tab.details.toPlainText() and "get it by hand" in tab.details.toPlainText()
     (tab.root / "x.zip").write_bytes(DATA)                            # got it in the browser
-    (tab.root / "ice").mkdir()
+    (tab.root / "ice").mkdir(parents=True)
     (tab.root / "ice" / "a.shp").write_bytes(b"x")
     tab.refresh()
-    assert {i.text(3) for i in tab.items.values()} == {"there"} and not tab.all_button.isEnabled()
+    assert {i.text(3) for i in tab.items.values()} == {"Ready"} and not tab.all_button.isEnabled()
+
+
+def test_another_download_while_one_is_running(tab, server):
+    """A second dataset can be started meanwhile; the total is that of both. The number of files at a time is remembered."""
+    server.files, server.how = {"/a": DATA, "/b": DATA, "/c": DATA}, {"/a": "slow", "/b": "slow"}
+    write_list(tab.project.folder, *(entry(f"{n}.zip", f"{server.url}/{n}", DATA) for n in "abc"))
+    tab.refresh()
+    tab.at_once.setValue(1)
+    assert int(tab.window_.settings.value("downloads_at_once")) == 1
+    for name in ("a.zip", "b.zip"):
+        tab.list.setCurrentItem(tab.items[name])
+        assert tab.one_button.isEnabled()
+        tab.one_button.click()
+        assert not tab.one_button.isEnabled() and tab.all_button.isEnabled()
+    tab.wait(lambda: all(tab.bars[n].value() > 0 for n in ("a.zip", "b.zip")) and "of 2.0 MB" in tab.total_text.text())
+    tab.download()                                                    # the rest: only c
+    assert len(tab._runs) == 3 and tab._loading == {"a.zip", "b.zip", "c.zip"} and not tab.all_button.isEnabled()
+    tab.wait(lambda: not tab.running)
+    assert {i.text(3) for i in tab.items.values()} == {"Ready"} and sorted(p for p, _ in server.asked) == ["/a", "/b", "/c"]
+    assert all(f.size == len(DATA) for ds in fetch.read(tab.project.folder) for f in ds.files) and tab.total.isHidden()
 
 
 def test_leaving_stops_the_download(tab, server):
     server.files, server.how = {"/b": DATA}, {"/b": "slow"}
-    write_list(tab.root, entry("b.zip", f"{server.url}/b", DATA))
+    write_list(tab.project.folder, entry("b.zip", f"{server.url}/b", DATA))
     tab.download()
     asked = []
     tab.window_.ask = lambda *a: asked.append(a) or len(asked) > 1

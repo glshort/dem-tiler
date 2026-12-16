@@ -15,10 +15,11 @@ class PathField(QWidget):
     """A file setting: text as it is written in the TOML file, plus a button to pick the file."""
     changed = Signal(str)
 
-    def __init__(self, title, file_filter, missing="not found", parent=None):
-        """missing: what to say about a file that doesn't exist."""
+    def __init__(self, title, file_filter, missing="not found", parent=None, start=None):
+        """missing: what to say about a file that doesn't exist; start: the folder to look in first, None = the project's."""
         super().__init__(parent)
         self.title, self.file_filter, self.missing, self.project = title, file_filter, missing, None
+        self.start = start
         self.edit = QLineEdit()
         button = QPushButton("Browse...")
         self.note = QLabel()
@@ -37,7 +38,7 @@ class PathField(QWidget):
 
     def browse(self):
         current = self.project.to_path(self.edit.text().strip())
-        start = current if current and current.exists() else self.project.folder
+        start = current if current and current.exists() else self.start or self.project.folder
         path, _ = QFileDialog.getOpenFileName(self, self.title, str(start), self.file_filter)
         if path:
             self.edit.setText(self.project.to_setting(path))

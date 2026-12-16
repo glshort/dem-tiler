@@ -1,13 +1,18 @@
-"""Download a project's source data, as listed in its sources/SOURCES.md.
+"""Download a project's source data, as listed in its SOURCES.md, into the folder all projects share (`sources` in the repository).
 
   python -m tiler.core.fetch projects/Iowa              # download what is missing; say how to get what can't be downloaded by a program
   python -m tiler.core.fetch projects/Iowa --status     # only say what is there and what isn't
 
 SOURCES.md has one `## path` heading per file, then `- key: value` lines (explained at its top). A heading that ends in / is a folder: what it
-says goes for the files listed below it, and they count as one dataset. Any other file is a dataset of its own.
+says goes for the files listed below it, and they count as one dataset. Any other file is a dataset of its own. The paths are those in the shared
+folder: a file that is there already, for whatever project, is not downloaded again.
 
 A file being downloaded is called x.part until it is complete and checked, so a stopped download is never taken for a finished one, and the next
-run goes on where it stopped. Files that are there already are never touched."""
+run goes on where it stopped. Files that are there already are never touched.
+
+Several downloads may run at once, for the same project or for others. Each file has a lock (in sources/.locks) for as long as it is being
+downloaded; a run that finds a file locked gets on with its other files and looks again until the file is there, or takes over if the other run
+was stopped."""
 import argparse
 import errno
 import hashlib
@@ -28,9 +33,12 @@ from http.client import HTTPException
 from pathlib import Path, PurePosixPath
 
 from tiler.core.common import utf8_output
+from tiler.core.sources import only_one, shared_folder, try_lock
 
 LIST = "SOURCES.md"
+LOCKS = ".locks"                   # below the shared folder
 AT_ONCE = 3                        # files downloaded side by side
+LOOK_AGAIN_S = 1                   # how often to see whether another run is done with a file
 TRIES, PAUSE_S, TIMEOUT_S = 5, 2, 60                      # attempts in a row that bring nothing; the pause doubles each time
 CLIENT = "file-download/1.0"       # some servers turn Python's own name away
 SPARE_BYTES = 500 * 2**20          # room to leave on the disk
@@ -44,7 +52,7 @@ class Problem(SystemExit):
 # ---------------------------------------------------------------- the list
 @dataclass
 class File:
-    path: str                      # below sources/, always with /
+    path: str                      # below the shared folder, always with /
     info: dict
     folder: dict                   # what its folder's heading says
 
@@ -89,7 +97,7 @@ def parse(text):
         if line.startswith("## "):
             path = line[3:].strip()
             parts = PurePosixPath(path).parts
-            if not parts or path.startswith("/") or ".." in parts or any(c in path for c in '\\:*?"<>|'):      # nothing outside sources/
+            if not parts or path.startswith("/") or ".." in parts or any(c in path for c in '\\:*?"<>|'):      # nothing outside it
                 raise Problem(f"{LIST}: {path!r} can't be used as a path below the sources folder")
             if path in entries:
                 raise Problem(f"{LIST}: {path} is listed twice")
@@ -115,19 +123,19 @@ def parse(text):
     return out
 
 
-def read(root):
-    """The datasets listed in this sources folder; None if it has no list."""
+def read(project):
+    """The datasets this project lists; None if it has no list."""
     try:
-        return parse((Path(root) / LIST).read_text(encoding="utf-8-sig"))
+        return parse((Path(project) / LIST).read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         return None
     except (OSError, UnicodeDecodeError) as e:
-        raise Problem(f"{Path(root) / LIST} can't be read: {e}")
+        raise Problem(f"{Path(project) / LIST} can't be read: {e}")
 
 
-def record(root, path, size, sha256):
+def record(project, path, size, sha256):
     """Write down what a file was like when it came for the first time, so a later download can be checked."""
-    file = Path(root) / LIST
+    file = Path(project) / LIST
     text = file.read_bytes().decode("utf-8")
     nl = "\r\n" if "\r\n" in text else "\n"
     lines = text.split(nl)
@@ -176,14 +184,14 @@ def status(root, ds):
     out = {"dataset": ds.path, "size": sum(sizes) if sizes and None not in sizes else None}
     if not ds.files:                                       # only a folder: anything in it will do
         there = (root / ds.path).is_dir() and any(p.is_file() and p.suffix != ".part" for p in (root / ds.path).rglob("*"))
-        return out | ({"state": "current", "text": "there"} if there else {"state": "manual", "text": "to get by hand"})
+        return out | ({"state": "current", "text": "Ready"} if there else {"state": "manual", "text": "to get by hand"})
     wrong = [(f, n) for f in ds.files if f.size is not None and (n := _size(root / f.path)) not in (None, f.size)]
     if wrong:
         f, n = wrong[0]
         more = f" (and {len(wrong) - 1} more)" if len(wrong) > 1 else ""
         return out | {"state": "problem", "text": f"{PurePosixPath(f.path).name} has {n:,} bytes instead of {f.size:,}{more}"}
     if not gone:
-        return out | {"state": "current", "text": "there"}
+        return out | {"state": "current", "text": "Ready"}
     count = f"{len(gone)} of {len(ds.files)} files " if len(ds.files) > 1 else ""
     load = [f for f in gone if not f.by_hand]
     if not load:
@@ -231,19 +239,33 @@ def instructions(root, ds, failed=False):
     return why, steps
 
 
-def not_there(source):
-    """Files a source setting needs that are on its folder's list but not there: a half-filled folder of tiles would go unnoticed."""
-    source = Path(source)
-    for root in source.parents:
-        if (root / LIST).is_file():
-            break
-    else:
+def _in_shared(source):
+    """Where a source is below the shared folder, as in a SOURCES.md; None if it isn't there."""
+    root, source = shared_folder(), Path(source)
+    return source.relative_to(root).as_posix() if root in source.parents else None
+
+
+def only_listed(project, folder):
+    """The files of a folder that this project lists: other projects keep theirs in the same folder. None = all there is: a folder of the user's
+    own, or one the list says nothing about in detail."""
+    mine = _in_shared(folder)
+    if mine is None:
+        return None
+    datasets = read(project) or []
+    if any(not ds.files and (ds.path.startswith(mine + "/") or (mine + "/").startswith(ds.path)) for ds in datasets):
+        return None
+    return {Path(folder) / f.path[len(mine) + 1:] for ds in datasets for f in ds.files if f.path.startswith(mine + "/")} or None
+
+
+def not_there(project, source):
+    """Files a source setting needs that are on the project's list but not there: a half-filled folder of tiles would go unnoticed."""
+    root, mine = shared_folder(), _in_shared(source)
+    if mine is None:
         return []
     try:
-        datasets = read(root) or []
+        datasets = read(project) or []
     except Problem:
         return []                                          # says so where it matters, when downloading
-    mine = source.relative_to(root).as_posix()
     stem = mine[:-4] + "." if mine.lower().endswith(".shp") else None
     return [f.path for ds in datasets for f in missing(root, ds)
             if f.path == mine or f.path.startswith(mine + "/") or mine.startswith(f.path + "/") or (stem and f.path.startswith(stem))]
@@ -258,6 +280,10 @@ class Stopped(Exception):
     pass
 
 
+class Busy(Exception):
+    """Another run is downloading this file."""
+
+
 def _context():
     ctx = ssl.create_default_context()
     try:                                                   # Python on macOS may come without certificates of its own
@@ -269,10 +295,11 @@ def _context():
 
 
 class Fetch:
-    """One run. The threads only write to `have` and `checking`, one entry per file; progress is put together from those."""
+    """One run. The threads only write to `have`, `checking` and `elsewhere`, one entry per file; progress is put together from those."""
 
-    def __init__(self, root, datasets, say=print, event=lambda **what: None, at_once=AT_ONCE):
-        self.root, self.say, self.event, self.at_once = Path(root), say, event, at_once
+    def __init__(self, project, root, datasets, say=print, event=lambda **what: None, at_once=AT_ONCE):
+        """project: the folder with the list; root: where the files go."""
+        self.project, self.root, self.say, self.event, self.at_once = Path(project), Path(root), say, event, at_once
         self.jobs = [(ds, f) for ds in datasets for f in to_load(root, ds)]
         self.datasets = list({id(ds): ds for ds, _ in self.jobs}.values())
         by_hand = {f.path for ds in self.datasets for f in missing(root, ds) if f.by_hand}                      # these won't come now
@@ -281,11 +308,13 @@ class Fetch:
         self.have = {f.path: _size(self.root / f.path) or _size(part_of(root, f)) or 0 for f in files}
         self.total = {f.path: f.about_size or _size(self.root / f.path) for f in files}
         self.checking, self.errors = set(), {}
+        self.elsewhere = set()                             # files another run is downloading
         self.stopping = threading.Event()
         self.context = _context()
-        self._past = deque([(time.monotonic(), sum(self.have.values()))])
+        self._past = deque([(time.monotonic(), self._done())])
 
     def check_space(self):
+        self.root.mkdir(parents=True, exist_ok=True)
         need = sum(max(0, (f.about_size or 0) - self.have[f.path]) for _, f in self.jobs)
         free = shutil.disk_usage(self.root).free
         if need + SPARE_BYTES > free:
@@ -297,16 +326,34 @@ class Fetch:
         left = {ds.path: sum(d is ds for d, _ in self.jobs) for ds in self.datasets}
         with ThreadPoolExecutor(self.at_once) as pool:
             futures = {pool.submit(self._get, f): (ds, f) for ds, f in self.jobs}
-            waiting = set(futures)
+            waiting, later, again = set(futures), [], 0.0  # later: files another run has, asked for again every now and then
             try:
-                while waiting:
-                    done, waiting = wait(waiting, timeout=0.3, return_when=FIRST_COMPLETED)
+                while waiting or later:
+                    if waiting:
+                        done, waiting = wait(waiting, timeout=0.3, return_when=FIRST_COMPLETED)
+                    else:
+                        done = ()
+                        time.sleep(0.3)
+                    if later and time.monotonic() >= again:
+                        for ds, f in later:
+                            future = pool.submit(self._get, f)
+                            futures[future] = ds, f
+                            waiting.add(future)
+                        later, again = [], time.monotonic() + LOOK_AGAIN_S
+                    for path in list(self.elsewhere):      # how far the other run is
+                        self.have[path] = _size(self.root / path) or _size(self.root / (path + ".part")) or 0
                     for future in done:
                         ds, f = futures[future]
                         try:
                             new = future.result()
                             if new:
-                                record(self.root, f.path, self.have[f.path], new)
+                                self._record(f, new)
+                        except Busy:
+                            if f.path not in self.elsewhere:
+                                self.say(f"{f.path}: another download is getting it already, waiting for that")
+                                self.elsewhere.add(f.path)
+                            later.append((ds, f))
+                            continue
                         except OSError as e:               # the file is there all the same
                             self.say(f"{f.path}: done, but its size and sha256 can't be written into {LIST}: {e}")
                         except Failed as e:
@@ -325,48 +372,81 @@ class Fetch:
                 raise
         return self.errors
 
+    def _done(self):
+        """Bytes here so far, by dataset."""
+        return {path: sum(self.have[f.path] for f in files) for path, files in self.files.items()}
+
     def progress(self):
-        now, done = time.monotonic(), sum(self.have.values())
-        if done < self._past[-1][1]:                       # a file was started all over
+        """rate: bytes per second over the last few seconds; None at the very start."""
+        now, done = time.monotonic(), self._done()
+        if any(done[path] < before for path, before in self._past[-1][1].items()):         # a file was started all over
             self._past.clear()
         self._past.append((now, done))
         while len(self._past) > 2 and now - self._past[0][0] > 8:
             self._past.popleft()
-        seconds = now - self._past[0][0]
+        seconds, first = now - self._past[0][0], self._past[0][1]
+
+        def rate(paths):
+            return sum(done[p] - first[p] for p in paths) / seconds if seconds > 1 else None
 
         def total(files):
             sizes = [self.total[f.path] for f in files]
             return None if None in sizes else sum(sizes)
-        parts = {path: {"done": sum(self.have[f.path] for f in files), "total": total(files),
+
+        def only_waiting(files):
+            left = [f.path for f in files if self.total[f.path] is None or self.have[f.path] < self.total[f.path]]
+            return bool(left) and self.elsewhere.issuperset(left)
+        parts = {path: {"done": done[path], "total": total(files), "rate": rate([path]), "waiting": only_waiting(files),
                         "checking": any(f.path in self.checking for f in files)} for path, files in self.files.items()}
-        return {"event": "progress", "datasets": parts, "done": done, "total": total([f for files in self.files.values() for f in files]),
-                "rate": (done - self._past[0][1]) / seconds if seconds > 1 else None}
+        return {"event": "progress", "datasets": parts, "done": sum(done.values()), "total": total([f for files in self.files.values() for f in files]),
+                "rate": rate(done)}
 
     # ---------------------------------------------------------------- one file, in a thread
     def _get(self, f):
         """The sha256 if the list doesn't have one yet, else ""."""
-        target, part, origin = self.root / f.path, part_of(self.root, f), self.root / (f.path + ".part.from")
         try:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            resumed = bool(_size(part))
-            self._load(f, part, origin)
-            if resumed and f.sha256 and self._sha256(f, part) != f.sha256:
-                part.unlink()                              # the first piece may have been from an older version: all of it again
-                resumed = False
-                self._load(f, part, origin)
-            if not resumed and f.sha256 and self._sha256(f, part) != f.sha256:
-                part.unlink()
-                raise Failed(f"what came is not the file on the list (another sha256). {self._renewed(f)}")
-            new = "" if f.sha256 or f.get("varies") else self._sha256(f, part)
-            if target.exists():                            # put there by hand meanwhile
-                raise Failed("there is a file of that name now; it was left alone")
-            os.replace(part, target)
-            origin.unlink(missing_ok=True)
-            return new
+            with try_lock(self.root / LOCKS / (f.path + ".lock")) as mine:
+                if not mine:
+                    raise Busy
+                self.elsewhere.discard(f.path)
+                return self._take(f) if (self.root / f.path).exists() else self._download(f)
         except OSError as e:
             raise Failed(f"can't be written: {e}")
         finally:
             self.checking.discard(f.path)
+
+    def _record(self, f, sha256):
+        with only_one(self.root / LOCKS / f"{LIST} of {self.project.name}.lock", lambda: None):         # the same project may be open twice
+            record(self.project, f.path, self.have[f.path], sha256)
+
+    def _take(self, f):
+        """The file came while this run was under way, most likely from another one. Checked against this project's list, like a download."""
+        path = self.root / f.path
+        self.have[f.path] = self.total[f.path] = size = _size(path) or 0
+        sha256 = "" if f.get("varies") or (f.size is not None and size != f.size) else self._sha256(f, path)
+        if (f.size is not None and size != f.size) or (f.sha256 and sha256 != f.sha256):
+            raise Failed(f"there is a file of that name now, from another download, but it is not the one on this project's list. If it is the right one, "
+                         f"delete the size and sha256 lines of {f.path} in {LIST}")
+        return "" if f.sha256 else sha256
+
+    def _download(self, f):
+        target, part, origin = self.root / f.path, part_of(self.root, f), self.root / (f.path + ".part.from")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        resumed = bool(_size(part))
+        self._load(f, part, origin)
+        if resumed and f.sha256 and self._sha256(f, part) != f.sha256:
+            part.unlink()                                  # the first piece may have been from an older version: all of it again
+            resumed = False
+            self._load(f, part, origin)
+        if not resumed and f.sha256 and self._sha256(f, part) != f.sha256:
+            part.unlink()
+            raise Failed(f"what came is not the file on the list (another sha256). {self._renewed(f)}")
+        new = "" if f.sha256 or f.get("varies") else self._sha256(f, part)
+        if target.exists():                                # put there by hand meanwhile
+            raise Failed("there is a file of that name now; it was left alone")
+        os.replace(part, target)
+        origin.unlink(missing_ok=True)
+        return new
 
     def _renewed(self, f):
         return f"Try again; if the publisher has a new version and you want it, delete the size and sha256 lines of {f.path} in {LIST}"
@@ -487,19 +567,19 @@ def percent(p):
 
 def _terminal_line(p):
     def share(d):
-        return "checking" if d["checking"] else f"{percent(d)}%" if d["total"] else size_text(d["done"])
+        return "checking" if d["checking"] else "waiting" if d["waiting"] else f"{percent(d)}%" if d["total"] else size_text(d["done"])
     busy = [f"{name.rstrip('/').rsplit('/', 1)[-1][:24]} {share(d)}" for name, d in p["datasets"].items() if not d["total"] or d["done"] < d["total"] or d["checking"]]
     return " | ".join([f"All: {progress_text(p)}" + (f" ({percent(p)}%)" if p["total"] else ""), *busy])
 
 
-def sources_folder(project):
-    p = Path(project)
-    return (p.parent if p.is_file() else p) / "sources"
+def project_folder(project):
+    p = Path(project).resolve()
+    return p.parent if p.is_file() else p
 
 
 def main():
     utf8_output()
-    ap = argparse.ArgumentParser(description="Download a project's source data, as listed in its sources/SOURCES.md.")
+    ap = argparse.ArgumentParser(description="Download a project's source data, as listed in its SOURCES.md.")
     ap.add_argument("project", help="project folder, or a file in it")
     ap.add_argument("--only", nargs="+", metavar="DATASET", help="only these (headings in SOURCES.md)")
     ap.add_argument("--status", action="store_true", help="only say what is there; downloads nothing")
@@ -508,10 +588,10 @@ def main():
     a = ap.parse_args()
     if a.at_once < 1:
         ap.error("--at-once must be at least 1")
-    root = sources_folder(a.project)
-    datasets = read(root)
+    root, project = shared_folder(), project_folder(a.project)
+    datasets = read(project)
     if datasets is None:
-        raise Problem(f"there is no list of sources: {root / LIST}")
+        raise Problem(f"there is no list of sources: {project / LIST}")
     if a.only:
         unknown = set(a.only) - {ds.path for ds in datasets}
         if unknown:
@@ -535,7 +615,7 @@ def main():
             print("\r" + _terminal_line(what)[:width].ljust(width), end="", flush=True)
 
     errors = {}
-    fetch = Fetch(root, datasets, say, event, a.at_once)
+    fetch = Fetch(project, root, datasets, say, event, a.at_once)
     if fetch.jobs:
         say(f"Downloading {len(fetch.jobs)} file{'s' if len(fetch.jobs) > 1 else ''} into {root}")
         try:
@@ -546,7 +626,7 @@ def main():
     for ds in datasets:
         s = status(root, ds)
         if s["state"] == "problem":
-            say(f"\n{ds.path}: {s['text']}. Move it away to have it downloaded again, or correct {LIST}")
+            say(f"\n{ds.path}: {s['text']}. Move it away to have it downloaded again (other projects may use it, too), or correct {LIST}")
         elif todo := instructions(root, ds, ds.path in errors):
             why, steps = todo
             say(f"\n{ds.path}: to get by hand, because {why}" if ds.path not in errors else f"\n{ds.path}: {errors[ds.path]}\n  To get it by hand:")
@@ -554,8 +634,8 @@ def main():
                 say(f"  {i}. {step}")
     if errors:
         sys.exit(1)
-    if all(status(root, ds)["state"] == "current" for ds in datasets):
-        say("All sources are there.")
+    if all(status(root, ds)["state"] == "current" for ds in read(project)):      # also those that weren't asked for
+        say("All sources are ready.")
 
 
 if __name__ == "__main__":

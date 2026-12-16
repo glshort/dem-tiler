@@ -98,7 +98,7 @@ def load_config(path):
         raise SystemExit(f"Config file not found: {path}")
     except tomllib.TOMLDecodeError as e:
         raise SystemExit(f"Config file {path} is not valid TOML: {e}")
-    C = {}
+    C = {"_PROJECT": path.parent}                         # its SOURCES.md says which of the shared sources are this project's
     for section, table in raw.items():
         if not isinstance(table, dict):
             raise SystemExit(f"{path}: '{section}' must be inside a [section] header")
@@ -112,7 +112,7 @@ def load_config(path):
             required |= set(keys)
         else:
             C.update({k: None for k in keys if k not in C})
-    missing, unknown = sorted(required - set(C)), sorted(set(C) - required - set(_OPTIONAL) - {k for k, v in C.items() if v is None})
+    missing, unknown = sorted(required - set(C)), sorted(set(C) - {"_PROJECT"} - required - set(_OPTIONAL) - {k for k, v in C.items() if v is None})
     if missing or unknown:
         raise SystemExit(f"Config file {path}:" + (f" missing keys: {', '.join(missing)}." if missing else "")
                          + (f" unknown keys (typo?): {', '.join(unknown)}." if unknown else ""))
@@ -374,10 +374,20 @@ def source_path(C, key, kinds=sources.VECTORS):
     return sources.local(C[key], unpacked(C), kinds, info)
 
 
+def listed(C, folder):
+    """The files of a source folder that are this project's; None = all of them."""
+    return fetch.only_listed(C["_PROJECT"], folder)
+
+
+def raster_files(C, sources):
+    """The files of raster sources (files, folders of tiles), for the signature."""
+    return [f for p in sources for f in files_in(p, only=listed(C, p))]
+
+
 def need_source(C, key):
     if not C[key]:
         raise SystemExit(f"{key} is not set in the prep config")
-    gone = [f for p in (C[key] if isinstance(C[key], list) else [C[key]]) for f in fetch.not_there(p)]
+    gone = [f for p in (C[key] if isinstance(C[key], list) else [C[key]]) for f in fetch.not_there(C["_PROJECT"], p)]
     if gone:
         raise SystemExit(f"{key}: {gone[0]}{f' and {len(gone) - 1} more files are' if len(gone) > 1 else ' is'} not downloaded yet (Sources tab, or python -m tiler.core.fetch)")
 
@@ -1012,7 +1022,7 @@ def plan_dem(C, create=False):
     params = {k: C[k] for k in ("DEM_RES_M", "DEM_RESAMPLING", "DEM_FILL_MAX_DIST_KM", "DEM_FILL_SMOOTHING", "CRS_WKT", "NODATA")}
     folder = Path(C["INTERIM_FOLDER"])
     return Plan(stage_signature("dem", DEM_VERSION, params,       # the sources in priority order: that order matters too
-                                [f for p in C["DEM_SOURCES"] for f in files_in(p)] + own, masks + made),
+                                raster_files(C, C["DEM_SOURCES"]) + own, masks + made),
                 folder / "dem.tif", [folder / "dem_mosaic.tif", folder / "dem_debug.gpkg"])
 
 
@@ -1028,7 +1038,8 @@ def stage_dem(C, force):
     info(f"DEM: {W:,} x {H:,} cells at {res:g} m ({res * 1000.0 / C['SCALE']:.3f} mm on the print, {C['RES_FROM']}) "
          f"from {len(C['DEM_SOURCES'])} source(s)")
 
-    layers = dem_layers(C["DEM_SOURCES"], ocean_border(C).bounds, rcrs, float(nd), info, lambda f: sources.unpack(f, unpacked(C), info))
+    layers = dem_layers(C["DEM_SOURCES"], ocean_border(C).bounds, rcrs, float(nd), info, lambda f: sources.unpack(f, unpacked(C), info),
+                        listed=lambda folder: listed(C, folder))
     # ---- 1) mosaic: every source warped onto the grid; the first source with data wins per cell
     windows = list(_windows(W, H))
     counts = [0] * len(layers)
@@ -1261,7 +1272,8 @@ def cover_raster(C, pre, path, force):
     x0, y0 = math.floor((x0 - pad) / res) * res, math.floor((y0 - pad) / res) * res
     W, H = math.ceil((x1 + pad - x0) / res), math.ceil((y1 + pad - y0) / res)
     transform = from_origin(x0, y0 + H * res, res, res)
-    sig = stage_signature("cover", COVER_VERSION, {"classes": classes, "grid": [x0, y0, W, H, res], "crs": C["CRS_WKT"]}, [C[f"{pre}_SOURCE"]])
+    sig = stage_signature("cover", COVER_VERSION, {"classes": classes, "grid": [x0, y0, W, H, res], "crs": C["CRS_WKT"]},
+                          raster_files(C, [C[f"{pre}_SOURCE"]]))
     if path.exists() and not force:
         try:
             with rasterio.open(path) as src:
@@ -1272,7 +1284,7 @@ def cover_raster(C, pre, path, force):
             pass                                          # damaged: made again
     # a file, or tiles (a folder, a packed file) joined into one virtual raster
     layers = dem_layers([C[f"{pre}_SOURCE"]], ocean_border(C).bounds, C["RIO_CRS"], -1.0, info, lambda f: sources.unpack(f, unpacked(C), info),
-                        heights=False)
+                        heights=False, listed=lambda folder: listed(C, folder))
     if len(layers) > 1:
         raise SystemExit(f"{pre}_SOURCE: its tiles don't fit together (another projection or cell size): {', '.join(l.label for l in layers)}")
     src_path, keep = layers[0].path, layers[0].memory           # noqa: F841 (keeps the virtual raster alive)
@@ -1338,7 +1350,7 @@ def _plan_cover(C, create, name, pre, label):
     own, made = ocean_input(C)
     params = _cover_params(C, pre)
     params.update(CRS_WKT=C["CRS_WKT"], cover=COVER_VERSION, edits=edits_id(C, f"{pre}_EDITS", create))
-    return Plan(stage_signature(name, VEG_VERSION, params, [C[f"{pre}_SOURCE"], *own], [land_path, *made]),
+    return Plan(stage_signature(name, VEG_VERSION, params, [*raster_files(C, [C[f"{pre}_SOURCE"]]), *own], [land_path, *made]),
                 folder / f"{name}_mask.gpkg", [folder / f"{name}_mask_debug.gpkg", folder / f"{name}_cover.tif"])
 
 

@@ -1,5 +1,6 @@
 """New projects for US states: the recipe, the dialog, and what the core got for them (islands joined to an outline, several water files)."""
 import os
+from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")               # before Qt starts
 
@@ -39,11 +40,11 @@ def test_every_state(tmp_path):
     us_states.fill(project, ["IA"], 300)
     read_toml(project.folder / "project.toml")
     C = load_config(project.folder / "prep.toml")
-    listed = [ds.path for ds in fetch.read(project.folder / "sources")]
+    listed = [ds.path for ds in fetch.read(project.folder)]
     for key in ("LAND_SOURCE", "ALL_VEG_SOURCE", "CROPS_SOURCE", "FOREST_SOURCE", "WATER_SOURCE", "WATER_LINES_SOURCE"):
-        assert project.get(key, which="prep").removeprefix("sources/") in {p.rstrip("/") for p in listed}, key
-        assert fetch.not_there(C[key]), key                           # so the stages say what to do
-    assert fetch.not_there(C["DEM_SOURCES"][0]) and not project.modified
+        assert Path(C[key]).relative_to(tmp_path / "sources").as_posix() in {p.rstrip("/") for p in listed}, key
+        assert fetch.not_there(project.folder, C[key]), key                           # so the stages say what to do
+    assert fetch.not_there(project.folder, C["DEM_SOURCES"][0]) and not project.modified
 
 
 def test_iowa_as_made_by_hand():
@@ -58,9 +59,13 @@ def test_several_states(tmp_path):
     project = Project.create("two", tmp_path)
     us_states.fill(project, ["MO", "IA"], 500)
     assert project.get("LAND_WHERE", which="prep") == "STUSPS IN ('IA', 'MO')"
-    assert project.get("WATER_SOURCE", which="prep") == [f"sources/nhd/NHD_H_{name}_State_GPKG.zip" for name in ("Iowa", "Missouri")]
-    assert len(load_config(project.folder / "prep.toml")["WATER_SOURCE"]) == 2
+    water = [tmp_path / "sources" / "water" / "nhd" / f"NHD_H_{name}_State_GPKG.zip" for name in ("Iowa", "Missouri")]
+    assert load_config(project.folder / "prep.toml")["WATER_SOURCE"] == [str(p) for p in water]
     assert us_states.download_bytes(["IA", "MO"]) < us_states.download_bytes(["IA"]) + us_states.download_bytes(["MO"])
+    assert us_states.bytes_here(["IA", "MO"]) == 0
+    (tmp_path / "sources" / "outlines" / "us_states").mkdir(parents=True)
+    (tmp_path / "sources" / us_states.OUTLINES).write_bytes(b"x")                     # another project brought it
+    assert us_states.bytes_here(["IA", "MO"]) == 3_249_332
     assert us_states.in_words(["IA", "MO", "NE"]) == "Iowa, Missouri and Nebraska"
 
 
@@ -68,7 +73,7 @@ def test_sizes_are_written_down_after_the_first_download(tmp_path):
     text = us_states.sources_list("x", ["DC"])
     for newline in ("\n", "\r\n"):
         (tmp_path / "SOURCES.md").write_bytes(text.replace("\n", newline).encode())
-        path = next(f.path for ds in fetch.read(tmp_path) for f in ds.files if f.path.startswith("dem/"))
+        path = next(f.path for ds in fetch.read(tmp_path) for f in ds.files if f.path.startswith(us_states.HEIGHTS))
         fetch.record(tmp_path, path, 123, "ab" * 32)
         files = {f.path: f for ds in fetch.read(tmp_path) for f in ds.files}
         assert files[path].size == 123 and files[path].sha256 == "ab" * 32 and "about" not in files[path].info and files[path].info["url"]

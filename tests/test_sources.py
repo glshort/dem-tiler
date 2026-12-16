@@ -87,6 +87,30 @@ def test_tiles_in_several_projections(tmp_path):
     assert np.array_equal(new == -9999, whole == -9999) and np.abs(new - whole).max() < 60
 
 
+def test_folders_shared_with_other_projects(tmp_path):
+    """A project's tiles lie among those of others: the result is the same as without them, and they don't put it out of date when they come."""
+    _, prep = make_project(tmp_path, variant="veg")
+    shared = tmp_path / "sources"
+    for source, name in (("dem_source.tif", "heights"), ("land_cover.tif", "cover")):
+        cut_into_tiles(tmp_path / source, shared / name, 150)
+    files = sorted(f.relative_to(shared).as_posix() for f in shared.rglob("*.tif"))
+    (tmp_path / "SOURCES.md").write_text("".join(f"## {f}\n\n" for f in ["heights/", "cover/", *files]), encoding="utf-8")
+    set_line(prep, "DEM_SOURCES", '["sources/heights"]')
+    for key in ("ALL_VEG_SOURCE", "FOREST_SOURCE"):
+        set_line(prep, key, '"sources/cover"')
+    run("tiler.core.prep_inputs", prep)
+    before = dem(tmp_path)
+    for name in ("heights", "cover"):
+        (shared / name / "another.tif").write_bytes(next((shared / name).rglob("*.tif")).read_bytes())
+    again = run("tiler.core.prep_inputs", prep, "--status")
+    assert "out of date" not in again, again
+    out = run("tiler.core.prep_inputs", prep, "--force")
+    assert out.count("1 more in this folder aren't in this project's SOURCES.md") >= 2, out
+    assert np.array_equal(dem(tmp_path), before)
+    (shared / files[0]).unlink()
+    assert "not downloaded yet" in run("tiler.core.prep_inputs", prep, "--status")
+
+
 def test_folders_without_heights(tmp_path):
     (tmp_path / "a.7z").write_bytes(b"")
     with pytest.raises(SystemExit, match="unpack them first"):

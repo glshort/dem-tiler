@@ -43,7 +43,7 @@ OCEAN_EDITS = "ocean_border_edits.gpkg"   # your own changes, like LAND_EDITS
 # dropped islands, filled holes).
 [land_mask]
 LAND_WHERE = "STUSPS = 'IA'"
-LAND_SOURCE = "sources/state/cb_2023_us_state_500k.zip"                   # land polygons (a coastline file)
+LAND_SOURCE = "../../sources/outlines/us_states/cb_2023_us_state_500k.zip"                   # land polygons (a coastline file)
 # LAND_SOURCE_LAYER = ""           # layer name inside a multi-layer gpkg; omit = first layer
 LAND_MIN_ISLAND_KM2 = 0.0          # drop land polygons smaller than this (km2); 0 = keep all
 LAND_FILL_HOLES_KM2 = 0.0          # fill holes (lagoons, lakes cut out of the coastline) smaller than this (km2); 0 = keep all holes
@@ -61,7 +61,7 @@ LAND_EDITS = "land_mask_edits.gpkg"   # your own changes, applied on every run: 
 #    DEM_FILL_MAX_DIST_KM. Cells farther than that from any data stay empty and are reported.
 # Output: interim/dem_mosaic.tif (after step 1), interim/dem.tif (finished), interim/dem_debug.gpkg (filled / still empty areas).
 [dem]
-DEM_SOURCES = ["sources/dem"]   # first = highest priority
+DEM_SOURCES = ["../../sources/elevation/usgs_3dep_1arcsec"]   # first = highest priority
 # DEM_RES_M = 500.0                # fixed output cell size (m); omit = from the print size and nozzle in project.toml (the usual way)
 DEM_RESAMPLING = "average"         # average (best when coarsening), bilinear, cubic, nearest, ...
 DEM_FILL_MAX_DIST_KM = 25.0        # fill holes up to this far from the nearest data
@@ -83,7 +83,7 @@ DEM_FILL_SMOOTHING = 5             # smoothing passes over the filled cells (GDA
 # NLCD classes: 41 deciduous, 42 evergreen, 43 mixed forest, 90 woody wetlands; 51 dwarf scrub, 52 shrub, 71 grassland, 72 sedge, 74 moss,
 # 95 herbaceous wetlands; 81 pasture, 82 crops, 21 developed open space. Not vegetation: 11 water, 12 ice, 22-24 developed, 31 barren.
 [all_veg]
-ALL_VEG_SOURCE = "sources/nlcd/nlcd_2021_wcs"                # land cover raster
+ALL_VEG_SOURCE = "../../sources/land_cover/nlcd_2021_iowa"                # land cover raster
 ALL_VEG_CLASSES = [52, 71, 95]
 ALL_VEG_RES_MM = ""                # cell size the land cover is averaged to (mm; 0.13)
 ALL_VEG_MIN_COVER = 0.5            # a cell counts when at least this share of it is covered
@@ -101,7 +101,7 @@ ALL_VEG_EDITS = "all_veg_edits.gpkg"   # your own changes, like LAND_EDITS. Noth
 # Output: interim/crops_mask.gpkg, interim/crops_mask_debug.gpkg. Leave out this section if the map doesn't need this layer.
 # NLCD classes: 81 pasture and hay, 82 cultivated crops. ESA WorldCover: 40 cropland.
 [crops]
-CROPS_SOURCE = "sources/nlcd/nlcd_2021_wcs"                  # land cover raster
+CROPS_SOURCE = "../../sources/land_cover/nlcd_2021_iowa"                  # land cover raster
 CROPS_CLASSES = [81, 82]
 CROPS_RES_MM = ""                  # cell size the land cover is averaged to (mm; 0.13)
 CROPS_MIN_COVER = 0.5             # a cell counts when at least this share of it is covered
@@ -119,7 +119,7 @@ CROPS_EDITS = "crops_edits.gpkg"   # your own changes, like LAND_EDITS. Nothing 
 # Output: interim/forest_mask.gpkg, interim/forest_mask_debug.gpkg. Leave out this section if the map doesn't need this layer.
 # NLCD classes: 41 deciduous, 42 evergreen, 43 mixed forest, 90 woody wetlands.
 [forest]
-FOREST_SOURCE = "sources/nlcd/nlcd_2021_wcs"                 # land cover raster
+FOREST_SOURCE = "../../sources/land_cover/nlcd_2021_iowa"                 # land cover raster
 FOREST_CLASSES = [41, 42, 43, 90]
 FOREST_RES_MM = ""                 # cell size the land cover is averaged to (mm; 0.08)
 FOREST_MIN_COVER = 0.5             # a cell counts when at least this share of it is covered
@@ -143,7 +143,7 @@ FOREST_EDITS = "forest_edits.gpkg" # your own changes, like LAND_EDITS. Nothing 
 [water]
 WATER_WHERE = "FType IN (390, 436, 460)"
 WATER_SOURCE_LAYER = ["NHDWaterbody", "NHDArea"]
-WATER_SOURCE = "sources/nhd/NHD_H_Iowa_State_GPKG.zip"                  # lake and river polygons; "" if you only have rivers drawn as lines
+WATER_SOURCE = "../../sources/water/nhd/NHD_H_Iowa_State_GPKG.zip"                  # lake and river polygons; "" if you only have rivers drawn as lines
 WATER_MIN_SOURCE_MM2 = ""          # only source polygons at least this big (mm2; 4.4); 0 = all
 WATER_JOIN_BY = ""                 # attribute with a river's name or number: polygons that share it count as one for that size; "" = each for itself
 WATER_CLOSE_GAPS_MM = ""           # close gaps up to twice this wide (mm; 0.16); 0 = none
@@ -152,7 +152,7 @@ WATER_FILL_HOLES_MM2 = ""          # fill islands smaller than this (mm2; 0.58);
 WATER_GROW_MM = ""                 # widen everything by this much on each side (mm; 0.105); 0 = none
 WATER_MIN_WIDTH_MM = ""            # then widen rivers narrower than this to it (mm; 0.25 = the thinnest line); 0 = off
 WATER_MIN_LAND_MM = ""             # and fill land between water narrower than this (mm; 0.25 = the thinnest line); 0 = off
-WATER_LINES_SOURCE = "sources/rivers_lines/HydroRIVERS_v10_na_shp.zip"            # rivers drawn as lines (most river data of the world, e.g. HydroRIVERS); "" = none
+WATER_LINES_SOURCE = "../../sources/water/hydrorivers/HydroRIVERS_v10_na_shp.zip"            # rivers drawn as lines (most river data of the world, e.g. HydroRIVERS); "" = none
 # WATER_LINES_SOURCE_LAYER = ""    # layer name inside a multi-layer gpkg; omit = first layer
 WATER_LINES_WHERE = "UPLAND_SKM >= 2000"             # SQL filter: keep the rivers that suit the scale, e.g. "ORD_STRA >= 5"; "" = every line
 WATER_LINES_WIDTH_MM = ""          # they are painted this wide (mm; 0.25 = the thinnest line)

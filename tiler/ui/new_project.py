@@ -102,7 +102,10 @@ class NewProjectDialog(QDialog):
             self.name.blockSignals(False)
         if states:
             scale = float(f"{us_states.rough_scale(states, self.size.value()):.2g}")
-            self.about.setText(f"{len(states)} picked. About {size_text(us_states.download_bytes(states))} to download, scale about 1 : {scale:,.0f}. "
+            here = us_states.bytes_here(states)
+            left = max(0, us_states.download_bytes(states) - here)
+            self.about.setText(f"{len(states)} picked. " + (f"About {size_text(left)} to download" if left else "Nothing to download")
+                               + (f" ({size_text(here)} more is here already)" if here and left else "") + f", scale about 1 : {scale:,.0f}. "
                                "The map ends at the outline.")
         else:
             self.about.setText("Tick one or more. The lower 48 and DC are here: the land cover used ends there.")

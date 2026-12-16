@@ -26,16 +26,17 @@ class Layer(NamedTuple):
     memory: object = None              # keeps that one alive
 
 
-def files_in(source, unpack=None):
+def files_in(source, unpack=None, only=None):
     """The raster files of a source, sorted by name: the file itself, or everything in a folder and its subfolders. Packed files count as
-    folders; without `unpack` they are listed as they are (enough to tell whether anything changed)."""
+    folders; without `unpack` they are listed as they are (enough to tell whether anything changed).
+    only: the files in the folder that count (paths below `source`), None = all."""
     p = Path(source)
     packed, inner = split(p)
     if packed is not None and not inner:
         return [str(p)] if unpack is None else files_in(unpack(p), unpack)
     if not p.is_dir():
         return [str(p)]                # also if it is not there: the caller says so
-    every = [f for f in p.rglob("*") if f.is_file()]
+    every = [f for f in p.rglob("*") if (only is None or f in only) and f.is_file()]
     found = [f for f in every if f.suffix.lower() in SUFFIXES or f.name.lower() == ESRI_GRID]
     found = [f for f in found if f.suffix.lower() != ".vrt"] or found          # usually an index of the tiles next to it
     packs = [f for f in every if is_packed(f)]
@@ -95,9 +96,10 @@ def _join(tiles, nodata):
 _GDAL_TYPES = {"uint8": "Byte", "int8": "Int8", "int16": "Int16", "uint16": "UInt16", "int32": "Int32", "uint32": "UInt32", "float32": "Float32", "float64": "Float64"}
 
 
-def _folder_layers(folder, bounds, crs, nodata, info, unpack, heights):
+def _folder_layers(folder, bounds, crs, nodata, info, unpack, heights, only):
     name, groups, off_map, left_out = os.path.basename(os.path.normpath(folder)), {}, 0, []
-    files = files_in(folder, unpack)
+    files = files_in(folder, unpack, only)
+    others = len(files_in(folder)) - len(files_in(folder, only=only)) if only is not None else 0
     for path in files:
         if heights and Path(path).stem.lower().endswith(NOT_HEIGHTS):
             left_out.append(path)
@@ -125,7 +127,8 @@ def _folder_layers(folder, bounds, crs, nodata, info, unpack, heights):
     used = sum(map(len, groups.values()))
     info(f"  {name}: {used:,} of {len(files):,} rasters are on the map" + (f", {off_map:,} are not" if off_map else "")
          + (f"; left out {len(left_out):,} that hold no {'heights' if heights else 'classes'} ({', '.join(os.path.basename(p) for p in left_out[:3])}{', ...' if len(left_out) > 3 else ''})"
-            if left_out else ""))
+            if left_out else "")
+         + (f"; {others:,} more in this folder aren't in this project's SOURCES.md and not used" if others else ""))
     layers = []
     for tiles in sorted(groups.values(), key=lambda g: g[0]["metres"]):        # the finest first; within a group a later name (often a date) wins
         if len(tiles) == 1:
@@ -136,8 +139,9 @@ def _folder_layers(folder, bounds, crs, nodata, info, unpack, heights):
     return layers
 
 
-def dem_layers(sources, bounds, crs, nodata, info, unpack, heights=True):
-    """What to read, the first with data wins. bounds: of the map, in crs. unpack(packed file) -> the folder it was unpacked into."""
+def dem_layers(sources, bounds, crs, nodata, info, unpack, heights=True, listed=lambda folder: None):
+    """What to read, the first with data wins. bounds: of the map, in crs. unpack(packed file) -> the folder it was unpacked into.
+    listed(folder) -> `only` of files_in."""
     layers = []
     for s in sources:
         packed, inner = split(s)
@@ -148,7 +152,7 @@ def dem_layers(sources, bounds, crs, nodata, info, unpack, heights=True):
                 continue
             s = path
         if os.path.isdir(s) or packed is not None:
-            layers += _folder_layers(s, bounds, crs, nodata, info, unpack, heights)
+            layers += _folder_layers(s, bounds, crs, nodata, info, unpack, heights, listed(s) if packed is None else None)
         else:
             layers.append(Layer(os.path.basename(s), s))
     if not layers:

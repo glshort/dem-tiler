@@ -1,6 +1,6 @@
 """Makes configs/us_states.json: which pieces of the national datasets each state needs (see tiler/ui/us_states.py, which uses it).
 
-  python tools/make_us_states.py projects/Iowa/sources/state/cb_2023_us_state_500k.zip
+  python tools/make_us_states.py sources/outlines/us_states/cb_2023_us_state_500k.zip
 
 Only needed again when the agencies offer other files. The argument is the Census Bureau's state outlines; the rest is asked from the USGS server."""
 import json
