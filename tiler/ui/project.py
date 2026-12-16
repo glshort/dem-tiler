@@ -3,6 +3,7 @@
 The two TOML files stay the only place settings are kept, so the command line and a text editor work on the same project. They are
 edited in place: comments, order and untouched values stay exactly as they are."""
 import os
+import time
 import re
 from pathlib import Path
 
@@ -86,6 +87,18 @@ def _read(path):
 def _from_template(which, name):
     text = _read(TEMPLATES[which]).replace("\r\n", "\n")
     return f"# {name}: " + text.split("\n#\n", 1)[1].removeprefix("# ")      # the template's own title gives way to the project's
+
+
+def _replace(new, path, patience=3.0):
+    """os.replace, but on Windows that is refused while a process of ours happens to read the file, which takes it an instant: try for a while."""
+    end = time.monotonic() + patience
+    while True:
+        try:
+            return os.replace(new, path)
+        except PermissionError:
+            if time.monotonic() > end:
+                raise
+            time.sleep(0.02)
 
 
 class Project:
@@ -277,7 +290,7 @@ class Project:
             tmp = path.with_name(path.name + ".part")
             try:
                 tmp.write_bytes(text.encode("utf-8"))
-                os.replace(tmp, path)
+                _replace(tmp, path)
             except OSError as e:
                 raise ProjectError(f"{path} can't be saved: {e}")
             self._text[which] = text

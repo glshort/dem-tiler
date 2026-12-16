@@ -18,7 +18,7 @@ from tiler.ui.preview import LAYERS
 from tiler.ui.project import FILES
 from tiler.ui.project_tab import AXES, PathField
 from tiler.ui.stages import Setting
-from tiler.ui.tile_view import TileView
+from tiler.ui.tile_view import NOT_SAVED_YET, TileView
 
 TO_BUILD = ("new", "outdated", "refit", "failed")                   # states of tiles that a build does something for
 DOTS = {**COLOURS, "empty": "", "unknown": "", "unavailable": "", "refit": COLOURS["outdated"], "failed": COLOURS["problem"]}
@@ -309,6 +309,8 @@ class GenerateTab(QWidget):
     def _switched(self, key, on, section):
         self._set(key, on, section)
         self._enable_colours()
+        if key in NOT_SAVED_YET:                                    # the previews show it at once; those on their way with the old value are stopped
+            self._make_previews()
 
     def _slot_picked(self, colour, slot):
         self._set(colour.key, slot, colour.section)
@@ -365,7 +367,11 @@ class GenerateTab(QWidget):
         """Once each time the tab is opened, as soon as the tiles are known and no prep stage is replacing files."""
         if self._opened and self.isVisible() and not self._check and not self._stale and not self.window_.prep_tab.running:
             self._opened = False
-            self.tile_view.update_all([tag for tag in self.items if tag != LAYOUT])
+            self._make_previews()
+
+    def _make_previews(self):
+        """Those that are missing or out of date. The old ones stay until the new ones are there."""
+        self.tile_view.update_all([tag for tag in self.items if tag != LAYOUT])
 
     def _fill_list(self):
         """One line for each tile, the layout last. Ticks stay; at first, what isn't built or is out of date is ticked, but not a new layout:

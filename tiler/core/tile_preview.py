@@ -6,6 +6,7 @@ Only what lies near the tile is read. Heights, coast and the order of the colour
 pixels. The file says what each pixel is and how steep, not its colour: picture() adds filament colours and vertical exaggeration, so
 those can be changed without reading anything again."""
 import argparse
+import json
 from pathlib import Path
 from typing import NamedTuple
 
@@ -166,10 +167,11 @@ def main(argv=None):
     ap.add_argument("config", help="project TOML file")
     ap.add_argument("--tile", required=True, help="its name in the grid, or the name of its file (3 or tile_03)")
     ap.add_argument("--out", required=True, help="file to write (.npz)")
+    ap.add_argument("--with", dest="settings", default="{}", help="settings to use instead of those in the file, as JSON: {\"BULLNOSE_ENABLED\": true}")
     ap.add_argument("--events", action="store_true", help="accepted like in the other commands; there is nothing to tell")
     a = ap.parse_args(argv)
     utf8_output()
-    save(read_tile(load_config(Path(a.config).resolve()), a.tile), a.out)
+    save(read_tile(load_config(Path(a.config).resolve(), **json.loads(a.settings)), a.tile), a.out)
 
 
 if __name__ == "__main__":

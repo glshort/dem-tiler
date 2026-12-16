@@ -3,6 +3,7 @@
 All tiles are worked out when the tab is opened, a few side by side, and remembered until their files or settings change. Each has a process of its
 own (tiler.core.tile_preview), which can be ended at once when a prep stage wants to replace the files it reads. Colours and vertical
 exaggeration are put on here, so changing them shows at once, saved or not."""
+import json
 import tempfile
 from pathlib import Path
 from typing import NamedTuple
@@ -23,6 +24,7 @@ BIGGEST = tile_preview.MAX_PIXELS ** 2 * 5         # bytes of the biggest there 
 # Settings that change nothing about what is read: put on here, or of no account from above
 NOT_READ = {"VERT_EXAG", "N_WORKERS", "BAMBU_TEMPLATE_3MF", "OUTPUT_FOLDER", "MARKS_ENABLED", "MARK_FILAMENT", "MOUNT_HOLE_DIAMETER_MM", "MOUNT_HOLE_DEPTH_MM",
             "TEMPLATES_HEIGHT_MM", "MOUNT_POINTS_PATH", "BOWTIES_PATH", "OVERHANG_PATH", "TEMPLATES_BAMBU_TEMPLATE_3MF", *tile_preview.MATERIALS}
+NOT_SAVED_YET = {"BULLNOSE_ENABLED": True}         # {setting that counts as it is in the window, saved or not: what it is when left out}
 BACKGROUND = "#dcdcdc"             # not white, like glaciers and paper-white filament
 
 
@@ -138,10 +140,13 @@ class TileView(QWidget):
         if self.tile is not None and self.isVisible():
             self._soon.start()
 
+    def _live(self):
+        return {k: left_out if (value := self.project.get(k)) is None else value for k, left_out in NOT_SAVED_YET.items()}
+
     def _state(self):
         """Changes when the tiles have to be read again: the saved settings that count, and the files."""
         try:
-            settings = {k: v for k, v in read_toml(self.project.folder / FILES["project"]).items() if k not in NOT_READ}
+            settings = {k: v for k, v in read_toml(self.project.folder / FILES["project"]).items() if k not in NOT_READ} | self._live()
         except SystemExit as e:                                     # how the core reports bad settings
             return str(e)
         return repr(sorted(settings.items())), tuple(_stamp(Path(settings[k])) for k in PATH_KEYS if settings.get(k))
@@ -163,7 +168,7 @@ class TileView(QWidget):
     def _start(self, tag):
         folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         out = Path(folder.name) / "tile.npz"
-        self._runs[tag] = p = TileProcess(self.project.folder / FILES["project"], ["--tile", tag, "--out", str(out)], self)
+        self._runs[tag] = p = TileProcess(self.project.folder / FILES["project"], ["--tile", tag, "--out", str(out), "--with", json.dumps(self._live())], self)
         p.state, p.folder = self._state(), folder
         p.ended.connect(lambda ok: self._ended(tag, ok, out))
         p.start()

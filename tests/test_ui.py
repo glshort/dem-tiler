@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 import zipfile
 
@@ -1194,8 +1195,29 @@ def test_tile_previews(window, generate, monkeypatch):
     tab.wait(lambda: previews_done(tab))
     assert started == [] and view.tile is first                      # colours and heights are no reason
 
+    edge, runs = tab.fields["BULLNOSE_ENABLED"], []
+    for on in (True, False, True):                                   # at once, without saving; each time those on their way are stopped
+        edge.setChecked(on)
+        assert not any(r in view._runs.values() for r in runs) and view.tile is first
+        assert len(view._runs) == (4 if on else 0)                   # off again: the old ones are still good
+        runs += view._runs.values()
+    tab.wait(lambda: previews_done(tab))
+    assert view.tile.size_mm > first.size_mm and window.isWindowModified()
+    round_, _ = view.tile, started.clear()
+    assert window.save()
+    reopen(window, tab)
+    tab.wait(lambda: previews_done(tab))
+    assert started == [] and view.tile is round_                     # saving it changes nothing about them
+    edge = tab.fields["BULLNOSE_ENABLED"]
+    edge.setChecked(False)
+    tab.wait(lambda: previews_done(tab))
+    assert view.tile.size_mm == first.size_mm and window.save()
+    tab.wait(tab.idle)
+    started.clear()
+
+    first = view.tile
     most.clear()
-    window.project.set("BULLNOSE_ENABLED", True, section="top_edge")
+    window.project.set("SURFACE_WATER_MIN_WIDTH_MM", 4.0)
     assert window.save()
     tab.wait(lambda: previews_done(tab))
     assert started == [] and view.tile is first                      # not while the tab stays open
@@ -1206,7 +1228,7 @@ def test_tile_previews(window, generate, monkeypatch):
     assert tile_texts(tab) == ["Pending"] * 4
     reopen(window, tab)
     tab.wait(lambda: previews_done(tab))
-    assert view.tile.size_mm > first.size_mm and tab.list.currentItem() is tab.items["tile_01"]
+    assert view.tile is not first and tab.list.currentItem() is tab.items["tile_01"]
 
     window.project.set("FOREST_PATH", "gone.gpkg")
     assert window.save()
@@ -1281,3 +1303,13 @@ def test_show_all_layers(window, generate):
     assert all(view.boxes[n].isChecked() and view.items[n].isVisible() for n in there) and not view.boxes["crops"].isChecked()
     fit, every = view.fit_button.geometry(), view.all_button.geometry()
     assert every.top() >= fit.bottom() and (every.left(), every.width()) == (fit.left(), fit.width())
+
+
+def test_saving_while_the_file_is_being_read(tmp_path):
+    """Windows doesn't replace a file that is open; the previews and checks read project.toml whenever they start."""
+    project = Project.create("a", tmp_path)
+    project.set("VERT_EXAG", 7)
+    reader = open(project.folder / "project.toml", "rb")
+    threading.Timer(0.3, reader.close).start()
+    project.save()
+    assert read_toml(project.folder / "project.toml")["VERT_EXAG"] == 7 and not project.modified
