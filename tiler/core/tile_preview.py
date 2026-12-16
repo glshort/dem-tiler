@@ -1,10 +1,10 @@
-"""What a tile will look like from above, worked out from the tiler's inputs in seconds, without building it.
+"""What a tile will look like, worked out from the tiler's inputs in seconds, without building it.
 
     python -m tiler.core.tile_preview projects/Alaska/project.toml --tile 3 --out tile_03.npz
 
 Only what lies near the tile is read. Heights, coast and the order of the colours follow the tiler's own rules; colour borders are as fine as the
-pixels. The file says what each pixel is and how steep, not its colour: picture() adds filament colours and vertical exaggeration, so
-those can be changed without reading anything again."""
+pixels. The file holds heights in metres and what each pixel is, not its colour: the app adds filament colours and vertical exaggeration when it
+draws the tile in 3D (tiler.ui.solid), or from above with picture(), so those can be changed without reading anything again."""
 import argparse
 import json
 from pathlib import Path
@@ -14,27 +14,40 @@ import geopandas as gpd
 import numpy as np
 import rasterio
 import shapely
-from rasterio.features import rasterize
+from rasterio.features import rasterize, shapes
 from rasterio.transform import from_origin
 from shapely.geometry import box
 
 from tiler.core.common import utf8_output
 from tiler.core.config import load_config
+from tiler.core.layout import bullnose_levels
 
 PIXEL_MM, MAX_PIXELS = 0.1, 3000   # on the print; a big tile gets coarser pixels
 # What a pixel can be, as the setting with its filament slot; 0 = outside the tile. Later ones are painted over earlier ones, like in paint_tile
 MATERIALS = ("", "BAMBU_SEA_FILAMENT", "LAND_BASE_FILAMENT", "CROPS_FILAMENT", "ALL_VEG_FILAMENT", "FOREST_FILAMENT", "SURFACE_WATER_FILAMENT",
-             "SURFACE_ICE_FILAMENT", "UNMAPPED_FILAMENT")
-SEA, LAND = 1, 2
+             "SURFACE_ICE_FILAMENT", "UNMAPPED_FILAMENT", "BAMBU_SEA_FILAMENT")
+SEA, LAND, UNMAPPED, UNPAINTED = 1, 2, 8, 9            # unpainted: land in one filament with the sea
 PAINTED = (("CROPS_PATH", 3), ("ALL_VEG_PATH", 4), ("FOREST_PATH", 5), ("SURFACE_WATER_PATH", 6), ("SURFACE_ICE_PATH", 7), ("UNMAPPED_PATH", 8))
 LIGHT = np.array([-0.5, 0.5, np.sqrt(0.5)])          # east, north, up: from the north-west, 45 degrees high
 SHADE, FLAT = 0.3, 0.9             # light that reaches every slope; brightness of flat ground, which leaves room for slopes in the light
 
 
+RIM_MM, WALL_MM = 0.2, 0.03        # squares the rounded edge is made of; how far a drawn coast may be from the real one
+
+
 class TilePicture(NamedTuple):
+    """Places are mm on the print from the tile's south-west corner, x east, y north."""
     material: np.ndarray           # number in MATERIALS for each pixel, north up
-    east: np.ndarray               # slope on the ground (m per m), up to the east / north; 0 at sea
-    north: np.ndarray
+    heights: np.ndarray            # of the land in metres, at the points of the tiler's lattice, north up; goes on past the coast
+    lattice: np.ndarray            # x, y of its first point (north-west), distance between its columns and rows
+    walls: np.ndarray              # along the edge of the land, n x 2 ends x (x, y, metres); the land is on the left
+    sides: np.ndarray              # along the edge of the tile, n x 2 ends x (x, y, mm past the ocean border); the tile is on the left
+    rim: np.ndarray                # points of the rounded edge: x, y, mm past the ocean border, direction away from it (x, y)
+    rim_squares: np.ndarray        # n x 4 numbers of such points
+    sea: np.ndarray                # triangles of all that is flat at sea level, under the land too: n x 3 x (x, y)
+    base_mm: float                 # thickness up to the sea
+    rim_mm: float                  # width of the rounded edge, 0 = none
+    wall_colour_mm: float          # how far the colour on top runs down a wall
     pixel_mm: float
     highest_m: float               # highest land in the tile
     mm_per_m: float                # print height of a metre without exaggeration
@@ -67,6 +80,56 @@ def _between(a, xs, ys, x, y):
     (j, v), (i, u) = place(y, ys), place(x, xs)
     rows = a[j] * (1 - v)[:, None] + a[j + 1] * v[:, None]
     return rows[:, i] * (1 - u) + rows[:, i + 1] * u
+
+
+def _at(a, xs, ys, x, y):
+    """Like _between, for single points."""
+    f, g = (np.clip((at - known[0]) / (known[1] - known[0]), 0, len(known) - 1) for at, known in ((x, xs), (y, ys)))
+    i, j = np.minimum(f.astype(int), len(xs) - 2), np.minimum(g.astype(int), len(ys) - 2)
+    u, v = f - i, g - j
+    return (a[j, i] * (1 - u) + a[j, i + 1] * u) * (1 - v) + (a[j + 1, i] * (1 - u) + a[j + 1, i + 1] * u) * v
+
+
+def _edge(polygons, longest):
+    """Their outlines in pieces no longer than that: n x 2 ends x (x, y), the inside on the left."""
+    out = [np.empty((0, 2, 2))]
+    for p in shapely.get_parts(polygons):
+        if p.geom_type == "Polygon" and not p.is_empty:
+            for ring in shapely.get_rings(shapely.segmentize(shapely.geometry.polygon.orient(p), longest)):
+                c = shapely.get_coordinates(ring)
+                out.append(np.stack([c[:-1], c[1:]], axis=1))
+    return np.concatenate(out)
+
+
+def _nearest(edge, p):
+    """The nearest place on these pieces of line to each of the points p."""
+    _, i = shapely.STRtree(shapely.linestrings(edge)).query_nearest(shapely.points(p), all_matches=False)
+    a, ab = edge[i, 0], edge[i, 1] - edge[i, 0]
+    t = np.clip(((p - a) * ab).sum(axis=1) / np.maximum((ab * ab).sum(axis=1), 1e-12), 0, 1)
+    return a + t[:, None] * ab
+
+
+def _rim(tile, ocean, mm):
+    """(points, squares) of the rounded edge, the part of the tile outside the ocean border: squares whose corners are moved onto its outlines where
+    they lie past them. Points: x, y, distance from the border, direction away from it."""
+    ring = tile.difference(ocean)
+    if ring.is_empty or ring.area < (0.01 * mm) ** 2:
+        return np.empty((0, 5)), np.empty((0, 4), dtype=np.uint32)
+    s, (x0, y0, x1, y1) = RIM_MM * mm, tile.bounds
+    shape = int(np.ceil((y1 - y0) / s)) + 2, int(np.ceil((x1 - x0) / s)) + 2
+    left, top = x0 - s, y1 + s
+    row, col = np.nonzero(rasterize([ring], out_shape=shape, transform=from_origin(left, top, s, s), all_touched=True, dtype="uint8"))
+    corners = np.stack([(row + j) * (shape[1] + 1) + col + i for j, i in ((0, 0), (1, 0), (1, 1), (0, 1))], axis=1)
+    used, squares = np.unique(corners, return_inverse=True)
+    p = np.stack([left + used % (shape[1] + 1) * s, top - used // (shape[1] + 1) * s], axis=1)
+    outside = ~shapely.intersects_xy(tile, p)
+    p[outside] = _nearest(_edge(tile, np.inf), p[outside])
+    at_border = _nearest(_edge(ocean, np.inf), p)
+    away = p - at_border
+    inland = shapely.contains_xy(ocean, p)
+    p[inland], away[inland] = at_border[inland], -away[inland]
+    far = np.hypot(*away.T)
+    return np.column_stack([p, np.where(inland, 0, far), away / np.maximum(far, 1e-9)[:, None]]), squares.reshape(-1, 4).astype(np.uint32)
 
 
 def read_tile(cfg, name):
@@ -117,7 +180,8 @@ def read_tile(cfg, name):
     else:
         land = _between(z, xs, ys, x, y) > 0
     in_tile = inside([tile])
-    land &= in_tile
+    flat = tiler.polys_only(tile.intersection(job.ocean_union))      # the tile without its rounded edge, where there is no land
+    land &= inside([flat])
 
     material = np.where(land, LAND, np.where(in_tile, SEA, 0)).astype("uint8")
     if cfg.OUTPUT_FORMAT == "3mf":                                  # painting only exists there
@@ -130,19 +194,47 @@ def read_tile(cfg, name):
                     g = [whole, whole.difference(whole.buffer(-r).buffer(r)).buffer(r)]
                 material[land & inside(g)] = number
     else:
-        material[land] = SEA                                        # one filament
+        material[land] = UNPAINTED
 
-    north, east = np.gradient(z, ys, xs)
-    east, north = (np.where(land, _between(a, xs, ys, x, y), 0).astype(np.float16) for a in (east, north))
+    # its shape, in metres
+    mm = cfg.MM_TO_M
+    if cfg.LAND_MASK_PATH:
+        ground = mask.intersection(flat)
+    else:
+        ground = shapely.union_all([shapely.geometry.shape(g) for g, _ in shapes(land.astype("uint8"), mask=land, transform=from_origin(x0, y1, pixel, pixel))])
+    walls = _edge(tiler.polys_only(ground).simplify(WALL_MM * mm), abs(xs[1] - xs[0]))
+    walls = np.dstack([walls, np.maximum(_at(z, xs, ys, walls[..., 0], walls[..., 1]), 0)])
+    rim_mm = bullnose_levels(cfg)[1] if cfg.BULLNOSE_ENABLED else 0.0
+    sides = _edge(tile, (RIM_MM if rim_mm else 5) * mm)
+    ends, past = sides.reshape(-1, 2), np.zeros(sides.shape[:2])
+    if rim_mm:
+        past = np.hypot(*(ends - _nearest(_edge(job.ocean_union, np.inf), ends)).T)
+        past = np.where(shapely.contains_xy(job.ocean_union, ends), 0, np.minimum(past / mm, rim_mm)).reshape(sides.shape[:2])
+        outer = (past > rim_mm - 0.01).all(axis=1)                  # the outer edge itself, which is no wall but a line
+        sides, past = sides[~outer], past[~outer]
+    rim, squares = _rim(tile, job.ocean_union, mm) if rim_mm else (np.empty((0, 5)), np.empty((0, 4), dtype=np.uint32))
+    triangles = shapely.get_parts(shapely.constrained_delaunay_triangles(flat.simplify(0.01 * mm)))
+    sea = shapely.get_coordinates(triangles).reshape(-1, 4, 2)[:, :3]
+
+    def on_print(a, *more):                                         # y as the pixels count it: their last row can reach a little past the tile
+        return np.concatenate([(a[..., :1] - x0) / mm, shape[0] * pixel_mm - (y1 - a[..., 1:2]) / mm, a[..., 2:], *more], axis=-1).astype(np.float32)
+    rim[:, 2] = np.minimum(rim[:, 2] / mm, rim_mm)
     heights = _between(z, xs, ys, x, y)[land]
-    return TilePicture(material, east, north, pixel_mm, float(heights.max()) if heights.size else 0.0, 1 / cfg.MM_TO_M, cfg.COAST_STEP_MM)
+    return TilePicture(material, z, np.array([(xs[0] - x0) / mm, shape[0] * pixel_mm - (y1 - ys[0]) / mm, (xs[1] - xs[0]) / mm, (ys[0] - ys[1]) / mm]),
+                       on_print(walls), on_print(sides, past[..., None]), on_print(rim), squares, on_print(sea), cfg.BASE_MM, float(rim_mm),
+                       cfg.WALL_COLOR_DEPTH_MM, pixel_mm, float(heights.max()) if heights.size else 0.0, 1 / mm, cfg.COAST_STEP_MM)
 
 
 def picture(tile, colours, exaggeration):
-    """The tile in colour, lit from the north-west: an array of RGBA pixels, see-through outside it. colours: {setting in MATERIALS: (r, g, b)}.
+    """The tile from above in colour, lit from the north-west: an array of RGBA pixels, see-through outside it. colours: {setting in MATERIALS: (r, g, b)}.
     Slopes are as steep as on the print, so a flat map looks flat."""
     table = np.array([colours.get(m, (128, 128, 128)) for m in MATERIALS], dtype=np.float32)
-    e, n = (a.astype(np.float32) * np.float32(exaggeration) for a in (tile.east, tile.north))
+    left, top, dx, dy = tile.lattice
+    h, w = tile.material.shape
+    x, y = (np.arange(w) + 0.5) * tile.pixel_mm, (h - np.arange(h) - 0.5) * tile.pixel_mm
+    xs, ys = left + np.arange(tile.heights.shape[1]) * dx, top - np.arange(tile.heights.shape[0]) * dy
+    land = tile.material > SEA
+    n, e = (np.where(land, _between(a, xs, ys, x, y), 0) for a in np.gradient(tile.heights * np.float32(tile.mm_per_m * exaggeration), -dy, dx))
     lit = (-e * LIGHT[0].astype(np.float32) - n * LIGHT[1].astype(np.float32) + LIGHT[2].astype(np.float32)) / np.sqrt(e * e + n * n + 1)
     light = (SHADE + (1 - SHADE) * np.maximum(lit, 0)) * np.float32(FLAT / (SHADE + (1 - SHADE) * LIGHT[2]))
     out = np.empty((*tile.material.shape, 4), dtype="uint8")
@@ -163,7 +255,7 @@ def load(path):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Work out what a tile will look like from above, without building it.")
+    ap = argparse.ArgumentParser(description="Work out what a tile will look like, without building it.")
     ap.add_argument("config", help="project TOML file")
     ap.add_argument("--tile", required=True, help="its name in the grid, or the name of its file (3 or tile_03)")
     ap.add_argument("--out", required=True, help="file to write (.npz)")

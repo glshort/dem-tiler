@@ -53,6 +53,86 @@ def test_as_high_and_as_wide_as_the_tile_that_is_built(project):
     assert (tile.material > tile_preview.SEA).sum() * tile.pixel_mm ** 2 == pytest.approx(land, rel=0.01)
 
 
+@pytest.mark.parametrize("rounded", [True, False])
+def test_the_shape_in_3d(project, rounded):
+    """Sides, rounded edge, walls and sea, as the app draws them, against the tile that is built."""
+    solid = pytest.importorskip("tiler.ui.solid")
+    cfg = load_config(project, BULLNOSE_ENABLED=rounded, OUTPUT_FOLDER=str(project.parent / f"tiles_{rounded}"))
+    tile = read_tile(cfg, "4")
+    build_tiles.build(cfg, tiles=["4"])
+    V, F, _, _ = build_tiles.read_tile_3mf(build_tiles.output_path(cfg, "tile_04"))
+    m = solid.mesh(tile).astype(float)
+    at, rise = m[:, :3].copy(), tile.mm_per_m * cfg.VERT_EXAG
+    at[:, 2] += m[:, 3] * rise
+    w, h = tile.size_mm
+    assert at[:, :2].min() > -0.01 and at[:, 0].max() < w + 0.01 and at[:, 1].max() < h + 0.01 and at[:, 2].min() == pytest.approx(0, abs=0.01)
+    assert at[:, 2].max() <= cfg.SEA_Z + tile.highest_mm(cfg.VERT_EXAG) + 0.01
+    assert (len(tile.rim) > 0) == rounded == (tile.rim_mm > 0)
+
+    # every wall looks away from the solid: a step from it, the way its direction says, leads out of the land or the tile
+    middle = tile.walls[:, :, :2].mean(axis=1)
+    out = np.stack(solid._outward(tile.walls)[:2], axis=1)
+    rows, cols = tile.material.shape
+    def land(p):
+        c, r = np.floor(p[:, 0] / tile.pixel_mm).astype(int), rows - 1 - np.floor(p[:, 1] / tile.pixel_mm).astype(int)
+        there = (c >= 0) & (c < cols) & (r >= 0) & (r < rows)
+        return there & (tile.material[np.clip(r, 0, rows - 1), np.clip(c, 0, cols - 1)] > tile_preview.SEA)
+    assert land(middle - 0.2 * out).mean() > 0.97 and land(middle + 0.2 * out).mean() < 0.03
+
+    # as wide as the real one at every height: the same rounding, or none
+    base = at[(m[:, 9] == tile_preview.SEA) & (np.abs(at[:, 1] - h / 2) < h / 4)]                    # two sides of it: the seam and the outer edge
+    heights = np.unique(np.round(V[:, 2], 2))
+    seen = 0
+    for z in heights[heights < cfg.SEA_Z - 0.02]:
+        level = V[np.abs(V[:, 2] - z) < 0.006]
+        wide = np.ptp(level[:, :2], axis=0).max()
+        if wide > 38:                                                # else the top of holes or marks
+            mine = base[np.abs(base[:, 2] - z) < 0.5]
+            past = np.interp(z, *mine[mine[:, 0] > w / 2][np.argsort(mine[mine[:, 0] > w / 2][:, 2])][:, [2, 0]].T) if rounded else w
+            assert wide == pytest.approx(past, abs=0.15), z             # the rim is made of squares of 0.2 mm
+            seen += 1
+    assert seen >= (9 if rounded else 1)
+
+
+def test_drawn_by_the_graphics_card(project, tmp_path):
+    """In a process of its own, with the system's real screen: the other tests run without one."""
+    tile_preview.save(read_tile(load_config(project), "4"), tmp_path / "t.npz")
+    code = """
+import sys
+from PySide6.QtWidgets import QApplication
+from tiler.core import tile_preview
+from tiler.ui.solid import SolidView
+app = QApplication([])
+v = SolidView("#dcdcdc")
+v.resize(400, 300)
+if not v.start():
+    sys.exit(77)
+tile = tile_preview.load(sys.argv[1])
+colours = {m: (40 * i % 256, 90, 250 - 25 * i) for i, m in enumerate(tile_preview.MATERIALS)}
+v.show_tile(tile, colours, 2.0)
+v.from_above()
+far = v.render(400, 300)
+assert far.pixelColor(2, 2).getRgb()[:3] == (220, 220, 220)
+seen = {far.pixelColor(x, y).getRgb()[:3] for x in range(0, 400, 4) for y in range(0, 300, 4)}
+assert len(seen) > 20, seen
+v.turned, v.up = 30.0, 20.0
+v.fit()
+image = v.render(400, 300)
+grey = [(x, y) for x in range(400) for y in range(300) if image.pixelColor(x, y).getRgb()[:3] != (220, 220, 220)]
+xs, ys = zip(*grey)
+assert min(xs) > 0 and max(xs) < 399 and min(ys) > 0 and max(ys) < 299 and (max(xs) - min(xs) > 300 or max(ys) - min(ys) > 225), (min(xs), max(xs), min(ys), max(ys))
+v.show_tile(None, None, 0)
+"""
+    import os
+    env = {k: v for k, v in os.environ.items() if k != "QT_QPA_PLATFORM"}
+    if sys.platform == "linux" and not (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")):
+        pytest.skip("no screen")
+    r = subprocess.run([sys.executable, "-c", code, str(tmp_path / "t.npz")], cwd=ROOT, env=env, capture_output=True, text=True)
+    if r.returncode == 77:
+        pytest.skip("no OpenGL 3.3 here")
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
 def test_light_and_exaggeration(project):
     """Lit from the north-west; with another exaggeration only the slopes change."""
     cfg = load_config(project)
@@ -71,7 +151,8 @@ def test_light_and_exaggeration(project):
 
 def test_one_filament_without_painting(project):
     tile = read_tile(load_config(project, OUTPUT_FORMAT="stl"), "4")
-    assert set(np.unique(tile.material)) <= {0, tile_preview.SEA} and tile.highest_m > 0
+    assert set(np.unique(tile.material)) <= {0, tile_preview.SEA, tile_preview.UNPAINTED} and tile.highest_m > 0
+    assert MATERIALS[tile_preview.UNPAINTED] == MATERIALS[tile_preview.SEA] and MATERIALS[tile_preview.UNMAPPED] == "UNMAPPED_FILAMENT"
 
 
 def test_command_line(project, tmp_path):
@@ -79,6 +160,6 @@ def test_command_line(project, tmp_path):
     run = [sys.executable, "-m", "tiler.core.tile_preview", str(project), "--out", str(out), "--tile"]
     subprocess.run([*run, "4"], cwd=ROOT, check=True, capture_output=True)
     a, b = tile_preview.load(out), read_tile(load_config(project), "4")
-    assert (a.material == b.material).all() and a[3:] == b[3:] and isinstance(a.pixel_mm, float)
+    assert all((x == y).all() if isinstance(x, np.ndarray) else x == y for x, y in zip(a, b)) and isinstance(a.pixel_mm, float)
     bad = subprocess.run([*run, "9"], cwd=ROOT, capture_output=True, text=True)
     assert bad.returncode and "There is no tile '9'" in bad.stderr

@@ -1,0 +1,425 @@
+"""One tile in 3D, drawn by the graphics card: drag to turn it, right-drag to move it, wheel to zoom.
+
+The card draws into a picture of its own and the widget shows that, so the rest of the window is drawn as always. Without OpenGL 3.3 (a remote
+desktop, a virtual machine) start() says no, and the tile is shown from above instead."""
+import math
+
+import numpy as np
+from PySide6.QtCore import QPointF, QSize, Qt
+from PySide6.QtGui import QColor, QMatrix4x4, QOffscreenSurface, QOpenGLContext, QPainter, QPen, QPolygonF, QSurfaceFormat, QVector3D
+from PySide6.QtOpenGL import (QOpenGLBuffer, QOpenGLFramebufferObject, QOpenGLFramebufferObjectFormat, QOpenGLShader, QOpenGLShaderProgram, QOpenGLTexture,
+                              QOpenGLVertexArrayObject)
+from PySide6.QtWidgets import QWidget
+
+from tiler.core.tile_preview import FLAT, LAND, LIGHT, MATERIALS, SEA, SHADE, UNMAPPED, UNPAINTED
+
+ANGLE, LOWEST = (0.0, 50.0), 5.0   # at first: seen from the south, so many degrees above the horizon; as low as it can be turned
+FIELD = 25.0                       # degrees, top to bottom
+MOST_ROWS = 2000                   # of the land's surface; a finer lattice is drawn with every 2nd, 3rd... point
+NUMBERS = 10                       # per corner of mesh(): x, y, height in mm, height in metres of land, direction (3), below the top in mm, in metres, material
+GL_FLOAT, GL_TRIANGLES, GL_TRIANGLE_STRIP, GL_DEPTH_TEST, GL_MULTISAMPLE, GL_CLEAR = 0x1406, 4, 5, 0x0B71, 0x809D, 0x4000 | 0x0100
+
+LIT = f"""
+uniform vec3 eye;
+vec3 lit(vec3 colour, vec3 n, vec3 at) {{
+    n = normalize(n);
+    float sun = {SHADE} + {1 - SHADE} * max(dot(n, vec3({LIGHT[0]:.5f}, {LIGHT[1]:.5f}, {LIGHT[2]:.5f})), 0.0);
+    float front = 0.3 * max(dot(n, normalize(eye - at)), 0.0) * (1.0 - abs(n.z));      // the walls on the dark side, as seen from here
+    return min(colour * (sun + front) * {FLAT / (SHADE + (1 - SHADE) * LIGHT[2]):.5f}, 1.0);
+}}
+"""
+# The land: its lattice of heights, one strip per row; what isn't land is left out by the picture of its colours
+LAND_CORNERS = """#version 330 core
+uniform sampler2D heights;
+uniform vec4 lattice;
+uniform vec2 size;
+uniform float sea, rise, lift;
+uniform int every;
+uniform mat4 view;
+out vec3 at, n;
+out vec2 uv;
+float h(ivec2 p) { return texelFetch(heights, clamp(p, ivec2(0), textureSize(heights, 0) - 1), 0).r; }
+void main() {
+    ivec2 p = min(ivec2(gl_VertexID / 2, gl_InstanceID + gl_VertexID % 2) * every, textureSize(heights, 0) - 1);
+    at = vec3(lattice.x + p.x * lattice.z, lattice.y - p.y * lattice.w, sea + lift + h(p) * rise);
+    n = vec3((h(p - ivec2(1, 0)) - h(p + ivec2(1, 0))) * rise / (2.0 * lattice.z), (h(p + ivec2(0, 1)) - h(p - ivec2(0, 1))) * rise / (2.0 * lattice.w), 1.0);
+    uv = vec2(at.x / size.x, 1.0 - at.y / size.y);
+    gl_Position = view * vec4(at, 1.0);
+}"""
+LAND_COLOUR = """#version 330 core
+uniform sampler2D colours;
+in vec3 at, n;
+in vec2 uv;
+out vec4 result;
+""" + LIT + """
+void main() {
+    vec4 c = texture(colours, uv);
+    if (c.a < 0.5 || any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) discard;
+    result = vec4(lit(c.rgb / c.a, n, at), 1.0);
+}"""
+# Everything else: walls, sides, rounded edge, sea
+MESH_CORNERS = """#version 330 core
+layout(location = 0) in vec4 place;
+layout(location = 1) in vec3 direction;
+layout(location = 2) in vec3 kind;
+uniform float rise;
+uniform mat4 view;
+out vec3 at, n;
+out float below;
+flat out int material;
+void main() {
+    at = vec3(place.xy, place.z + place.w * rise);
+    n = direction;
+    below = kind.x + kind.y * rise;
+    material = int(kind.z + 0.5);
+    gl_Position = view * vec4(at, 1.0);
+}"""
+MESH_COLOUR = f"""#version 330 core
+uniform vec3 filaments[{len(MATERIALS)}];
+uniform float deep;
+in vec3 at, n;
+in float below;
+flat in int material;
+out vec4 result;
+""" + LIT + f"""
+void main() {{
+    bool stone = material >= {LAND} && material < {UNMAPPED} && below > deep;           // the tiler's paint_walls: the colour on top runs down a little way
+    result = vec4(lit(filaments[stone ? {LAND} : material], n, at), 1.0);
+}}"""
+
+
+def _corners(x, y, z, metres=0.0, direction=(0, 0, 1), below=0.0, below_metres=0.0, material=SEA):
+    parts = np.broadcast_arrays(x, y, z, metres, *direction, below, below_metres, material)
+    return np.stack(parts, axis=-1).astype(np.float32)
+
+
+def _quads(a, b, c, d):
+    return np.stack([a, b, c, a, c, d], axis=1).reshape(-1, NUMBERS)
+
+
+def _outward(edge):
+    d = edge[:, 1, :2] - edge[:, 0, :2]
+    d = d / np.maximum(np.hypot(*d.T), 1e-9)[:, None]
+    return d[:, 1], -d[:, 0], 0.0
+
+
+def mesh(tile):
+    """Triangles of all but the land's surface, as n x NUMBERS (see there); three rows each."""
+    base = tile.base_mm
+    half = base / 2
+
+    def arc(past):
+        """Half the thickness of the tile so many mm past the ocean border, and how much of the radius that is: layout.bullnose_levels."""
+        if not tile.rim_mm:
+            return np.full(np.shape(past), half), 1.0
+        radius = (half * half + tile.rim_mm ** 2) / (2 * tile.rim_mm)
+        in_from_edge = np.clip(tile.rim_mm - past, 0, tile.rim_mm)
+        h = np.sqrt(np.maximum(2 * radius * in_from_edge - in_from_edge ** 2, 0))
+        return h, h / radius
+
+    out = [_corners(tile.sea[:, :, 0], tile.sea[:, :, 1], base).reshape(-1, NUMBERS)]
+    if len(tile.sides):
+        (ax, ay, a), (bx, by, b) = tile.sides[:, 0].T, tile.sides[:, 1].T
+        n, (ha, _), (hb, _) = _outward(tile.sides), arc(a), arc(b)
+        out.append(_quads(_corners(ax, ay, half - ha, 0, n), _corners(bx, by, half - hb, 0, n), _corners(bx, by, half + hb, 0, n), _corners(ax, ay, half + ha, 0, n)))
+    if len(tile.rim_squares):
+        x, y, past, east, north = tile.rim.T
+        h, up = arc(past)
+        flat = np.sqrt(np.maximum(1 - up * up, 0))
+        for way in (1, -1):                                         # the upper half and the lower one
+            out.append(_quads(*np.moveaxis(_corners(x, y, half + way * h, 0, (east * flat, north * flat, way * up))[tile.rim_squares], 1, 0)))
+    if len(tile.walls):
+        (ax, ay, a), (bx, by, b) = tile.walls[:, 0].T, tile.walls[:, 1].T
+        n, step = _outward(tile.walls), tile.step_mm
+        rows, cols = tile.material.shape                            # the colour just inside, as in paint_walls
+        x, y = (((p + q) / 2 - 0.75 * tile.pixel_mm * m) / tile.pixel_mm for p, q, m in ((ax, bx, n[0]), (ay, by, n[1])))
+        m = tile.material[np.clip(rows - 1 - np.floor(y).astype(int), 0, rows - 1), np.clip(np.floor(x).astype(int), 0, cols - 1)]
+        m = np.where(m > SEA, m, LAND if (tile.material != UNPAINTED).all() else UNPAINTED)
+        out.append(_quads(_corners(ax, ay, base, 0, n, step, a, m), _corners(bx, by, base, 0, n, step, b, m),
+                          _corners(bx, by, base + step, b, n, 0, 0, m), _corners(ax, ay, base + step, a, n, 0, 0, m)))
+    return np.concatenate(out)
+
+
+class SolidView(QWidget):
+    def __init__(self, background):
+        super().__init__()
+        self.background = QColor(background)
+        self.setMinimumHeight(140)
+        self.setToolTip("Drag to turn, right-drag to move, wheel to zoom")
+        self.turned, self.up = ANGLE
+        self.target, self.away, self.fitted = QVector3D(), 1.0, True
+        self.tile, self.rise = None, 1.0
+        self.image, self._grip, self._works = None, QPointF(), None
+        self._gl = self._frame = None
+        self._textures, self._count = {}, 0
+
+    # ---------------------------------------------------------------- the graphics card
+    def start(self):
+        """False if this can't be drawn here."""
+        if self._works is None:
+            try:
+                self._works = self._start()
+            except (RuntimeError, AttributeError, TypeError, ValueError) as e:
+                print(f"No 3D preview: {e}")
+                self._works = False
+        return self._works
+
+    def _start(self):
+        wanted = QSurfaceFormat()
+        wanted.setVersion(3, 3)
+        wanted.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
+        self._gl = QOpenGLContext(self)
+        self._gl.setFormat(wanted)
+        if not self._gl.create() or self._gl.isOpenGLES() or tuple(self._gl.format().version()) < (3, 3):
+            return False
+        self._surface = QOffscreenSurface(None, self)
+        self._surface.setFormat(self._gl.format())
+        self._surface.create()
+        if not self._gl.makeCurrent(self._surface):
+            return False
+        self.f = self._gl.extraFunctions()
+        self._land, self._mesh = (self._program(*texts) for texts in ((LAND_CORNERS, LAND_COLOUR), (MESH_CORNERS, MESH_COLOUR)))
+        self._nothing, self._corners = QOpenGLVertexArrayObject(self), QOpenGLVertexArrayObject(self)
+        self._nothing.create()
+        self._corners.create()
+        self._buffer = QOpenGLBuffer(QOpenGLBuffer.Type.VertexBuffer)
+        self._buffer.create()
+        self._corners.bind()
+        self._buffer.bind()
+        self._mesh.bind()
+        for place, (first, n) in enumerate(((0, 4), (4, 3), (7, 3))):
+            self._mesh.enableAttributeArray(place)
+            self._mesh.setAttributeBuffer(place, GL_FLOAT, first * 4, n, NUMBERS * 4)
+        self._corners.release()
+        self._buffer.release()
+        self._gl.doneCurrent()
+        self._gl.aboutToBeDestroyed.connect(self._let_go)
+        return True
+
+    def _program(self, corners, colour):
+        p = QOpenGLShaderProgram(self)
+        if not (p.addShaderFromSourceCode(QOpenGLShader.ShaderTypeBit.Vertex, corners) and p.addShaderFromSourceCode(QOpenGLShader.ShaderTypeBit.Fragment, colour)
+                and p.link()):
+            raise RuntimeError(p.log())
+        return p
+
+    def _texture(self, name, pixels, kind, source, data, smooth):
+        if name in self._textures:
+            self._textures.pop(name).destroy()
+        t = self._textures[name] = QOpenGLTexture(QOpenGLTexture.Target.Target2D)
+        t.setFormat(kind)
+        t.setSize(pixels.shape[1], pixels.shape[0])
+        t.setMipLevels(t.maximumMipLevels() if smooth else 1)
+        t.allocateStorage()
+        t.setData(source, data, np.ascontiguousarray(pixels).tobytes())
+        t.setWrapMode(QOpenGLTexture.WrapMode.ClampToEdge)
+        if smooth:
+            t.generateMipMaps()
+            t.setMinMagFilters(QOpenGLTexture.Filter.LinearMipMapLinear, QOpenGLTexture.Filter.Linear)
+            t.setMaximumAnisotropy(8)
+        else:
+            t.setMinMagFilters(QOpenGLTexture.Filter.Nearest, QOpenGLTexture.Filter.Nearest)
+
+    def _let_go(self):
+        """What is on the card has to go while there is still a way to it."""
+        if self._gl.makeCurrent(self._surface):
+            for t in self._textures.values():
+                t.destroy()
+            self._buffer.destroy()
+            self._frame = None
+            self._gl.doneCurrent()
+        self._textures = {}
+
+    # ---------------------------------------------------------------- what to show
+    def show_tile(self, tile, colours, exaggeration):
+        """colours: {setting in MATERIALS: (r, g, b)}. None: no tile."""
+        new = tile is not self.tile
+        self.tile, self.image = tile, None
+        if tile is not None:
+            self.rise = tile.mm_per_m * exaggeration
+            self._gl.makeCurrent(self._surface)
+            table = np.array([colours.get(m, (128, 128, 128)) for m in MATERIALS], dtype=np.uint8)
+            self._filaments = table
+            if new:
+                self._texture("heights", tile.heights.astype(np.float32), QOpenGLTexture.TextureFormat.R32F, QOpenGLTexture.PixelFormat.Red,
+                              QOpenGLTexture.PixelType.Float32, False)
+                corners = mesh(tile)
+                self._count = len(corners)
+                self._buffer.bind()
+                self._buffer.allocate(corners.tobytes(), corners.nbytes)
+                self._buffer.release()
+            table = np.column_stack([table, np.full(len(table), 255, dtype=np.uint8)])
+            table[:SEA + 1] = 0                                     # see-through: not land
+            self._texture("colours", table[tile.material], QOpenGLTexture.TextureFormat.RGBA8_UNorm, QOpenGLTexture.PixelFormat.RGBA,
+                          QOpenGLTexture.PixelType.UInt8, True)
+            self._gl.doneCurrent()
+            if self.fitted:
+                self.fit()
+        self.update()
+
+    # ---------------------------------------------------------------- where it is seen from
+    def _axes(self):
+        """To the right, up and towards the eye, on the tile."""
+        a, b = math.radians(self.turned), math.radians(self.up)
+        return (QVector3D(math.cos(a), math.sin(a), 0), QVector3D(-math.sin(a) * math.sin(b), math.cos(a) * math.sin(b), math.cos(b)),
+                QVector3D(math.sin(a) * math.cos(b), -math.cos(a) * math.cos(b), math.sin(b)))
+
+    def _tangents(self):
+        t = math.tan(math.radians(FIELD / 2))
+        return t * self.width() / max(self.height(), 1), t
+
+    def _high(self):
+        return self.tile.base_mm + self.tile.step_mm + max(self.tile.highest_m, 0) * self.rise
+
+    def fit(self):
+        """All of it in view, at the angle it has."""
+        self.fitted = True
+        if self.tile is not None:
+            t = self.tile
+            edge = np.concatenate([t.sides[..., :2].reshape(-1, 2), t.rim[:, :2]])
+            p = np.concatenate([np.insert(edge, 2, z, axis=1) for z in (0, self._high())])
+            right, up, near = (np.array(v.toTuple()) for v in self._axes())
+            z, shift, away = p @ near, [], []
+            for axis, wide in zip((right, up), self._tangents()):   # as near as both edges allow, half way between them
+                one, other = (way * (p @ axis) + wide * z for way in (1, -1))
+                shift.append((one.max() - other.max()) / 2)
+                away.append((one.max() + other.max()) / 2 / wide)
+            level = t.base_mm - shift[1] * up[2]                    # the point looked at lies at sea level, if the view isn't too flat for that
+            down = level / near[2] if near[2] > 0.3 else z.mean()
+            self.target = QVector3D(*(right * shift[0] + up * shift[1] + near * down))
+            self.away = 1.04 * max(away) - down
+        self._changed()
+
+    def from_above(self):
+        self.turned, self.up = 0.0, 90.0
+        self.fit()
+
+    def _matrix(self):
+        _right, up, near = self._axes()
+        eye, size = self.target + near * self.away, math.hypot(*self.tile.size_mm, self._high())
+        m = QMatrix4x4()
+        m.perspective(FIELD, self.width() / max(self.height(), 1), max(self.away - size * 1.5, self.away / 50), self.away + size * 1.5)
+        m.lookAt(eye, self.target, up)
+        return m, eye
+
+    def _changed(self):
+        self.image = None
+        self.update()
+
+    def _under(self, pos):
+        """The place at sea level under the mouse; None if there is none."""
+        right, up, near = self._axes()
+        wide, tall = self._tangents()
+        way = right * ((2 * pos.x() / self.width() - 1) * wide) + up * ((1 - 2 * pos.y() / self.height()) * tall) - near
+        eye = self.target + near * self.away
+        t = (self.tile.base_mm - eye.z()) / way.z() if way.z() < -1e-3 else 0
+        return eye + way * t if 0 < t < 5 * self.away else None
+
+    # ---------------------------------------------------------------- drawing
+    def render(self, w, h):
+        """The tile as it is seen now, w x h pixels."""
+        self._gl.makeCurrent(self._surface)
+        if self._frame is None or self._frame.size() != QSize(w, h):
+            how = QOpenGLFramebufferObjectFormat()
+            how.setSamples(4)
+            how.setAttachment(QOpenGLFramebufferObject.Attachment.Depth)
+            self._frame = QOpenGLFramebufferObject(QSize(w, h), how)
+        f, t = self.f, self.tile
+        self._frame.bind()
+        f.glViewport(0, 0, w, h)
+        f.glEnable(GL_DEPTH_TEST)
+        f.glEnable(GL_MULTISAMPLE)
+        f.glClearColor(self.background.redF(), self.background.greenF(), self.background.blueF(), 1)
+        f.glClear(GL_CLEAR)
+        view, eye = self._matrix()
+        p = self._mesh
+        p.bind()
+        p.setUniformValue(p.uniformLocation("view"), view)
+        p.setUniformValue(p.uniformLocation("eye"), eye)
+        p.setUniformValue1f(p.uniformLocation("rise"), self.rise)
+        p.setUniformValue1f(p.uniformLocation("deep"), t.wall_colour_mm)
+        for i, (r, g, b) in enumerate(self._filaments / 255):
+            p.setUniformValue(p.uniformLocation(f"filaments[{i}]"), QVector3D(r, g, b))
+        self._corners.bind()
+        f.glDrawArrays(GL_TRIANGLES, 0, self._count)
+        self._corners.release()
+        if len(t.walls):
+            p, (rows, cols) = self._land, t.heights.shape
+            every = -(-max(rows, cols) // MOST_ROWS)
+            p.bind()
+            p.setUniformValue(p.uniformLocation("view"), view)
+            p.setUniformValue(p.uniformLocation("eye"), eye)
+            for name, value in (("sea", t.base_mm), ("rise", self.rise), ("lift", t.step_mm)):
+                p.setUniformValue1f(p.uniformLocation(name), value)
+            p.setUniformValue(p.uniformLocation("lattice"), *(float(v) for v in t.lattice))
+            p.setUniformValue(p.uniformLocation("size"), *(float(v) for v in t.size_mm))
+            for name, value in (("every", every), ("heights", 0), ("colours", 1)):
+                p.setUniformValue1i(p.uniformLocation(name), value)
+            self._textures["heights"].bind(0)
+            self._textures["colours"].bind(1)
+            self._nothing.bind()
+            f.glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 2 * ((cols - 2) // every + 2), (rows - 2) // every + 1)
+            self._nothing.release()
+        self._frame.release()
+        image = self._frame.toImage()
+        self._gl.doneCurrent()
+        return image
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        if self.tile is None:
+            painter.fillRect(self.rect(), self.background)
+            return
+        if self.image is None:
+            sharp = self.devicePixelRatioF()
+            self.image = self.render(max(1, round(self.width() * sharp)), max(1, round(self.height() * sharp)))
+        painter.drawImage(self.rect(), self.image)
+        # which way north is
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        right, up, _near = self._axes()
+        centre, way = QPointF(self.width() - 32, 34), QPointF(right.y(), -up.y())
+        across = QPointF(-right.x(), up.x()) * 0.28
+        painter.setPen(QPen(QColor("#404040"), 1))
+        painter.setBrush(QColor("#404040"))
+        painter.drawPolygon(QPolygonF([centre + way * 14, centre - way * 10 + across * 22, centre - way * 5, centre - way * 10 - across * 22]))
+        at = centre + way * 23
+        painter.drawText(round(at.x()) - 10, round(at.y()) - 10, 20, 20, Qt.AlignmentFlag.AlignCenter, "N")
+
+    # ---------------------------------------------------------------- the mouse
+    def mousePressEvent(self, event):
+        self._grip = event.position()
+
+    def mouseMoveEvent(self, event):
+        if self.tile is None:
+            return
+        d, self._grip = event.position() - self._grip, event.position()
+        if event.buttons() & Qt.MouseButton.LeftButton:
+            self.turned = (self.turned - d.x() * 0.4) % 360
+            self.up = min(max(self.up + d.y() * 0.4, LOWEST), 90.0)
+        elif event.buttons() & (Qt.MouseButton.RightButton | Qt.MouseButton.MiddleButton):
+            right, up, _near = self._axes()
+            a_pixel = 2 * self._tangents()[1] * self.away / self.height()
+            self.target += (up * d.y() - right * d.x()) * a_pixel
+        else:
+            return
+        self.fitted = False
+        self._changed()
+
+    def wheelEvent(self, event):
+        steps = event.angleDelta().y() / 120
+        if not steps or self.tile is None:
+            return
+        size = math.hypot(*self.tile.size_mm)
+        factor = min(max(self.away * 0.8 ** steps, size / 100), size * 6) / self.away
+        at = self._under(event.position())
+        if at is not None:
+            self.target = at + (self.target - at) * factor          # what is under the mouse stays there
+        self.away *= factor
+        self.fitted = False
+        self._changed()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.image = None
+        if self.fitted:
+            self.fit()

@@ -1,4 +1,4 @@
-"""The tile preview in the Generate tab: one tile from above, in its filament colours and with its relief, before it is built.
+"""The tile preview in the Generate tab: one tile in 3D, in its filament colours, before it is built. From above where 3D isn't possible.
 
 All tiles are worked out when the tab is opened, a few side by side, and remembered until their files or settings change. Each has a process of its
 own (tiler.core.tile_preview), which can be ended at once when a prep stage wants to replace the files it reads. Colours and vertical
@@ -8,20 +8,22 @@ import tempfile
 from pathlib import Path
 from typing import NamedTuple
 
+import numpy as np
 from PySide6.QtCore import QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QPainter
-from PySide6.QtWidgets import QGraphicsItem, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QGraphicsItem, QHBoxLayout, QLabel, QPushButton, QStackedWidget, QVBoxLayout, QWidget
 
 from tiler.core import tile_preview
 from tiler.core.config import PATH_KEYS, read_toml
 from tiler.ui.prep_process import PrepProcess
 from tiler.ui.preview import MapView, _stamp
 from tiler.ui.project import FILES
+from tiler.ui.solid import SolidView
 
 AT_ONCE = 4                        # tiles worked out side by side; each takes 1 to 4 GB for some seconds
-CACHE_BYTES = 2_000_000_000        # for the tiles remembered, of all projects opened; about 60 big ones
-BIGGEST = tile_preview.MAX_PIXELS ** 2 * 5         # bytes of the biggest there can be
-# Settings that change nothing about what is read: put on here, or of no account from above
+CACHE_BYTES = 2_000_000_000        # for the tiles remembered, of all projects opened; about 150 big ones
+BIGGEST = tile_preview.MAX_PIXELS ** 2 * 6         # bytes of the biggest there can be
+# Settings that change nothing about what is read: put on here, or not shown
 NOT_READ = {"VERT_EXAG", "N_WORKERS", "BAMBU_TEMPLATE_3MF", "OUTPUT_FOLDER", "MARKS_ENABLED", "MARK_FILAMENT", "MOUNT_HOLE_DIAMETER_MM", "MOUNT_HOLE_DEPTH_MM",
             "TEMPLATES_HEIGHT_MM", "MOUNT_POINTS_PATH", "BOWTIES_PATH", "OVERHANG_PATH", "TEMPLATES_BAMBU_TEMPLATE_3MF", *tile_preview.MATERIALS}
 NOT_SAVED_YET = {"BULLNOSE_ENABLED": True}         # {setting that counts as it is in the window, saved or not: what it is when left out}
@@ -61,7 +63,7 @@ class Kept(NamedTuple):
 
     @property
     def size(self):
-        return sum(a.nbytes for a in self.tile[:3]) if self.tile else 0
+        return sum(a.nbytes for a in self.tile if isinstance(a, np.ndarray)) if self.tile else 0
 
 
 class TileView(QWidget):
@@ -86,15 +88,22 @@ class TileView(QWidget):
         palette = self.view.viewport().palette()
         palette.setColor(self.view.viewport().backgroundRole(), QColor(BACKGROUND))
         self.view.viewport().setPalette(palette)
-        self.fit_button = QPushButton("Zoom to fit")
-        self.fit_button.clicked.connect(self.view.fit)
+        self.solid = SolidView(BACKGROUND)
+        self.views = QStackedWidget()
+        self.views.addWidget(self.view)
+        self.views.addWidget(self.solid)
+        self.above_button, self.fit_button = QPushButton("From above"), QPushButton("Zoom to fit")
+        self.above_button.clicked.connect(self.solid.from_above)
+        self.above_button.hide()
+        self.fit_button.clicked.connect(lambda: self.views.currentWidget().fit())
         line = QHBoxLayout()
         line.addWidget(self.text, 1)
+        line.addWidget(self.above_button)
         line.addWidget(self.fit_button)
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 0, 0, 0)
         column.addLayout(line)
-        column.addWidget(self.view, 1)
+        column.addWidget(self.views, 1)
         self._soon = QTimer(self, singleShot=True, interval=30)     # one drawing for a row of changes
         self._soon.timeout.connect(self._draw)
 
@@ -108,7 +117,7 @@ class TileView(QWidget):
     def show_tile(self, tag, label=""):
         """tag: the name of its file; None: no tile. Shows what is remembered, also if that is out of date; works it out only if there is nothing."""
         if tag != self.tag:
-            self.view.fitted = True
+            self.view.fitted = self.solid.fitted = True
         elif self.tile is not None or self.error:
             return
         self.tag, self.label = tag, label
@@ -224,6 +233,8 @@ class TileView(QWidget):
         self._remove_item()
         self._drawn = None
         self.tile, self.error = (kept.tile, kept.error) if kept else (None, "")
+        if self.tile is None:
+            self.solid.show_tile(None, None, 0)
         self._draw()
         self._show_text()
 
@@ -231,7 +242,15 @@ class TileView(QWidget):
         if self.tile is None:
             return
         colours, exaggeration = self.look()
-        if self._drawn != (colours, exaggeration):
+        in_3d = self.solid.start()
+        if self._drawn == (colours, exaggeration):
+            pass
+        elif in_3d:
+            self.views.setCurrentWidget(self.solid)
+            self.above_button.show()
+            self.solid.show_tile(self.tile, colours, exaggeration)
+            self._drawn = colours, exaggeration
+        else:
             self._remove_item()
             self._item = PictureItem(tile_preview.picture(self.tile, colours, exaggeration), *self.tile.size_mm)
             self.view.scene().addItem(self._item)
@@ -249,7 +268,7 @@ class TileView(QWidget):
         elif self.tile is not None and self._drawn:
             w, h = self.tile.size_mm
             high = self.tile.highest_mm(self._drawn[1])
-            text = f"Tile {self.label}: {w:.0f} x {h:.0f} mm, north up, " + (f"land up to {high:.1f} mm above the sea" if high else "no land") + (
+            text = f"Tile {self.label}: {w:.0f} x {h:.0f} mm, " + ("" if self.solid.start() else "from above, north up, ") + (f"land up to {high:.1f} mm above the sea" if high else "no land") + (
                 " (being updated)" if coming else "")
         elif not self.may_read():
             text = "The prep stages are running: the tile is shown once they are done."
@@ -259,6 +278,7 @@ class TileView(QWidget):
             text = f"Tile {self.label} can't be shown: {self.error}" if self.error else ""
         self.text.setText(text)
         self.fit_button.setEnabled(self.tile is not None)
+        self.above_button.setEnabled(self.tile is not None)
 
     def showEvent(self, event):
         super().showEvent(event)
