@@ -1,5 +1,5 @@
 """prep_inputs.py: rebuild the tiler's input layers (land mask, unmapped land, DEM, vegetation, glaciers, surface water) from the raw source data,
-and make an ocean border, a first tile grid and the places of the mounting holes if you have none of your own.
+and make an ocean border, a first tile grid and the places of the connectors and the mounting holes if you have none of your own.
 
 Run from the repository folder:
 
@@ -12,8 +12,8 @@ Run from the repository folder:
 
 Each stage writes its result to INTERIM_FOLDER plus a *_debug.gpkg showing what it changed. A stage is skipped when its inputs,
 settings and the outputs of the stages it depends on are unchanged since its last run (recorded in INTERIM_FOLDER/<stage>.sig.json).
-A result you edited by hand is used as it is; a stage that would have to overwrite it stops (the ocean border, the tile grid and the
-mounting holes, which are meant to be edited, stay in use instead). Better: draw changes in the edits files
+A result you edited by hand is used as it is; a stage that would have to overwrite it stops (the ocean border, the tile grid, the
+connectors and the mounting holes, which are meant to be edited, stay in use instead). Better: draw changes in the edits files
 (OCEAN_EDITS, LAND_EDITS, UNMAPPED_EDITS, ALL_VEG_EDITS, CROPS_EDITS, FOREST_EDITS, ICE_EDITS, WATER_EDITS), which are applied on every run.
 """
 import argparse
@@ -52,7 +52,7 @@ from tiler.core.coast import ease_coast
 from tiler.core.outline import joined_outline, map_outline
 from tiler.core.tile_grid import largest_tile_mm, make_grid
 from tiler.core.config import load_config as load_tiler_config
-from tiler.core.layout import EDGE_TOL_MM, grid_clip_box, load_outline, place_dovetails
+from tiler.core.layout import EDGE_TOL_MM, Bowtie, bowtie_pockets, grid_clip_box, load_bowties, load_outline, place_bowties
 from tiler.core.mount_holes import place_holes
 from tiler.core import fetch
 from tiler.core import print_sizes
@@ -70,6 +70,7 @@ _COVER_NEEDED = ("SOURCE", "CLASSES", "MIN_COVER", "SMOOTH_PASSES")    # the oth
 _OPTIONAL_STAGES = {"ocean_border": ("OCEAN_MARGIN_MM", "OCEAN_CLOSE_GAPS_MM", "OCEAN_SMOOTH_MM", "OCEAN_SMOOTH_PASSES", "OCEAN_STRAIGHT_MIN_MM",
                                      "OCEAN_MIN_PART_PERCENT"),
                     "tile_grid": ("GRID_TILE_MARGIN_MM", "GRID_JOIN_BELOW_PERCENT"),
+                    "bowties": ("BOWTIE_WIDTH_MM", "BOWTIE_WAIST_MM", "BOWTIE_LENGTH_MM", "BOWTIE_WALL_MM"),
                     "mount_points": ("MOUNT_EDGE_MM", "MOUNT_OVERHANG_MM"),
                     "layout_border": ("LAYOUT_SETBACK_MM",),
                     "unmapped": ("UNMAPPED_SOURCE", "UNMAPPED_MIN_ISLAND_KM2"),      # required only if the section is there
@@ -82,7 +83,8 @@ _OPTIONAL = ("VERBOSE", "OCEAN_JOIN_ISLANDS_MM", "OCEAN_MIN_PART_MM2", "OCEAN_ED
              "UNMAPPED_EDITS", "DEM_RES_M",
              "ALL_VEG_EDITS", "CROPS_EDITS", "FOREST_EDITS", "ICE_SOURCE_LAYER", "ICE_EDITS",
              "WATER_SOURCE_LAYER", "WATER_WHERE", "WATER_JOIN_BY", "WATER_EDITS",
-             "WATER_LINES_SOURCE", "WATER_LINES_SOURCE_LAYER", "WATER_LINES_WHERE", *print_sizes.KEYS)
+             "WATER_LINES_SOURCE", "WATER_LINES_SOURCE_LAYER", "WATER_LINES_WHERE",
+             "BOWTIE_SMALLER_SIZES", "BOWTIE_TWO_FROM_WIDTHS", "BOWTIE_TWO_INSET", *print_sizes.KEYS)
 _PATH_KEYS = ("BUILD_CONFIG", "INTERIM_FOLDER", "OCEAN_EDITS", "LAND_SOURCE", "LAND_EDITS", "UNMAPPED_SOURCE", "UNMAPPED_EDITS",
               "ALL_VEG_SOURCE", "ALL_VEG_EDITS", "CROPS_SOURCE", "CROPS_EDITS", "FOREST_SOURCE", "FOREST_EDITS", "ICE_SOURCE", "ICE_EDITS",
               "WATER_LINES_SOURCE", "WATER_EDITS")
@@ -427,7 +429,7 @@ def is_current(C, name, plan):
     return _stage_record(C, name).get("sig") == plan.sig and all(Path(p).exists() for p in [plan.out, *plan.others])
 
 
-MEANT_TO_BE_EDITED = ("ocean_border", "tile_grid", "mount_points")      # only a starting point: a hand-edited one is kept, without stopping
+MEANT_TO_BE_EDITED = ("ocean_border", "tile_grid", "bowties", "mount_points")      # only a starting point: a hand-edited one is kept, without stopping
 
 
 def stage_is_current(C, name, label, plan, force):
@@ -1687,11 +1689,81 @@ def stage_grid(C, force):
     stage_done(C, "tile_grid", plan)
 
 
-# ---------------------------------------------------------------- stage 9: mounting holes
-MOUNT_VERSION = "mount-v1"
-_MOUNT_BUILD_KEYS = ("DOVETAIL_LENGTH_MM", "DOVETAIL_WIDTH_MM", "DOVETAIL_WAIST_MM", "DOVETAIL_FALLBACK_SCALES", "DOVETAIL_CLEARANCE_MM",
-                     "DOVETAIL_EDGE_MARGIN_MM", "DOVETAIL_TWO_KEY_RATIO", "DOVETAIL_TWO_KEY_INSET", "MOUNT_HOLE_DIAMETER_MM",
-                     "TEMPLATES_MOUNT_HOLE_DIAMETER_MM", "SIMPLIFY_MM", "BASE_MM")
+def add_input(C, key, stage, used, label, own, made):
+    """Put the file that project.toml names under `key` in the right list: made by a stage (which then has to have run) or the user's own."""
+    if not C["BUILD"].get(key):
+        raise SystemExit(f"{key} is not set in {Path(C['BUILD_CONFIG']).name}")
+    path = (Path(C["BUILD_CONFIG"]).parent / C["BUILD"][key]).resolve()
+    if C[used] is not None and path == (Path(C["INTERIM_FOLDER"]) / f"{stage}.gpkg").resolve():
+        need_result(path, label, stage)
+        made.append(str(path))
+    elif not path.exists():
+        raise SystemExit(f"{key} not found: {path}")
+    else:
+        own.append(str(path))
+
+
+# ---------------------------------------------------------------- stage 9: bow-tie connectors
+BOWTIES_VERSION = "bowties-v1"
+
+
+def bowtie(C):
+    """The settings of the connectors, checked."""
+    keys = _OPTIONAL_STAGES["bowties"]
+    need_numbers(C, keys)
+    if not 0 < C["BOWTIE_WAIST_MM"] < C["BOWTIE_WIDTH_MM"] or not C["BOWTIE_LENGTH_MM"]:
+        raise SystemExit("config: BOWTIE_WAIST_MM must be above 0 and below BOWTIE_WIDTH_MM, or the connectors don't hold; BOWTIE_LENGTH_MM must be above 0")
+    smaller, two, inset = C["BOWTIE_SMALLER_SIZES"], C["BOWTIE_TWO_FROM_WIDTHS"], C["BOWTIE_TWO_INSET"]
+    smaller, two, inset = [0.5, 0.25] if smaller is None else smaller, 5.0 if two is None else two, 0.25 if inset is None else inset
+    if not isinstance(smaller, list) or not all(isinstance(f, (int, float)) and 0 < f < 1 for f in smaller):
+        raise SystemExit("config: BOWTIE_SMALLER_SIZES must be a list of numbers between 0 and 1, e.g. [0.5, 0.25], or [] for none")
+    if not isinstance(two, (int, float)) or two < 0 or not isinstance(inset, (int, float)) or not 0 < inset < 0.5:
+        raise SystemExit("config: BOWTIE_TWO_FROM_WIDTHS must be 0 or more, BOWTIE_TWO_INSET between 0 and 0.5")
+    return Bowtie(*(float(C[k]) for k in keys), float(C["BUILD"].get("DOVETAIL_CLEARANCE_MM") or 0), tuple(smaller), float(two), float(inset))
+
+
+def plan_bowties(C, create=False):
+    out = Path(C["INTERIM_FOLDER"]) / "bowties.gpkg"
+    need_own_path(C, "BOWTIES_PATH", out, "bowties")
+    need_ocean(C, "Bow-tie connectors")
+    params = {"bowtie": list(bowtie(C)), "SCALE": C["SCALE"], "CRS_WKT": C["CRS_WKT"]} | {k: C["BUILD"].get(k) for k in ("SIMPLIFY_MM", "BASE_MM")}
+    own, made = ocean_input(C)
+    add_input(C, "GRID_PATH", "tile_grid", "GRID_TILE_MARGIN_MM", "Bow-tie connectors", own, made)
+    return Plan(stage_signature("bowties", BOWTIES_VERSION, params, own, made), out, [])
+
+
+def stage_bowties(C, force):
+    """The outlines of the keys that join the tiles: one in the middle of every shared edge, two in a long one, smaller where the edge is short."""
+    if C["BOWTIE_WIDTH_MM"] is None:
+        info("Bow-tie connectors: " + ("your own file" if C["BUILD"].get("BOWTIES_PATH") else "none") + " (no [bowties] section)")
+        return
+    plan = plan_bowties(C, create=True)
+    if stage_is_current(C, "bowties", "Bow-tie connectors", plan, force):
+        return
+    cfg, b = load_tiler_config(C["BUILD_CONFIG"]), bowtie(C)
+    info(f"Bow-tie connectors, {b.width:g} mm wide ({b.waist:g} at the seam) and {b.length:g} mm long")
+    grid = gpd.read_file(cfg.GRID_PATH).to_crs(C["CRS"])
+    ocean = load_outline(cfg, cfg.OCEAN_PATH, grid_clip_box(cfg, grid.total_bounds))
+    with step("Placing the connectors"):
+        found, unplaced, n_edges = place_bowties(cfg.MM_TO_M, b, grid, ocean)
+    column = tile_id_column([c for c in grid.columns if c != grid.geometry.name], cfg.TILE_ID_FIELD)
+
+    def pair(rows):
+        return "/".join(tile_label(None if column is None else grid.at[i, column], i) for i in rows)
+    with step(f"Writing {plan.out.name}"):
+        gdf = gpd.GeoDataFrame({"size": [c.size for c in found], "tiles": [pair(c.rows) for c in found]}, geometry=[c.shape for c in found], crs=C["CRS"])
+        write_layers(plan.out, {"bowties": gdf}, C["CRS"], put=lambda tmp, o: put_result(C, "bowties", tmp, o))
+    small = sum(c.size != "full" for c in found)
+    info(f"  {len(found)} connectors on {n_edges - len(unplaced)} of {n_edges} shared edges" + (f", {small} of them smaller: the edge is short" if small else ""))
+    if unplaced:
+        warn(f"no connector fits between tiles {', '.join(map(pair, unplaced))}")
+    info("  move, add, resize or delete them in QGIS as you like, your version is kept")
+    stage_done(C, "bowties", plan)
+
+
+# ---------------------------------------------------------------- stage 10: mounting holes
+MOUNT_VERSION = "mount-v2"
+_MOUNT_BUILD_KEYS = ("MOUNT_HOLE_DIAMETER_MM", "TEMPLATES_MOUNT_HOLE_DIAMETER_MM", "SIMPLIFY_MM", "BASE_MM")
 MOUNT_WALL_MM = 3.0                # at least this much plastic between a hole and the edge of its tile
 
 
@@ -1703,15 +1775,13 @@ def plan_mount(C, create=False):
     need_numbers(C, keys)
     if not C["MOUNT_EDGE_MM"] or not C["MOUNT_OVERHANG_MM"]:
         raise SystemExit("config: MOUNT_EDGE_MM and MOUNT_OVERHANG_MM must be above 0")
-    if not b.get("GRID_PATH"):
-        raise SystemExit(f"GRID_PATH is not set in {Path(C['BUILD_CONFIG']).name}")
-    grid = (Path(C["BUILD_CONFIG"]).parent / b["GRID_PATH"]).resolve()
-    grid_made = C["GRID_TILE_MARGIN_MM"] is not None and grid == (Path(C["INTERIM_FOLDER"]) / "tile_grid.gpkg").resolve()
-    if grid_made:
-        need_result(grid, "Mounting holes", "tile_grid")
     own, made = ocean_input(C)
-    (made if grid_made else own).append(str(grid))
+    add_input(C, "GRID_PATH", "tile_grid", "GRID_TILE_MARGIN_MM", "Mounting holes", own, made)
+    if b.get("BOWTIES_PATH"):
+        add_input(C, "BOWTIES_PATH", "bowties", "BOWTIE_WIDTH_MM", "Mounting holes", own, made)
     params = {k: C[k] for k in (*keys, "SCALE", "CRS_WKT")} | {k: b.get(k) for k in _MOUNT_BUILD_KEYS}
+    if b.get("BOWTIES_PATH"):
+        params |= {"DOVETAIL_CLEARANCE_MM": b.get("DOVETAIL_CLEARANCE_MM"), "BOWTIE_WALL_MM": C["BOWTIE_WALL_MM"]}
     if C["LAYOUT_SETBACK_MM"]:                                           # the layout shows the holes, too
         params["LAYOUT_SETBACK_MM"] = C["LAYOUT_SETBACK_MM"]
     return Plan(stage_signature("mount_points", MOUNT_VERSION, params, own, made), out, [])
@@ -1732,8 +1802,8 @@ def stage_mount(C, force):
     area = grid_clip_box(cfg, grid.total_bounds)
     ocean = load_outline(cfg, cfg.OCEAN_PATH, area)
     edge = ocean.boundary.buffer(EDGE_TOL_MM * mm)
-    with step("Finding the places of the connectors"):    # also while they are switched off: then the holes can stay when they are switched on
-        pockets = place_dovetails(cfg, grid, ocean, area)[0]
+    pockets = bowtie_pockets(cfg, grid, load_bowties(cfg))[0] if cfg.BOWTIES_PATH else {i: [] for i in grid.index}
+    wall = MOUNT_WALL_MM if C["BOWTIE_WALL_MM"] is None else C["BOWTIE_WALL_MM"]
     radius = max(cfg.MOUNT_HOLE_DIAMETER_MM, cfg.TEMPLATES_MOUNT_HOLE_DIAMETER_MM) / 2
     column = tile_id_column([c for c in grid.columns if c != grid.geometry.name], cfg.TILE_ID_FIELD)
     points, names, bare, loose = [], [], [], []
@@ -1743,7 +1813,7 @@ def stage_mount(C, force):
             if shape.is_empty:
                 continue
             name = tile_label(None if column is None else grid.at[i, column], i)
-            taken = shapely.union_all(pockets[i]).buffer((radius + cfg.DOVETAIL_EDGE_MARGIN_MM) * mm) if pockets[i] else Polygon()
+            taken = shapely.union_all(pockets[i]).buffer((radius + wall) * mm) if pockets[i] else Polygon()
             for setback in sorted({C["LAYOUT_SETBACK_MM"] or 0, 0}, reverse=True):       # clear of the edge of the layout, too, if there is room
                 found, without = place_holes(shape, shape.boundary.difference(edge), taken, C["MOUNT_EDGE_MM"] * mm, C["MOUNT_OVERHANG_MM"] * mm,
                                              (radius + MOUNT_WALL_MM + setback) * mm)
@@ -1767,7 +1837,7 @@ def stage_mount(C, force):
     stage_done(C, "mount_points", plan)
 
 
-# ---------------------------------------------------------------- stage 10: layout border
+# ---------------------------------------------------------------- stage 11: layout border
 LAYOUT_VERSION = "layout-v1"
 
 
@@ -1824,7 +1894,8 @@ STAGES = [Stage("ocean_border", "Ocean border", stage_ocean, plan_ocean, "OCEAN_
           Stage("ice", "Glaciers", stage_ice, plan_ice, "ICE_SOURCE", ("ocean_border", "land_mask")),
           Stage("water", "Surface water", stage_water, plan_water, "WATER_SOURCE", ("ocean_border", "land_mask")),
           Stage("tile_grid", "Tile grid", stage_grid, plan_grid, "GRID_TILE_MARGIN_MM", ("ocean_border",)),
-          Stage("mount_points", "Mounting holes", stage_mount, plan_mount, "MOUNT_EDGE_MM", ("ocean_border", "tile_grid")),
+          Stage("bowties", "Bow-tie connectors", stage_bowties, plan_bowties, "BOWTIE_WIDTH_MM", ("ocean_border", "tile_grid")),
+          Stage("mount_points", "Mounting holes", stage_mount, plan_mount, "MOUNT_EDGE_MM", ("ocean_border", "tile_grid", "bowties")),
           Stage("layout_border", "Layout border", stage_layout, plan_layout, "LAYOUT_SETBACK_MM", ("ocean_border",))]
 
 

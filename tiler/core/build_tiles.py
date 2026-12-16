@@ -46,8 +46,8 @@ ROOT = Path(__file__).resolve().parents[2]   # repository folder
 from tiler.core import common
 from tiler.core.common import LAYOUT, crs_label, file_bytes_id, map_extent_m, utf8_output, vector_id
 from tiler.core.config import load_config
-from tiler.core.layout import (BULLNOSE_ANGLE_DEG, _rot_bounds, _rot_cs, _tpl_values, best_plate_angle, bullnose_levels, dovetail_sizes, dual_zone_x,
-                               grid_clip_box, load_mount_points, load_outline, mount_circles, place_dovetails, template_bed_size, tile_areas, tower_box,
+from tiler.core.layout import (BULLNOSE_ANGLE_DEG, bowtie_pockets, key_shapes, load_bowties, _rot_bounds, _rot_cs, _tpl_values, best_plate_angle, bullnose_levels, dual_zone_x,
+                               grid_clip_box, load_mount_points, load_outline, mount_circles, template_bed_size, tile_areas, tower_box,
                                 unprinted_parts_mm2)
 from tiler.core import layout
 
@@ -2263,10 +2263,17 @@ def plate_fit_signature(cfg):
                  cfg.TILE_SHIFT_FOR_TOWER, cfg.TILE_SHIFT_STEP_MM, cfg.ROTATE_FOR_BALANCE, cfg.ROTATE_MIN_GAIN_MM, cfg.PLATE_MARGIN_MM))
 
 
+def _need_connectors(cfg):
+    if cfg.DOVETAIL_ENABLED and not cfg.BOWTIES_PATH:          # from before they were a stage: never build without them unasked
+        raise SystemExit("The bow-tie connectors are a prep stage now: add Bow-tie connectors in the Prep tab, or remove DOVETAIL_ENABLED from "
+                         "project.toml to build without them")
+
+
 def input_files(cfg):
     """{setting: the file it points to, or None}; stops if one isn't there."""
+    _need_connectors(cfg)
     vectors = ["GRID_PATH", "OCEAN_PATH", "MOUNT_POINTS_PATH", "SURFACE_ICE_PATH", "SURFACE_WATER_PATH", "LAND_MASK_PATH", "UNMAPPED_PATH",
-               "ALL_VEG_PATH", "FOREST_PATH"] + (["CROPS_PATH"] if cfg.CROPS_PATH else [])   # in the signature only when used
+               "ALL_VEG_PATH", "FOREST_PATH"] + [k for k in ("CROPS_PATH", "BOWTIES_PATH") if getattr(cfg, k)]   # in the signature only when used
     files = {key: getattr(cfg, key) for key in ["DEM_PATH"] + vectors}
     for key, path in files.items():
         if path and not os.path.exists(path):
@@ -2291,10 +2298,11 @@ def tile_signature(cfg):
     """Fingerprint of everything the shape and the colours of the tiles depend on; a tile built with another one is out of date."""
     parts = (cfg.BELOW_SEA_LAYER_PROFILE, cfg.LAYER_HEIGHT_ABOVE_SEA_MM, "bullnose-outward-v2", cfg.BULLNOSE_ENABLED, cfg.MARK_FILAMENT, cfg.PAINT_SPLIT_MIN_EDGE_MM, "no-paint-rules-v1", cfg.LAND_MODIFIER_ENABLED, cfg.LAND_TOP_PATTERN, cfg.LAND_BASE_FILAMENT, "land-base-v1", "stone-paint-v1", cfg.LAND_WALL_SEQUENCE, cfg.MODIFIER_ABOVE_SEA_MM, cfg.MODIFIER_PAD_MM, cfg.SEA_THRESHOLD_M, cfg.OUTPUT_FORMAT, cfg.SEA_COLOR, cfg.MARKS_ENABLED, cfg.TILE_ID_FIELD, cfg.MARK_DEPTH_MM, cfg.MOUNT_HOLE_DIAMETER_MM, cfg.MOUNT_HOLE_DEPTH_MM, cfg.TEMPLATES_MOUNT_HOLE_DIAMETER_MM, "mount-holes-v1", cfg.GLACIER_FILAMENT, "glacier-paint-v2", cfg.SURFACE_WATER_FILAMENT, "surface-water-v2", cfg.PAINT_LEAF_MM, cfg.PAINT_MAX_DEPTH, cfg.SURFACE_WATER_MIN_WIDTH_MM, "paint-tree-v1", cfg.MIN_LAND_ELEV_M, "land-mask-v1", cfg.UNMAPPED_FILAMENT, "unmapped-paint-v1", cfg.WALL_COLOR_DEPTH_MM, "wall-colour-v2", "coast-wall-v1", "land-fill-v1", LAND_FILL_RINGS, cfg.SURFACE_ICE_FILAMENT, cfg.ALL_VEG_FILAMENT, cfg.FOREST_FILAMENT, "veg-paint-v1", "tile-settings-v1", "paint-cut-v2", cfg.ID_TEXT_HEIGHT_MM, cfg.ARROW_LENGTH_MM,
                 cfg.ARROW_WIDTH_MM, cfg.MARK_EDGE_MARGIN_MM, cfg.MARK_GAP_MM, cfg.MARK_SCALES,
-                cfg.DOVETAIL_ENABLED, cfg.DOVETAIL_FALLBACK_SCALES, cfg.DOVETAIL_WIDTH_MM, cfg.DOVETAIL_WAIST_MM, cfg.DOVETAIL_LENGTH_MM,
-                cfg.DOVETAIL_HEIGHT_MM, cfg.DOVETAIL_CLEARANCE_MM, cfg.DOVETAIL_EDGE_MARGIN_MM, cfg.DOVETAIL_TWO_KEY_RATIO, cfg.DOVETAIL_TWO_KEY_INSET, BULLNOSE_ANGLE_DEG, cfg.STEP, cfg.SCALE, cfg.CRS.to_wkt(), cfg.BASE_MM, cfg.VERT_EXAG, cfg.COAST_STEP_MM,
+                BULLNOSE_ANGLE_DEG, cfg.STEP, cfg.SCALE, cfg.CRS.to_wkt(), cfg.BASE_MM, cfg.VERT_EXAG, cfg.COAST_STEP_MM,
                 cfg.BULLNOSE_ROWS, cfg.FILLET_PAD_MM, cfg.SIMPLIFY_MM, cfg.FLAT_TOL_MM,
                 cfg.MAX_MERGE_CELLS, cfg.BAMBU_SEA_FILAMENT, cfg.VARIABLE_LAYER_HEIGHT, input_ids(cfg))
+    if cfg.BOWTIES_PATH:
+        parts += ("bowties-v1", cfg.DOVETAIL_HEIGHT_MM, cfg.DOVETAIL_CLEARANCE_MM)
     if cfg.CROPS_PATH:                                     # only then: tiles without cropland keep their signature
         parts += ("crops-paint-v1", cfg.CROPS_FILAMENT)
     if _edge_grows_past_cells(cfg):                        # only then do the tiles differ from those of earlier versions
@@ -2306,7 +2314,8 @@ def layout_files(cfg):
     """{setting: the file it points to, or None} for the layout templates, which need far less than the tiles; stops if one isn't there."""
     if not cfg.OVERHANG_PATH:
         raise SystemExit("The layout needs its outline: add the prep stage layout_border, or set OVERHANG_PATH to a file of your own")
-    files = {key: getattr(cfg, key) for key in ("GRID_PATH", "OCEAN_PATH", "OVERHANG_PATH", "MOUNT_POINTS_PATH")}
+    _need_connectors(cfg)
+    files = {key: getattr(cfg, key) for key in ("GRID_PATH", "OCEAN_PATH", "OVERHANG_PATH", "MOUNT_POINTS_PATH", "BOWTIES_PATH")}
     for key, path in files.items():
         if path and not os.path.exists(path):
             raise SystemExit(f"{key} not found: {path}")
@@ -2317,10 +2326,9 @@ def layout_signature(cfg):
     """Fingerprint of everything the layout templates depend on."""
     tpl = cfg.TEMPLATES_BAMBU_TEMPLATE_3MF
     return hashlib.sha256(repr((
-        "layout-v1", {k: vector_id(p) if p else None for k, p in layout_files(cfg).items()}, file_bytes_id(tpl) if tpl and os.path.exists(tpl) else None,
+        "layout-v2", {k: vector_id(p) if p else None for k, p in layout_files(cfg).items()}, file_bytes_id(tpl) if tpl and os.path.exists(tpl) else None,
         cfg.TEMPLATES_HEIGHT_MM, cfg.TEMPLATES_DOVETAILS, cfg.TEMPLATES_MOUNT_HOLE_DIAMETER_MM, cfg.MOUNT_HOLE_DIAMETER_MM, cfg.SCALE, cfg.CRS.to_wkt(),
-        cfg.SIMPLIFY_MM, cfg.BULLNOSE_ENABLED, cfg.BASE_MM, cfg.DOVETAIL_ENABLED, cfg.DOVETAIL_FALLBACK_SCALES, cfg.DOVETAIL_WIDTH_MM, cfg.DOVETAIL_WAIST_MM,
-        cfg.DOVETAIL_LENGTH_MM, cfg.DOVETAIL_CLEARANCE_MM, cfg.DOVETAIL_EDGE_MARGIN_MM, cfg.DOVETAIL_TWO_KEY_RATIO, cfg.DOVETAIL_TWO_KEY_INSET,
+        cfg.SIMPLIFY_MM, cfg.BULLNOSE_ENABLED, cfg.BASE_MM, cfg.DOVETAIL_CLEARANCE_MM,
         cfg.MARKS_ENABLED, cfg.TILE_ID_FIELD, cfg.ID_TEXT_HEIGHT_MM, cfg.ARROW_LENGTH_MM, cfg.ARROW_WIDTH_MM, cfg.MARK_EDGE_MARGIN_MM, cfg.MARK_GAP_MM,
         cfg.MARK_SCALES, cfg.MARK_SEARCH_STEP_MM, cfg.BED_W_MM, cfg.BED_D_MM, cfg.PLATE_MARGIN_MM, cfg.KEYS_SPACING_MM,
         cfg.BAMBU_APP_VERSION)).encode("utf-8", "replace")).hexdigest()
@@ -2507,6 +2515,24 @@ def _load_holes(cfg, job):
             warn(f"{len(job.mount_points) - n_hit} mounting points lie outside every tile cell and are ignored")
 
 
+def _load_connectors(cfg, job):
+    """The bow-tie connectors that join two tiles; a word about the others."""
+    keys = load_bowties(cfg)
+    _, used, lone = bowtie_pockets(cfg, job.grid, keys)
+    if lone:
+        warn(f"{len(lone)} bow-tie connector{'s' if len(lone) > 1 else ''} in {os.path.basename(cfg.BOWTIES_PATH)} in fewer than two tiles: left out")
+    past = sum(not k.within(job.ocean_union) for k in used)
+    if past:
+        warn(f"{past} bow-tie connector{'s reach' if past > 1 else ' reaches'} past the ocean border: the pocket is open there")
+    return used
+
+
+def _key_groups(cfg, keys, name, height):
+    """[(name, mesh, how many)] of the keys to print: one group for each shape."""
+    shapes_ = key_shapes(cfg, keys)
+    return [(name if len(shapes_) == 1 else f"{name}_{i}", trimesh.creation.extrude_polygon(s, height=height), n) for i, (s, n) in enumerate(shapes_, 1)]
+
+
 def _warn_collisions(cfg, job, pocket_map, diameter_mm, what):
     """Warn for every mounting hole (of the given diameter) that overlaps a bow-tie pocket."""
     r = diameter_mm / 2.0 * cfg.MM_TO_M
@@ -2520,6 +2546,7 @@ def _warn_collisions(cfg, job, pocket_map, diameter_mm, what):
         warn(f"{len(hits)} mounting hole(s) collide with a bow-tie pocket in the {what}: " + "; ".join(hits))
 
 
+LAYOUT_POCKET_WALL_MM = 1.0        # a pocket closer than this to the edge of the layout would break out
 LAYOUT_WALL_MM = 3.0               # less than this between a mounting hole and the edge of the layout is too little
 
 
@@ -2554,16 +2581,16 @@ def _make_layout(cfg, job):
     report_min_bounding_rect(cfg, "layout border", _grid_part(cfg, job, cfg.OVERHANG_PATH))
     pockets, keys = {}, []
     with captured(warns, details):
-        if cfg.DOVETAIL_ENABLED and cfg.TEMPLATES_DOVETAILS:
-            pockets, n_used, unplaced, n_edges = place_dovetails(cfg, job.grid, job.ocean_union, ov, job.mount_points,
-                                                                 lambda rows: progress_iter(rows, "Template dovetails"))
-            detail(f"pockets: {sum(n_used.values())} on {n_edges} shared edges, {n_used['full']} full-size")
-            if unplaced:
-                warn("no template dovetail fits between " + ", ".join(f"{tile_label(job, a)}/{tile_label(job, b)}" for a, b in unplaced))
+        if cfg.BOWTIES_PATH and cfg.TEMPLATES_DOVETAILS:               # the same as in the tiles, but not those that reach the edge of the layout
+            inside = ov.buffer(-LAYOUT_POCKET_WALL_MM * cfg.MM_TO_M)
+            every = _load_connectors(cfg, job)
+            shown = [k for k in every if k.buffer(cfg.DOVETAIL_CLEARANCE_MM * cfg.MM_TO_M, join_style=2).within(inside)]
+            if len(shown) < len(every):
+                warn(f"{len(every) - len(shown)} of {len(every)} bow-tie connectors lie too close to the edge of the layout: left out of it")
+            pockets = bowtie_pockets(cfg, job.grid, shown)[0]
+            detail(f"pockets: {len(shown)}")
             _warn_collisions(cfg, job, pockets, cfg.TEMPLATES_MOUNT_HOLE_DIAMETER_MM, "layout")
-            sizes, key_polys, _ = dovetail_sizes(cfg)                  # keys for the templates: one per pocket, as thick as the templates
-            keys = [(f"template_key_{name}", trimesh.creation.extrude_polygon(key_polys[name], height=cfg.TEMPLATES_HEIGHT_MM), n_used[name])
-                    for name, _, _ in sizes if n_used[name] > 0]
+            keys = _key_groups(cfg, shown, "template_key", cfg.TEMPLATES_HEIGHT_MM)      # one per pocket, as thick as the templates
         _warn_holes_at_edge(cfg, job, ov)
         path = output_path(cfg, LAYOUT)
         n = build_templates(cfg, job, ov, pockets, keys, path)
@@ -2644,7 +2671,7 @@ def build(cfg, rebuild=False, tiles=None):
         warn(f"the DEM cell ({_dem_res:g} m) x STEP ({cfg.STEP}) is {_cell_m:g} m, not the {cfg.TARGET_CELL_M:g} m the print size and nozzle "
              f"call for; run prep_inputs.py (and set STEP = 1) or change STEP")
     if cfg.IGNORED_KEYS:
-        info(f"config: {', '.join(cfg.IGNORED_KEYS)} no longer used (every tile 3MF is its own fitted plate; keys get their own plates); ignored.")
+        info(f"config: {', '.join(cfg.IGNORED_KEYS)} no longer used; ignored.")
     # ---------------------------------------------------------------- setup
     sig, fit, record = tile_signature(cfg), plate_fit_signature(cfg), TileRecord(cfg)
     if tiles is None:
@@ -2801,37 +2828,18 @@ def build(cfg, rebuild=False, tiles=None):
     _load_holes(cfg, job)
 
     job.dovetail_pockets = {}      # tile index -> list of pocket polygons (projected metres)
-    if cfg.DOVETAIL_ENABLED:
-        hl, hw, hn = cfg.DOVETAIL_LENGTH_MM / 2.0, cfg.DOVETAIL_WIDTH_MM / 2.0, cfg.DOVETAIL_WAIST_MM / 2.0
-        flank = np.degrees(np.arctan2(hw - hn, hl))
-
-        sizes, key_polys, pocket_pts = dovetail_sizes(cfg)
-        for stale_name in os.listdir(cfg.OUTPUT_FOLDER):                # old per-size key STLs from earlier runs
-            if stale_name.startswith("dovetail_connector") and stale_name.endswith(".stl"):
-                os.remove(os.path.join(cfg.OUTPUT_FOLDER, stale_name))
-        # tiles are bounded by the ocean border only: the whole grid counts as solid-to-bed
-        job.dovetail_pockets, n_used, unplaced, n_edges = place_dovetails(cfg, job.grid, job.ocean_union, clip_box, job.mount_points,
-                                                                          lambda rows: progress_iter(rows, "Placing dovetails"))
-        unplaced = [(tile_label(job, a), tile_label(job, b)) for a, b in unplaced]
-        if job.mount_points:
-            _warn_collisions(cfg, job, job.dovetail_pockets, cfg.MOUNT_HOLE_DIAMETER_MM, "tiles")
-        n_placed = sum(n_used.values())
-        info(f"  {n_placed} of {n_edges} shared edges keyed ({n_used['full']} full-size keys)")
-        detail(f"  keys: {cfg.DOVETAIL_WIDTH_MM:g} mm ends, {cfg.DOVETAIL_WAIST_MM:g} mm waist, {flank:.1f} deg flanks")
-        key_groups = [(f"dovetail_key_{name}", trimesh.creation.extrude_polygon(
-                           key_polys[name], height=cfg.DOVETAIL_HEIGHT_MM - cfg.DOVETAIL_HEIGHT_CLEARANCE_MM), n_used[name])
-                      for name, _, _ in sizes if n_used[name] > 0]
+    if cfg.BOWTIES_PATH:
+        keys = _load_connectors(cfg, job)
+        job.dovetail_pockets = bowtie_pockets(cfg, job.grid, keys)[0]
+        _warn_collisions(cfg, job, job.dovetail_pockets, cfg.MOUNT_HOLE_DIAMETER_MM, "tiles")
+        key_groups = _key_groups(cfg, keys, "dovetail_key", cfg.DOVETAIL_HEIGHT_MM - cfg.DOVETAIL_HEIGHT_CLEARANCE_MM)
+        info(f"  {len(keys)} bow-tie connectors in {len(key_groups)} size{'s' if len(key_groups) != 1 else ''}")
         keys_path = os.path.join(cfg.OUTPUT_FOLDER, cfg.DOVETAIL_KEYS_FILE)
         if key_groups:
             n_kp = write_keys_project(cfg, keys_path, key_groups)
-            detail(f"  keys to print (one file, {n_placed} keys on {n_kp} plate(s)): {keys_path}")
-            for name, _, _ in sizes[1:]:
-                if n_used[name]:
-                    detail(f"    includes {n_used[name]} keys at {name} size (same thickness)")
+            detail(f"  keys to print (one file, {len(keys)} keys on {n_kp} plate(s)): {keys_path}")
         elif os.path.exists(keys_path):
             os.remove(keys_path)
-        if unplaced:
-            warn("no dovetail fits between " + ", ".join(f"{a}/{b}" for a, b in unplaced))
 
 
     # ---------------------------------------------------------------- run

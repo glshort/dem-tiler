@@ -191,7 +191,7 @@ def _layers(text):
 
 def make_field(setting, project, change):
     """The field for one setting, filled in; `change` is called with every new value."""
-    value = project.get(setting.key, which="prep")
+    value = project.get(setting.key, which="project" if setting.section else "prep")
     if unset := size_unset(setting.key, project):
         field = NumberField(setting, value if isinstance(value, (int, float)) else UNSET, unset)
         field.valueChanged.connect(lambda v: change("" if v < 0 else v))
@@ -399,7 +399,7 @@ class PrepTab(QWidget):
                 form = QFormLayout()
                 form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
                 for s in shown(stage, self.project):
-                    field = self.fields[s.key] = make_field(s, self.project, lambda value, key=s.key: self._set(key, value))
+                    field = self.fields[s.key] = make_field(s, self.project, lambda value, s=s: self._set(s.key, value, s.section))
                     label = QLabel(s.label)
                     for w in (label, field):
                         w.setToolTip(s.help)
@@ -421,8 +421,9 @@ class PrepTab(QWidget):
         self.panel.setWidget(page)
         self._show_running()
 
-    def _set(self, key, value):
-        self.project.set(key, value, "prep", self.stage.name)
+    def _set(self, key, value, section=""):
+        """section: of project.toml, for what the tiler reads itself."""
+        self.project.set(key, value, "project" if section else "prep", section or self.stage.name)
         self.changed.emit()
 
     def use_print_sizes(self):
@@ -534,8 +535,6 @@ class PrepTab(QWidget):
             return
         bad = [t for t in grid.tiles if t.fits is False]
         lines = [f"Tile {t.label}: {t.why_not}" for t in bad]
-        if grid.connected:
-            lines += [f"No connector fits between tiles {a} and {b}" for a, b in grid.unconnected]
         if grid.unchecked:
             lines.append(f"Not checked whether the tiles fit the printer: {grid.unchecked}")
         if bad:

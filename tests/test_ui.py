@@ -223,7 +223,7 @@ def test_add_and_remove_stages(tmp_path):
         if p.has_stage(stage):
             p.remove_stage(stage)
         p.set(STAGE_RESULTS[stage][0], own)
-    for stage in ("mount_points", "layout_border"):
+    for stage in ("bowties", "mount_points", "layout_border"):
         if not p.has_stage(stage):
             p.set(STAGE_RESULTS[stage][0], "", section="paths")
             p.add_stage(stage)
@@ -242,13 +242,13 @@ def test_add_and_remove_stages(tmp_path):
     for stage in in_use:
         p.remove_stage(stage)
     assert "stages 4 and 5" not in p._doc["prep"].as_string()
-    for stage in ("layout_border", "mount_points", "tile_grid", "water", "forest", "ocean_border", "unmapped", "ice", "crops", "all_veg"):
+    for stage in ("layout_border", "mount_points", "bowties", "tile_grid", "water", "forest", "ocean_border", "unmapped", "ice", "crops", "all_veg"):
         p.add_stage(stage)
     p.save()
     with open(tmp_path / "prep.toml", "rb") as fh:
         saved = tomllib.load(fh)
-    assert list(saved) == ["general", "ocean_border", "land_mask", "unmapped", "dem", "all_veg", "forest", "crops", "ice", "water", "tile_grid", "mount_points",
-                           "layout_border"]
+    assert list(saved) == ["general", "ocean_border", "land_mask", "unmapped", "dem", "all_veg", "forest", "crops", "ice", "water", "tile_grid", "bowties",
+                           "mount_points", "layout_border"]
     assert p.get("OCEAN_PATH") == "ocean_border.gpkg" and not p.tiler_uses("ocean_border")       # their own file stays until asked
     assert saved["water"]["WATER_SOURCE"] == "" and p.get("SURFACE_WATER_PATH") == "interim/water_mask.gpkg"
     p.set("SURFACE_ICE_PATH", "my_ice.gpkg")                         # someone's own file: not touched
@@ -382,7 +382,7 @@ def test_queue_runs_side_by_side_in_the_right_order(queue):
     assert tab.going() == {"tile_grid", "unmapped", "all_veg", "crops"}
     tab.end("unmapped")
     assert "dem" in tab.going()
-    for name in ("tile_grid", "all_veg", "crops", "forest", "dem", "ice", "water", "mount_points"):
+    for name in ("tile_grid", "all_veg", "crops", "forest", "dem", "ice", "water", "bowties", "mount_points"):
         assert tab.running
         tab.end(name)
     tab.wait(tab.idle)
@@ -400,7 +400,7 @@ def test_an_error_only_stops_what_depends_on_it(queue):
     assert tab.items["unmapped"].text(1) == "Error: see below" and tab.items["dem"].text(1) == "Blocked: Unmapped land"
     tab.run("unmapped")                                              # it can be tried again
     tab.run("dem")
-    assert "unmapped" in tab.going() and set(tab._queue) == {"dem", "mount_points"} and tab._failed == []
+    assert "unmapped" in tab.going() and set(tab._queue) == {"dem", "bowties", "mount_points"} and tab._failed == []
 
 
 def test_an_error_stays_in_the_list(queue):
@@ -740,32 +740,21 @@ def test_mounting_holes(window, prep_tab, monkeypatch):
 
 
 def test_grid_is_checked_for_the_printer(window, prep_tab):
-    """Tiles that don't fit are red, with a warning in the list, and bow-ties show where the connectors go; saved settings count."""
+    """Tiles that don't fit are red, with a warning in the list; saved settings count."""
     tab, view, project = prep_tab, prep_tab.preview, window.project
     item = tab.items["tile_grid"]
     tab.wait(lambda: not view.busy)
-    assert item.text(1) == "Your own file" and not view.grid.connected
-    far = len(view.bowties.marks)
+    assert item.text(1) == "Your own file"
 
     project.set("DUAL_W_MM", 30.0)                                   # each tile is about 40 x 30 mm
     project.set("DUAL_D_MM", 35.0)
-    project.set("DOVETAIL_ENABLED", True)
-    for key, value in (("WIDTH", 8.0), ("WAIST", 6.0), ("LENGTH", 8.0)):
-        project.set(f"DOVETAIL_{key}_MM", value)
     assert window.save()
-    tab.wait(lambda: tab.idle() and not view.busy and view.grid.connected)
+    tab.wait(lambda: tab.idle() and not view.busy and view.grid.tiles[0].fits is False)
     assert [t.fits for t in view.grid.tiles] == [False] * 4
     assert item.text(1) == "Your own file, 4 tiles do not fit the printer" and not item.icon(1).isNull()
     assert "Tile 3: " in item.toolTip(1) and "30 x 35 mm" in item.toolTip(1)
-    bowties = view.bowties.marks
-    assert len(bowties) >= 4 >= far and all(b.isVisible() for b in bowties)
-    assert {round(max(b.path().boundingRect().width(), b.path().boundingRect().height())) for b in bowties} == {4_000}      # 8 mm at 1 : 500,000
-
-    view.boxes["bowties"].setChecked(False)                          # a layer of their own
-    assert not any(b.isVisible() for b in bowties) and view.items["tile_grid"].isVisible()
-    view.boxes["bowties"].setChecked(True)
     view.boxes["tile_grid"].setChecked(False)                        # out of sight: still checked
-    assert all(b.isVisible() for b in bowties) and not view.items["tile_grid"].isVisible()
+    assert not view.items["tile_grid"].isVisible()
     project.set("DUAL_W_MM", 300.0)
     project.set("DUAL_D_MM", 320.0)
     assert window.save()
@@ -774,7 +763,28 @@ def test_grid_is_checked_for_the_printer(window, prep_tab):
     assert window.save()
     tab.wait(lambda: tab.idle() and not view.busy and view.grid.unchecked)
     assert {t.fits for t in view.grid.tiles} == {None} and "PRINT_SIZE_MM" in item.toolTip(1)
-    assert not view.bowties.marks and not view.boxes["bowties"].isEnabled()
+
+
+def test_bowties(window, prep_tab):
+    """A stage like the others; depth and clearance are kept in project.toml, the rest in prep.toml."""
+    tab, view, project = prep_tab, prep_tab.preview, window.project
+    tab.wait(lambda: not view.busy)
+    assert tab.items["bowties"].text(1) == "Not used" and not view.boxes["bowties"].isEnabled()
+    select(tab, "bowties")
+    tab.add_stage()
+    assert project.get("BOWTIES_PATH") == "interim/bowties.gpkg" and tab.fields["BOWTIE_WIDTH_MM"].value() == 20 and tab.fields["DOVETAIL_HEIGHT_MM"].value() == 7.4
+    for key, value in (("BOWTIE_WIDTH_MM", 8), ("BOWTIE_WAIST_MM", 6), ("BOWTIE_LENGTH_MM", 8), ("DOVETAIL_CLEARANCE_MM", 0.1), ("DOVETAIL_HEIGHT_MM", 6)):
+        tab.fields[key].setValue(value)
+    assert project.get("DOVETAIL_CLEARANCE_MM") == 0.1 and project.get("BOWTIE_WIDTH_MM", which="prep") == 8 and project.get("DOVETAIL_CLEARANCE_MM", which="prep") is None
+    assert window.save()
+    tab.run("bowties")
+    tab.wait(lambda: tab.idle() and not view.busy)
+    assert tab.items["bowties"].text(1) == "Up to date" and view.items["bowties"].isVisible() and window.errors == [], tab.log.toPlainText()
+    view.boxes["bowties"].setChecked(False)
+    assert not view.items["bowties"].isVisible() and view.items["tile_grid"].isVisible()
+    window.ask = lambda *a: True
+    tab.remove_stage()
+    assert project.get("BOWTIES_PATH") == "" and "bowties" not in view.items
 
 
 def test_preview_is_exact_where_it_can_be(monkeypatch):
@@ -1093,11 +1103,7 @@ def test_settings_of_the_tiler(window, generate):
     tab.fields["MOUNT_HOLE_DEPTH_MM"].setValue(6)
     assert (project.get("MOUNT_HOLE_DIAMETER_MM"), project.get("MOUNT_HOLE_DEPTH_MM")) == (4, 6)
     project.set("MOUNT_POINTS_PATH", "")
-    tab.wait(lambda: not tab.preview.busy and tab.preview.grid)
-    bowties = tab.preview.bowties.marks
-    for on, colour in ((True, "#000000"), (False, preview.BOWTIES_OFF)):        # on the map at once; whether they show is up to their checkbox
-        tab.fields["DOVETAIL_ENABLED"].setChecked(on)
-        assert bowties and all(b.isVisible() and b.pen().color().name() == colour for b in bowties)
+    assert "DOVETAIL_ENABLED" not in tab.fields                      # a prep stage
     tab.fields["OUTPUT_FOLDER"].setText("")
     assert project.get("OUTPUT_FOLDER") == "isle_tiles" == tab.fields["OUTPUT_FOLDER"].placeholderText()
     tab.at_once.setValue(3)

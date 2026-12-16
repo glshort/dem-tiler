@@ -15,6 +15,7 @@ class Setting(NamedTuple):
     zero: str = ""                 # what 0 means, shown instead of it
     default: float = 0.0           # what the stage uses when the setting is not in the file
     maximum: float = 1e6
+    section: str = ""              # of project.toml, for a setting the tiler reads itself; empty = in prep.toml
 
 
 class Stage(NamedTuple):
@@ -166,13 +167,29 @@ STAGES = (
            Setting("GRID_JOIN_BELOW_PERCENT", "Join pieces below", "number", "Smaller pieces are joined to a neighbour where that still fits",
                    "% of a full tile", "never", maximum=100)),
           after=("ocean_border",), own="GRID_PATH", meant_to_be_edited=True),
+    Stage("bowties", "Bow-tie connectors", "Keys that join the tiles: each one sits in a pocket in the back of two tiles, in the middle of the edge they "
+          "share; two in a long edge, a smaller one where it is short. The keys get a file of their own, next to the tiles. Move, add, resize or delete "
+          "them in QGIS as you like: your version is kept.",
+          "bowties.gpkg", "",
+          (Setting("BOWTIE_WIDTH_MM", "Width at the ends", "number", "Along the shared edge, where the key is widest", "mm", default=20),
+           Setting("BOWTIE_WAIST_MM", "Width at the waist", "number", "Along the shared edge, where the tiles meet. Has to be less than the width at the ends, "
+                   "or the key doesn't hold", "mm", default=15),
+           Setting("BOWTIE_LENGTH_MM", "Length", "number", "Across the shared edge, half in each tile", "mm", default=20),
+           Setting("DOVETAIL_HEIGHT_MM", "Depth of the pocket", "number", "From the back; has to stay below sea level, inside the solid base. Also counts for "
+                   "connectors you changed by hand", "mm", default=7.4, section="dovetail"),
+           Setting("DOVETAIL_CLEARANCE_MM", "Clearance on each side", "number", "How much larger the pocket is than the key, all around. Also counts for "
+                   "connectors you changed by hand", "mm", "none, an exact fit", section="dovetail"),
+           Setting("DOVETAIL_HEIGHT_CLEARANCE_MM", "Clearance in height", "number", "How much thinner the key is than the pocket is deep", "mm",
+                   "none", default=0.2, section="dovetail"),
+           Setting("BOWTIE_WALL_MM", "Least wall", "number", "Plastic between a pocket and the edge of the map, or a mounting hole", "mm", "none", default=3)),
+          after=("ocean_border", "tile_grid"), own="BOWTIES_PATH", own_needed=False, meant_to_be_edited=True),
     Stage("mount_points", "Mounting holes", "Screw holes in the back of the tiles: one in each sharp corner, more only where a part would stick out far, clear "
           "of the connectors. Move, add or delete points in QGIS as you like: your version is kept. The size of the holes is set in the Generate tab.",
           "mount_points.gpkg", "",
           (Setting("MOUNT_EDGE_MM", "Distance from the edges", "number", "Where a tile is narrow or small, the holes come closer to its edges", "mm", default=30),
            Setting("MOUNT_OVERHANG_MM", "Biggest overhang", "number", "How far a part of a tile may stick out beyond its holes. Lower = more holes", "mm",
                    default=40)),
-          after=("ocean_border", "tile_grid"), own="MOUNT_POINTS_PATH", own_needed=False, meant_to_be_edited=True),
+          after=("ocean_border", "tile_grid", "bowties"), own="MOUNT_POINTS_PATH", own_needed=False, meant_to_be_edited=True),
     Stage("layout_border", "Layout border", "The ocean border, moved inward: the outline of the layout templates, flat sheets that show where the tiles and "
           "their screws go on the wall. They are built in the Generate tab (Layout, in the list of tiles).", "layout_border.gpkg", "",
           (Setting("LAYOUT_SETBACK_MM", "Setback", "number", "Distance from the ocean border, on the print: how far the layout stays behind the edge of the tiles",

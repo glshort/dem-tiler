@@ -57,12 +57,11 @@ LAYERS = (                         # from the bottom up
     Layer("ice", "SURFACE_ICE_PATH", "Glaciers", "#ffffff", opacity=0.85),
     Layer("water", "SURFACE_WATER_PATH", "Surface water", "#3f8fd0", opacity=0.85),
     Layer("dem", "DEM_PATH", "Terrain"),                            # light and shadow on the colours below, see TerrainItem
+    Layer("bowties", "BOWTIES_PATH", "Bow-ties", "", "#000000", True),          # below the tiles' names
     Layer("tile_grid", "GRID_PATH", "Tile grid", "", "#4a4a4a", True),
     Layer("layout_border", "OVERHANG_PATH", "Layout border", "", "#b3541e"),
     Layer("mount_points", "MOUNT_POINTS_PATH", "Mounting holes", "#c2188f", shown=True),
 )
-# Worked out with the tile grid, not read from a file of their own; grey while they are switched off in the Generate tab
-BOWTIES, BOWTIES_OFF = Layer("bowties", "", "Bow-ties", "#000000", shown=True), "#8a8a8a"
 TILE_PENS = {None: ("#4a4a4a", 1.5), True: ("#1f8f43", 1.5), False: ("#d32020", 3.0)}    # fits the printer: not known, yes, no. The last is on top
 # in the Generate tab: what a tile looks like by its state, and the outline of the ticked ones
 TILE_FILLS = {"current": "#2e9e4f", "empty": "#8a8a8a", "refit": "#2e9e4f", "outdated": "#e0a100", "failed": "#d32020", "running": "#2f7fd6"}
@@ -146,34 +145,26 @@ class Tile(NamedTuple):
 
 class Grid(NamedTuple):
     tiles: list
-    connectors: list               # painter path of each bow-tie connector, as big as it will be
-    connected: bool                # they are switched on
-    unconnected: list              # (label, label) of neighbours without one
     unchecked: str                 # why it isn't known what fits
-    fits_why: tuple | None = None  # for the next check, see check_grid
 
 
-def read_grid(path, crs, id_field=None, settings=None, ocean=None, holes=None, fits_why=None):
-    """The tile grid, checked by the tiler's own rules if the project's settings file and the ocean border are given. holes: the mounting
-    holes, which the connectors keep clear of. fits_why: from the last check, if only the holes have changed since."""
+def read_grid(path, crs, id_field=None, settings=None, ocean=None):
+    """The tile grid, checked by the tiler's own rules if the project's settings file and the ocean border are given."""
     good = _features(path, crs)
     column = tile_id_column([c for c in good.columns if c != good.geometry.name], id_field)
     labels = {i: tile_label(None if column is None else good.at[i, column], i) for i in good.index}
     tags, _ = tile_tags(labels)
-    check, on, unchecked = None, False, "" if ocean else "there is no ocean border yet"
+    check, unchecked = None, "" if ocean else "there is no ocean border yet"
     if ocean and len(good):
         try:
-            cfg = load_config(settings, OCEAN_PATH=str(ocean), GRID_PATH=str(path), MOUNT_POINTS_PATH=holes and str(holes))
-            check, on = check_grid(cfg, good, ocean, fits_why), cfg.DOVETAIL_ENABLED
+            check = check_grid(load_config(settings, OCEAN_PATH=str(ocean), GRID_PATH=str(path)), good, ocean)
         except (Exception, SystemExit) as e:                         # the core reports bad settings with SystemExit
             unchecked = str(e) or type(e).__name__
     tiles = []
     for i, g in good.geometry.items():
         at = g.centroid if g.contains(g.centroid) else g.representative_point()
         tiles.append(Tile(_path(_polygons([g])), (at.x, -at.y), labels[i], check and check.fits[i], check.why.get(i, "") if check else "", tags[i]))
-    return Grid(tiles, [_path([p]) for p in check.connectors] if check else [], on,
-                [(labels[a], labels[b]) for a, b in check.unconnected] if check else [], unchecked,
-                (check.fits, check.why) if check else None)
+    return Grid(tiles, unchecked)
 
 
 def read_holes(path, crs, settings=None, ocean=None):
@@ -364,22 +355,6 @@ class GridItem(ShapeItem):
             painter.drawPath(path)
 
 
-class BowtiesItem(QGraphicsPathItem):
-    """The connectors between the tiles, to scale."""
-
-    def __init__(self, paths):
-        super().__init__()
-        self.marks = [QGraphicsPathItem(path, self) for path in paths]
-
-    def set_used(self, used):
-        """used: they are switched on, so the tiles will have them."""
-        pen = QPen(QColor(BOWTIES.fill if used else BOWTIES_OFF), 1)
-        pen.setCosmetic(True)
-        for mark in self.marks:
-            mark.setPen(pen)
-            mark.setToolTip("Bow-tie connector" if used else "Bow-tie connector: switched off in the Generate tab")
-
-
 class HolesItem(QGraphicsItem):
     """The mounting holes, to scale, but never too small to see."""
     LEAST = 3.0                                                     # radius on screen
@@ -494,12 +469,10 @@ class Preview(QWidget):
         self.project, self.crs, self.interim = None, None, None
         self.items, self.jobs, self.errors = {}, {}, {}             # by layer name; job = what the layer on screen was read from
         self.to_make, self.making = set(), set()                    # stages of the run that aren't finished; those running now
-        self.bowties = None                                         # their item; comes and goes with the tile grid's
         self._angle, self._spin = 0, QTimer(self, interval=80)
         self._spin.timeout.connect(self._turn)
         self._pool = ThreadPoolExecutor(1)
         self._copying = threading.Lock()
-        self._fits_why = None, None                                 # (all it depends on, what the last check of the grid found); for the thread
         self.loaded.connect(self._loaded)
 
         self.view = MapView()
@@ -514,11 +487,6 @@ class Preview(QWidget):
             box.setChecked(layer.shown)
             box.toggled.connect(lambda _on: self.refresh())
             rows[0 if layer.shown else 1].addWidget(box)
-        box = self.boxes[BOWTIES.name] = QCheckBox(BOWTIES.label)
-        box.setIcon(_swatch(BOWTIES))
-        box.setChecked(BOWTIES.shown)
-        box.toggled.connect(lambda _on: self._show_bowties())
-        rows[0].addWidget(box)
         self.fit_button = QPushButton("Zoom to fit")
         self.fit_button.clicked.connect(self.view.fit)
         for row in rows:
@@ -574,45 +542,24 @@ class Preview(QWidget):
                     self._pool.submit(self._read, job)
             if layer.name in self.items:
                 self.items[layer.name].setVisible(box.isChecked() and not state)
-        self._show_bowties()
         self._show_note()
-
-    def _show_bowties(self):
-        """By their own checkbox, with or without the grid's lines. Grey if they are switched off, also when that isn't saved yet."""
-        box, there = self.boxes[BOWTIES.name], self.bowties is not None and bool(self.bowties.marks)
-        used = bool(self.project and self.project.get("DOVETAIL_ENABLED"))
-        box.setEnabled(there)
-        box.setToolTip("Nothing to show: they are worked out from the tile grid and the ocean border" if not there else
-                       "Where the tiles are joined" if used else "Where they would go: they are switched off in the Generate tab")
-        if self.bowties is not None:
-            grid = next(la for la in LAYERS if la.name == "tile_grid")
-            self.bowties.set_used(used)
-            self.bowties.setVisible(box.isChecked() and not self._state(grid))
 
     def _remove_item(self, name):
         if name in self.items:
             self.view.scene().removeItem(self.items.pop(name))
-        if name == "tile_grid" and self.bowties is not None:
-            self.view.scene().removeItem(self.bowties)
-            self.bowties = None
 
     def _file(self, layer):
         return self.project.to_path(self.project.get(layer.key)) if self.project else None
 
     def _to_check_with(self):
-        """(settings file, ocean border, ID column, mounting holes, state of all files that count) to check the tile grid with. No border and no
-        holes while they are being made."""
+        """(settings file, ocean border, ID column, state of all files that count) to check the tile grid with. No border while it is being made."""
         ocean = LAYERS[0]
         border = self._file(ocean)
         if border is None or not border.is_file() or self._state(ocean):
             border = None
         settings = self.project.folder / FILES["project"]
-        layer = next(la for la in LAYERS if la.name == "mount_points")
-        holes = self._file(layer)
-        if holes is not None and (not holes.is_file() or self._state(layer)):
-            holes = None
         template = self.project.to_path(self.project.get("BAMBU_TEMPLATE_3MF"))
-        return settings, border, self.project.get("TILE_ID_FIELD"), holes, tuple(p and _stamp(p) for p in (settings, border, template, holes))
+        return settings, border, self.project.get("TILE_ID_FIELD"), tuple(p and _stamp(p) for p in (settings, border, template))
 
     @property
     def grid(self):
@@ -731,12 +678,8 @@ class Preview(QWidget):
                         self.loaded.emit(job, None, "")
                         return
                     if layer.name == "tile_grid":
-                        settings, ocean, id_field, holes, stamps = check
-                        same = path_, crs, _stamp_, settings, ocean, stamps[:3]             # all but the holes
-                        result = read_grid(path, crs, id_field, settings, ocean and self._copy(ocean, "ocean_border", tmp),
-                                           holes and self._copy(holes, "mount_points", tmp),
-                                           self._fits_why[1] if self._fits_why[0] == same else None)
-                        self._fits_why = same, result.fits_why
+                        settings, ocean, id_field, _stamps = check
+                        result = read_grid(path, crs, id_field, settings, ocean and self._copy(ocean, "ocean_border", tmp))
                     elif layer.name == "mount_points":
                         settings, ocean, *_rest = check
                         result = read_holes(path, crs, settings, ocean and self._copy(ocean, "ocean_border", tmp))
@@ -777,16 +720,12 @@ class Preview(QWidget):
             item.job = job
             if layer.name == "tile_grid":
                 item.mark(self.marks)
-                self.bowties = BowtiesItem(result.connectors)
-                self.bowties.setZValue(LAYERS.index(layer) - 0.5)   # below the tiles' names
-                self.view.scene().addItem(self.bowties)
             item.setZValue(LAYERS.index(layer))
             item.setVisible(self.boxes[layer.name].isChecked() and not self._state(layer))
             self.view.scene().addItem(item)
             self.items[layer.name] = item
             self._set_extent()
         if layer.name == "tile_grid":
-            self._show_bowties()
             self.grid_checked.emit()
         self._show_note()
 

@@ -55,6 +55,8 @@ No ocean border (the outline of the map) or tile grid yet? Two prep stages make 
 and longitudes that fits the target printer, to be refined in QGIS. New projects made in the app have both; by hand, copy `[ocean_border]` and `[tile_grid]` from
 `configs/prep_optional.toml` and set `OCEAN_PATH` and `GRID_PATH` to their results.
 
+To join the tiles, the `[bowties]` stage places bow-tie connectors along the edges they share; the tiler cuts the pockets into their backs and writes a file with the keys to print.
+
 To screw the tiles to a board, the `[mount_points]` stage places a few holes in the back of every tile, in the corners and clear of the connectors
 (`MOUNT_POINTS_PATH`; points of your own work too). To mark where the screws go, the tiler can also make a layout: flat sheets with the same holes cut
 through, one plate per tile in `layout.3mf`. Its outline comes from the `[layout_border]` stage; tick Layout in the app's list of tiles, or run

@@ -43,7 +43,6 @@ PAINTS = (
     Colour("MARK_FILAMENT", "Marks on the back", "marks", "MARKS_ENABLED"),
 )
 SWITCHES = (                       # (setting, section, text, help)
-    ("DOVETAIL_ENABLED", "dovetail", "Bow-tie connectors", "Pockets in the back along shared edges, and a file with the keys to print"),
     ("MARKS_ENABLED", "marks", "Number and north arrow on the back", "Set into the flat back, in a colour of their own"),
     ("BULLNOSE_ENABLED", "top_edge", "Rounded outer edge", "Grows a little out from the ocean border, also past the edge of the tile grid"),
 )
@@ -277,7 +276,6 @@ class GenerateTab(QWidget):
     def _switched(self, key, on, section):
         self._set(key, on, section)
         self._enable_colours()
-        self.preview.refresh()                                      # the connectors in black or grey
 
     def _slot_picked(self, colour, slot):
         self._set(colour.key, slot, colour.section)

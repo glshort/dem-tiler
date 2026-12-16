@@ -25,14 +25,15 @@ NODATA = -9999.0
 W_M, H_M = 40_000.0, 30_000.0      # ocean border, metres
 CENTRE = (W_M / 2, H_M / 2)
 
+BOWTIES = {"BOWTIE_WIDTH_MM": 8.0, "BOWTIE_WAIST_MM": 6.0, "BOWTIE_LENGTH_MM": 8.0, "BOWTIE_WALL_MM": 3.0}
+
 # config changes (section -> keys) on top of the basic project
 VARIANTS = {
     "basic": {},
     # every optional feature the basic project leaves off
     "full": {
-        "paths": {"UNMAPPED_PATH": "interim/unmapped_mask.gpkg", "MOUNT_POINTS_PATH": "mount_points.gpkg"},
+        "paths": {"UNMAPPED_PATH": "interim/unmapped_mask.gpkg", "MOUNT_POINTS_PATH": "mount_points.gpkg", "BOWTIES_PATH": "interim/bowties.gpkg"},
         "bambu": {"BAMBU_TEMPLATE_3MF": "template.3mf"},
-        "dovetail": {"DOVETAIL_ENABLED": True, "DOVETAIL_WIDTH_MM": 8.0, "DOVETAIL_WAIST_MM": 6.0, "DOVETAIL_LENGTH_MM": 8.0},
         "marks": {"MARKS_ENABLED": True, "ID_TEXT_HEIGHT_MM": 6.0, "ARROW_LENGTH_MM": 8.0, "ARROW_WIDTH_MM": 5.0},
         "top_edge": {"BULLNOSE_ENABLED": True},
         "surface_water": {"SURFACE_WATER_MIN_WIDTH_MM": 0.4},
@@ -163,6 +164,7 @@ def make_project(folder, n_workers=1, variant="basic", overrides=None):
     }
     if variant == "full":
         tables["unmapped"] = {"UNMAPPED_SOURCE": "neighbour.gpkg", "UNMAPPED_WHERE": "name = 'neighbour'", "UNMAPPED_MIN_ISLAND_KM2": 1.0}
+        tables["bowties"] = BOWTIES
     if variant == "veg":
         land_cover(folder / "land_cover.tif")
         shared = {"SOURCE": "land_cover.tif", "RES_M": 100.0, "MIN_COVER": 0.5, "MIN_PATCH_KM2": 0.2, "CLOSE_GAPS_M": 200.0,

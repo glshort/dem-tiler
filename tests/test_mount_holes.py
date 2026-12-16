@@ -8,7 +8,7 @@ from synthetic import make_project
 from test_pipeline import run
 from tiler.core.build_tiles import build
 from tiler.core.config import load_config
-from tiler.core.layout import grid_clip_box, load_outline, place_dovetails
+from tiler.core.layout import bowtie_pockets, load_bowties
 from tiler.core.mount_holes import place_holes
 
 NONE = Polygon()
@@ -60,20 +60,19 @@ def test_clear_of_the_connectors():
 
 
 def test_stage_and_tiler(tmp_path, capsys):
-    """Made after the grid, again when it changes, never over moved points; the tiler drills them and keeps the connectors where they were."""
+    """Made after the grid and the connectors, clear of them, again when they change, never over moved points; the tiler drills them."""
     path, prep = make_project(tmp_path, variant="stl", overrides={
-        "paths": {"MOUNT_POINTS_PATH": "interim/mount_points.gpkg"}, "marks": {"MARKS_ENABLED": False},
-        "dovetail": {"DOVETAIL_ENABLED": True, "DOVETAIL_WIDTH_MM": 5.0, "DOVETAIL_WAIST_MM": 3.0, "DOVETAIL_LENGTH_MM": 5.0}})
-    prep.write_text(prep.read_text(encoding="utf-8") + "\n[mount_points]\nMOUNT_EDGE_MM = 8.0\nMOUNT_OVERHANG_MM = 10.0\n", encoding="utf-8")
+        "paths": {"MOUNT_POINTS_PATH": "interim/mount_points.gpkg", "BOWTIES_PATH": "interim/bowties.gpkg"}, "marks": {"MARKS_ENABLED": False}})
+    prep.write_text(prep.read_text(encoding="utf-8") + "\n[mount_points]\nMOUNT_EDGE_MM = 8.0\nMOUNT_OVERHANG_MM = 10.0\n"
+                    "\n[bowties]\nBOWTIE_WIDTH_MM = 5.0\nBOWTIE_WAIST_MM = 3.0\nBOWTIE_LENGTH_MM = 5.0\nBOWTIE_WALL_MM = 3.0\n", encoding="utf-8")
     assert "16 holes in 4 tiles" in run("tiler.core.prep_inputs", prep)
     assert "Mounting holes: up to date" in run("tiler.core.prep_inputs", prep)
     cfg, made = load_config(path), tmp_path / "interim" / "mount_points.gpkg"
     grid, points = gpd.read_file(cfg.GRID_PATH), gpd.read_file(made)
     assert sorted(points.tile) == sorted([str(t) for t in grid.tile_id] * 4)
-    area = grid_clip_box(cfg, grid.total_bounds)
-    ocean = load_outline(cfg, cfg.OCEAN_PATH, area)
-    without, with_holes = (place_dovetails(cfg, grid, ocean, area, p)[0] for p in ((), list(points.geometry)))
-    assert all(without.values()) and without == with_holes
+    pockets = bowtie_pockets(cfg, grid, load_bowties(cfg))[0]
+    r = cfg.MOUNT_HOLE_DIAMETER_MM / 2 + 3 - 0.01
+    assert all(pockets.values()) and all(p.distance(k) >= r * cfg.MM_TO_M for p in points.geometry for found in pockets.values() for k in found)
     build(cfg)
     out = capsys.readouterr().out
     assert "4 built" in out and "collide" not in out and "WATERTIGHT" not in out, out

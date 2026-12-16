@@ -1,6 +1,6 @@
 """Where things go before anything is built: do the tiles fit on the printer's plate, and where the bow-tie connectors between them sit.
 
-Used by the tiler for the real thing and by the app's map to show it beforehand, so nothing here prints: callers pass warn."""
+Used by the tiler, the prep stages and the app's map, so nothing here prints: callers pass warn."""
 import json
 import os
 import zipfile
@@ -9,6 +9,7 @@ from typing import NamedTuple
 import geopandas as gpd
 import numpy as np
 import shapely
+from shapely import affinity
 from shapely.geometry import Polygon, box
 from shapely.geometry.polygon import orient
 from shapely.ops import linemerge
@@ -264,9 +265,21 @@ def mount_circles(cfg, points, footprint, diameter_mm):
     return out
 
 
-def bowtie_points_mm(cfg, f=1.0):
+class Bowtie(NamedTuple):
+    """The connectors as the prep stage is told to make them, in mm on the print."""
+    width: float                   # at the two ends
+    waist: float                   # at the seam
+    length: float                  # across the seam, half in each tile
+    wall: float                    # least plastic between a pocket and the edge of the map
+    clearance: float = 0.0         # the pocket is this much larger than the key on every side
+    smaller: tuple = (0.5, 0.25)   # sizes to try in turn where the full one doesn't fit
+    two_from: float = 5.0          # edges longer than this x the width get two; 0 = never
+    two_inset: float = 0.25        # these sit this part of the edge in from its ends
+
+
+def bowtie_points_mm(b, f=1.0):
     """Double dovetail outline in mm (scaled by f): u along the key axis (across the seam), v along the seam."""
-    hl, hw, hn = f * cfg.DOVETAIL_LENGTH_MM / 2.0, f * cfg.DOVETAIL_WIDTH_MM / 2.0, f * cfg.DOVETAIL_WAIST_MM / 2.0
+    hl, hw, hn = f * b.length / 2.0, f * b.width / 2.0, f * b.waist / 2.0
     return [(-hl, -hw), (-hl, hw), (0.0, hn), (hl, hw), (hl, -hw), (0.0, -hn)]
 
 
@@ -280,12 +293,12 @@ def _line_parts(g):
     return []
 
 
-def find_dovetail_spot(cfg, line, pair_area, fit_zone, pocket_pts_mm, width_mm, center_only=False, frac=0.5):
-    """Spot at the middle of `line` (the solid part of a shared edge); only if the pocket doesn't fit
-    there does it search outward along the line for the closest spot where it does."""
+def _find_spot(line, pair_area, fit_zone, pocket_pts, width_mm, mm, center_only=False, frac=0.5):
+    """Where the pocket fits, as a function that puts points in mm on the map there, or None. At the middle of `line` (the solid part of a shared
+    edge); only if it doesn't fit there does it search outward along the line for the closest spot where it does."""
     L = line.length
-    half_m = (width_mm / 2.0) * cfg.MM_TO_M
-    step = 1.0 * cfg.MM_TO_M
+    half_m = (width_mm / 2.0) * mm
+    step = 1.0 * mm
     for k in ([0.0] if center_only else np.arange(0.0, L / 2.0 + step, step)):
         for s_pos in ((L / 2.0 + k, L / 2.0 - k) if k > 0 else (L * frac,)):
             if s_pos < 0 or s_pos > L:
@@ -299,49 +312,40 @@ def find_dovetail_spot(cfg, line, pair_area, fit_zone, pocket_pts_mm, width_mm, 
                 continue
             t /= norm
             n = np.array([-t[1], t[0]])                    # across the seam
-            poly = orient(Polygon([(c.x + (u * n[0] + v * t[0]) * cfg.MM_TO_M,
-                                    c.y + (u * n[1] + v * t[1]) * cfg.MM_TO_M) for u, v in pocket_pts_mm]), 1.0)
+
+            def put(points, c=c, n=n, t=t):
+                return orient(Polygon([(c.x + (u * n[0] + v * t[0]) * mm, c.y + (u * n[1] + v * t[1]) * mm) for u, v in points]), 1.0)
+            poly = put(pocket_pts)
             if fit_zone.contains(poly) and pair_area.contains(poly):
-                return poly
+                return put
     return None
 
 
-def dovetail_sizes(cfg):
-    """([(name, scale, None)], outline of each key, points of each pocket) in mm."""
-    # the key itself (nominal size, a little shorter than the pocket is deep)
-    # full size, plus smaller ones for edges too short for the full key
-    sizes = [("full", 1.0, None)]
-    for f in cfg.DOVETAIL_FALLBACK_SCALES:
-        sizes.append((f"{f:g}x", float(f), None))
-    key_polys, pocket_pts = {}, {}
-    for name, f, _ in sizes:
-        key_polys[name] = orient(Polygon(bowtie_points_mm(cfg, f)), 1.0)
-        pocket_pts[name] = list(orient(key_polys[name].buffer(cfg.DOVETAIL_CLEARANCE_MM, join_style=2), 1.0).exterior.coords)[:-1]
-    return sizes, key_polys, pocket_pts
+def _grown(polygon, by):
+    return polygon.buffer(by, join_style=2) if by else polygon
 
 
-def place_dovetails(cfg, grid, ocean_union, ov_geom, mount_points=(), each=iter):
-    """Place the pockets for every shared edge of the grid's cells, inside ov_geom (the solid-to-bed border) and the ocean; each = progress bar.
-    Returns (pockets per tile, keys used per size, unplaced edge pairs, number of shared edges); tiles by their index in the grid."""
-    sizes, _, pocket_pts = dovetail_sizes(cfg)
-    fit_zone = ov_geom.intersection(ocean_union).buffer(-cfg.DOVETAIL_EDGE_MARGIN_MM * cfg.MM_TO_M, join_style=1)
-    if mount_points:      # keep pockets (and keys) clear of the mounting holes, using the larger of the two hole sizes
-        _holes = shapely.union_all(mount_circles(cfg, mount_points, fit_zone.envelope.buffer(1e9), max(cfg.MOUNT_HOLE_DIAMETER_MM, cfg.TEMPLATES_MOUNT_HOLE_DIAMETER_MM)))
-        fit_zone = fit_zone.difference(_holes.buffer(cfg.DOVETAIL_EDGE_MARGIN_MM * cfg.MM_TO_M, join_style=1))
+class Connector(NamedTuple):
+    shape: Polygon                 # outline of the key, on the map
+    size: str                      # full, 0.5x, ...
+    rows: tuple                    # the two rows of the grid it joins
+
+
+def place_bowties(mm, b, grid, ocean, each=iter):
+    """A connector, or two, for every edge that two cells of the grid share, inside the ocean border. mm: how long that is on the map;
+    b: Bowtie; each = progress bar. Returns ([Connector], pairs of rows where none fits, number of shared edges)."""
+    sizes = [("full", 1.0)] + [(f"{f:g}x", float(f)) for f in b.smaller]
+    keys = {name: bowtie_points_mm(b, f) for name, f in sizes}
+    pockets = {name: list(orient(_grown(orient(Polygon(p), 1.0), b.clearance), 1.0).exterior.coords)[:-1] for name, p in keys.items()}
+    fit_zone = ocean.buffer(-b.wall * mm, join_style=1)
     shapely.prepare(fit_zone)
-    # Where a shared edge ends for centering purposes: the edge is cut off at the solid border passed in
-    # (the ocean border for tiles, overhang border for templates). Not eroded: this is the true end of the edge.
-    solid_zone = ov_geom.intersection(ocean_union).buffer(0.02 * cfg.MM_TO_M)
+    solid_zone = ocean.buffer(0.02 * mm)                   # where a shared edge ends, for centring: not eroded, this is its true end
     shapely.prepare(solid_zone)
 
-    geoms = list(grid.geometry)
-    labels = list(grid.index)
+    geoms, labels = list(grid.geometry), list(grid.index)
     tree = shapely.STRtree(geoms)
-    tol = 0.02 * cfg.MM_TO_M
-    pockets = {lab: [] for lab in labels}
-    n_edges = 0
-    n_used = {name: 0 for name, _, _ in sizes}
-    unplaced = []
+    tol = 0.02 * mm
+    found, unplaced, n_edges = [], [], 0
     for p, gi in each(list(enumerate(geoms))):
         if gi is None or gi.is_empty:
             continue
@@ -349,52 +353,81 @@ def place_dovetails(cfg, grid, ocean_union, ov_geom, mount_points=(), each=iter)
             gj = geoms[q]
             if q <= p or gj is None or gj.is_empty:
                 continue
+            rows = labels[p], labels[q]
             near = gi.boundary.intersection(gj.buffer(tol))
-            lines = [l for l in _line_parts(near) if l.length > 1.0 * cfg.MM_TO_M]
+            lines = [l for l in _line_parts(near) if l.length > 1.0 * mm]
             if not lines:
                 continue                                    # corner contact only
             n_edges += 1
             solid_parts = _line_parts(linemerge(lines).intersection(solid_zone))
             if not solid_parts:
-                unplaced.append((labels[p], labels[q]))
+                unplaced.append(rows)
                 continue
             parts = sorted(_line_parts(linemerge(solid_parts)), key=lambda g: -g.length)
             pair_area = shapely.union_all([gi.buffer(tol), gj.buffer(tol)])
+            # long usable edge: two full keys, one near each end (inset a fraction of the usable length)
+            if b.two_from and parts and parts[0].length / mm > b.two_from * b.width:
+                two = [_find_spot(parts[0], pair_area, fit_zone, pockets["full"], b.width, mm, True, fr) for fr in (b.two_inset, 1.0 - b.two_inset)]
+                if all(two):
+                    found += [Connector(put(keys["full"]), "full", rows) for put in two]
+                    continue                                # else: fall through to the single-key logic
             # centred full, centred 2nd size, off-centre full, off-centre 2nd size; then each further
             # (smaller) size is a last resort: centred first, then off-centre
             attempts = ([(True, z) for z in sizes[:2]] + [(False, z) for z in sizes[:2]] +
                         [(c, z) for z in sizes[2:] for c in (True, False)])
-            # long usable edge: two full keys, one near each end (inset a fraction of the usable length)
-            if cfg.DOVETAIL_TWO_KEY_INSET is not None and parts:
-                name0, f0, _ = sizes[0]
-                line0 = parts[0]
-                if line0.length / cfg.MM_TO_M > cfg.DOVETAIL_TWO_KEY_RATIO * f0 * cfg.DOVETAIL_WIDTH_MM:
-                    two = [find_dovetail_spot(cfg, line0, pair_area, fit_zone, pocket_pts[name0],
-                                              f0 * cfg.DOVETAIL_WIDTH_MM, True, fr)
-                           for fr in (cfg.DOVETAIL_TWO_KEY_INSET, 1.0 - cfg.DOVETAIL_TWO_KEY_INSET)]
-                    if all(sp is not None for sp in two):
-                        for sp in two:
-                            pockets[labels[p]].append(sp)
-                            pockets[labels[q]].append(sp)
-                        n_used[name0] += 2
-                        continue                            # else: fall through to the single-key logic
-            spot = used = None
-            for center_only, (name, f, _) in attempts:
-                for line in parts:
-                    spot = find_dovetail_spot(cfg, line, pair_area, fit_zone, pocket_pts[name],
-                                              f * cfg.DOVETAIL_WIDTH_MM, center_only)
-                    if spot is not None:
-                        used = name
-                        break
-                if spot is not None:
+            for center_only, (name, f) in attempts:
+                put = next((s for line in parts if (s := _find_spot(line, pair_area, fit_zone, pockets[name], f * b.width, mm, center_only))), None)
+                if put:
+                    found.append(Connector(put(keys[name]), name, rows))
                     break
-            if spot is None:
-                unplaced.append((labels[p], labels[q]))
-                continue
-            pockets[labels[p]].append(spot)
-            pockets[labels[q]].append(spot)
-            n_used[used] += 1
-    return pockets, n_used, unplaced, n_edges
+            else:
+                unplaced.append(rows)
+    return found, unplaced, n_edges
+
+
+def load_bowties(cfg):
+    """Polygons of BOWTIES_PATH, one for each connector: the outline of its key on the map, the prep stage's or drawn by hand."""
+    g = gpd.read_file(cfg.BOWTIES_PATH).to_crs(cfg.CRS).geometry
+    return [p for geom in g if geom is not None and not geom.is_empty for part in shapely.get_parts(geom)
+            for p in shapely.get_parts(_polys(shapely.make_valid(part))) if p.area > 0]
+
+
+def bowtie_pockets(cfg, grid, keys):
+    """({row of the grid: [pockets in its tile]}, the keys that join tiles, those that don't). A pocket is the key plus the clearance."""
+    pockets, used, lone = {i: [] for i in grid.index}, [], []
+    cells = {i: c for i, c in grid.geometry.items() if c is not None and not c.is_empty}
+    for key in keys:
+        rows = [i for i, c in cells.items() if c.intersects(key) and c.intersection(key).area > 0.02 * key.area]        # less than that is no hold
+        (used if len(rows) > 1 else lone).append(key)
+        if len(rows) > 1:
+            pocket = _grown(key, cfg.DOVETAIL_CLEARANCE_MM * cfg.MM_TO_M)
+            for i in rows:
+                pockets[i].append(pocket)
+    return pockets, used, lone
+
+
+def _upright(polygon, mm):
+    """The polygon in mm, its middle at 0, 0 and the tightest rectangle around it along x and y."""
+    xy = shapely.get_coordinates(polygon)
+    a, b = shapely.get_coordinates(shapely.minimum_rotated_rectangle(polygon))[:2]
+    t = (b - a) / np.hypot(*(b - a))
+    flat = shapely.Polygon((xy - xy[0]) @ np.array([[t[0], -t[1]], [t[1], t[0]]]) / mm)
+    x0, y0, x1, y1 = flat.bounds
+    return orient(affinity.translate(flat, -(x0 + x1) / 2, -(y0 + y1) / 2), 1.0)
+
+
+def key_shapes(cfg, keys):
+    """[[outline in mm, how many of them]]: the different keys to print, the most frequent first. The same shape at another angle is the same key."""
+    out = []
+    for key in keys:
+        shape = _upright(key, cfg.MM_TO_M)
+        turned = [shape] + [affinity.rotate(shape, a, origin=(0, 0)) for a in (90, 180, 270)]
+        same = next((kind for kind in out if any(kind[0].symmetric_difference(s).area < 0.01 * shape.area for s in turned)), None)
+        if same:
+            same[1] += 1
+        else:
+            out.append([shape, 1])
+    return sorted(out, key=lambda kind: -kind[1])
 
 
 # ---------------------------------------------------------------- the rounded edge where the cells end too soon
@@ -500,19 +533,11 @@ def unprinted_parts_mm2(cfg, grid, ocean):
 class GridCheck(NamedTuple):
     fits: dict                     # {row of the grid: True, False, or None for a cell the tiler leaves out, outside the ocean border}
     why: dict                      # {row: what is wrong} of those that don't fit
-    connectors: list               # outlines of the bow-tie connectors, on the map; also worked out if they are switched off (DOVETAIL_ENABLED)
-    unconnected: list              # pairs of rows that share an edge where no connector fits
 
 
-def check_grid(cfg, grid, ocean_path, fits_why=None):
-    """What the tiler will make of this grid (in the map projection). fits_why: (fits, why) of an earlier check, if only the mounting holes have
-    changed since: they only matter to the connectors."""
-    ocean = load_outline(cfg, ocean_path, grid_clip_box(cfg, grid.total_bounds))
-    fits, why = fits_why or _check_fit(cfg, grid, ocean)
-    points = load_mount_points(cfg) if cfg.MOUNT_POINTS_PATH and os.path.exists(cfg.MOUNT_POINTS_PATH) else []
-    pockets, _, unconnected, _ = place_dovetails(cfg, grid, ocean, grid_clip_box(cfg, grid.total_bounds), points)
-    bowties = {p.wkb: p for found in pockets.values() for p in found}           # each one is in both its tiles
-    return GridCheck(fits, why, list(bowties.values()), unconnected)
+def check_grid(cfg, grid, ocean_path):
+    """What the tiler will make of this grid (in the map projection)."""
+    return GridCheck(*_check_fit(cfg, grid, load_outline(cfg, ocean_path, grid_clip_box(cfg, grid.total_bounds))))
 
 
 def _check_fit(cfg, grid, ocean):

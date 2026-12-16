@@ -23,6 +23,7 @@ CROPS_PATH = ""          # cropland painted CROPS_FILAMENT under all vegetation 
 UNMAPPED_PATH = ""    # unmapped land (e.g. Canada): real DEM terrain, counts as land, painted UNMAPPED_FILAMENT (see [unmapped]); omit = none
 GRID_PATH = ""
 OVERHANG_PATH = ""   # outline of the layout templates, a little inside the ocean border (prep stage layout_border); omit = no layout
+#BOWTIES_PATH = "bowties.gpkg"   # polygon layer: the outline of each key that joins two tiles (prep stage bowties); omit = no connectors
 #MOUNT_POINTS_PATH = "mount_points.gpkg"   # point layer: one mounting hole per point; omit = no mounting holes
 OUTPUT_FOLDER = ""
 
@@ -207,24 +208,14 @@ PLATE_MARGIN_MM = 5.0              # keys and the prime tower stay this far from
 BAMBU_TEMPLATE_3MF = ""   # optional (omit = none); skipped if the file is not there
 
 
-# ---------------------------------------------------------------- dovetail connectors (pockets open to the bed, one per shared tile edge)
-# A double-ended dovetail key ("bow-tie"): wide at both ends, narrowest at the seam, half in each tile.
-# Pockets are only placed where the whole pocket sits inside the ocean border (tiles) or the overhang border (templates),
-# at least DOVETAIL_EDGE_MARGIN_MM away from its edge.
+# ---------------------------------------------------------------- bow-tie connectors (keys from BOWTIES_PATH, pockets open to the bed)
+# Keys ("bow-ties", double dovetails) that join two tiles, half in each. Where they go and how big they are is the prep stage bowties.
 [dovetail]
-DOVETAIL_ENABLED = false
-DOVETAIL_WIDTH_MM = 20.0           # width at the wide ends of the key
-DOVETAIL_WAIST_MM = 15.0           # width at the seam (narrowest point)
-DOVETAIL_LENGTH_MM = 20.0          # total key length across the seam (half in each tile)
 DOVETAIL_HEIGHT_MM = 7.4           # pocket depth up from the bed (~3/4 of the ocean height; 37 x 0.20 mm layers, so it ends on a layer boundary)
 DOVETAIL_CLEARANCE_MM = 0.0        # side fit: 0 = zero-tolerance, the pocket outline is exactly the key outline (>0 = pocket larger per side)
 DOVETAIL_HEIGHT_CLEARANCE_MM = 0.2 # the key is this much shorter than the pocket is deep
-DOVETAIL_EDGE_MARGIN_MM = 3.0      # minimum solid wall around a pocket
 DOVETAIL_KEYS_FILE = "dovetail_keys.3mf"   # one project holding every key needed (right count of each size), on as many plates as needed
 KEYS_SPACING_MM = 5.0              # gap between keys on the plate
-DOVETAIL_TWO_KEY_RATIO = 5.0      # if the usable edge is longer than this x the (full) key width, use TWO keys instead of one:
-DOVETAIL_TWO_KEY_INSET = 0.25      # one at each end of the usable edge, this fraction of the usable length in from its end. omit = off
-DOVETAIL_FALLBACK_SCALES = [0.5, 0.25]   # if the full key doesn't fit an edge, try these smaller sizes in turn (width, waist, length; same depth). [] = off
 
 
 # ---------------------------------------------------------------- mounting holes (points from MOUNT_POINTS_PATH)
@@ -277,7 +268,7 @@ CUT_TOP_MM = 60.0                  # cutters reach this height (above any terrai
 # in OUTPUT_FOLDER.
 [mounting_templates]
 TEMPLATES_HEIGHT_MM = 5.0
-TEMPLATES_DOVETAILS = true         # cut the same bow-tie pockets as the tile (DOVETAIL_*), all the way through. Needs DOVETAIL_ENABLED
+TEMPLATES_DOVETAILS = true         # cut the same bow-tie pockets as the tiles, all the way through. Needs BOWTIES_PATH
 TEMPLATES_BAMBU_TEMPLATE_3MF = ""   # omit = none; skipped (with a warning) if the file is not there
 
 
