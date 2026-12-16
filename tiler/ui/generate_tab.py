@@ -53,7 +53,7 @@ AT_REST = {"pending", "out of date", "up to date", "needs plate fitting"}       
 
 def template_colours(project):
     """The filament colours of the slicer template (a Bambu Studio project), in order; [] if there is no template or it doesn't say."""
-    colours = parse_template_settings(read_template_raw(project.to_path(project.get("BAMBU_TEMPLATE_3MF")))).get("filament_colour")
+    colours = parse_template_settings(read_template_raw(project.slicer_template)).get("filament_colour")
     return [str(c) for c in colours] if isinstance(colours, list) else []
 
 
@@ -275,15 +275,16 @@ class GenerateTab(QWidget):
                 field.currentIndexChanged.connect(lambda _i, c=c, field=field: self._slot_picked(c, field.currentData()))
                 form.addRow(c.label, field)
             self._enable_colours()
-            self.colours_note = QLabel("" if colours else "Without a slicer template (below), the colours of the filament slots aren't known.")
+            self.colours_note = QLabel("" if colours else "The slicer template (below) doesn't say which colours the filament slots have.")
             self.colours_note.setWordWrap(True)
             self.colours_note.setVisible(not colours)
             form.addRow("", self.colours_note)
 
             field = self.fields["BAMBU_TEMPLATE_3MF"] = PathField("Slicer template", "Bambu Studio projects (*.3mf);;All files (*)")
             field.show_setting(p, p.get("BAMBU_TEMPLATE_3MF"))
-            field.setToolTip("A project saved in Bambu Studio for your printer, with the filaments in the slots above: its printer, filament and print\n"
-                             "settings go into every tile file")
+            field.edit.setPlaceholderText("Built in (H2D)")
+            field.setToolTip("Only needed for another printer, or other filament or print settings: a project saved in Bambu Studio, with the filaments in\n"
+                             "the slots above. Its settings go into every tile file. Empty = the one that comes with this app.")
             field.changed.connect(lambda v: self._set("BAMBU_TEMPLATE_3MF", v, "plate_fitting"))
             field.edit.editingFinished.connect(self._template_picked)
             form.addRow("Slicer template", field)

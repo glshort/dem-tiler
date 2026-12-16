@@ -148,6 +148,7 @@ def make_project(folder, n_workers=1, variant="basic", overrides=None, fine_pain
         FOREST_PATH="forest.gpkg", SURFACE_WATER_PATH="water.gpkg", SURFACE_ICE_PATH="ice.gpkg")
     cfg["print"].update(CRS=CRS, PRINT_SIZE_MM=80.0)
     cfg["performance"]["N_WORKERS"] = n_workers
+    cfg["plate_fitting"]["BAMBU_TEMPLATE_3MF"] = cfg["mounting_templates"]["TEMPLATES_BAMBU_TEMPLATE_3MF"] = "none"      # a variant has one of its own
     if not fine_paint:
         cfg["paint"]["PAINT_LEAF_MM"] = 0.2
     for changes in (VARIANTS[variant], overrides or {}):

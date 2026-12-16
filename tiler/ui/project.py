@@ -10,6 +10,7 @@ from pathlib import Path
 import tomlkit
 from tomlkit.exceptions import TOMLKitError
 
+from tiler.core.config import template_file
 from tiler.core.sources import home_of
 
 ROOT = Path(__file__).resolve().parents[2]   # repository folder
@@ -31,8 +32,6 @@ STAGE_ORDER = ("ocean_border", "land_mask", "unmapped", "dem", "all_veg", "fores
                "layout_border")
 
 # what a new project starts with besides the defaults: the prep stages write these files, so their names are known
-STUDIO_TEMPLATES = {"BAMBU_TEMPLATE_3MF": ROOT / "assets" / "bambu_template.3mf",                        # shared by all projects
-                    "TEMPLATES_BAMBU_TEMPLATE_3MF": ROOT / "assets" / "bambu_layout_template.3mf"}
 NEW_PROJECT_VALUES = {"DEM_PATH": "interim/dem.tif", "LAND_MASK_PATH": "interim/land_mask.gpkg"}
 MADE_UNLESS_GIVEN = ("ocean_border", "tile_grid")     # stages a project starts with as long as it has no file of its own
 
@@ -129,8 +128,6 @@ class Project:
         for key, value in NEW_PROJECT_VALUES.items():
             project.set(key, value)
         project.set("OUTPUT_FOLDER", project.default_output)
-        for key, path in STUDIO_TEMPLATES.items():
-            project.set(key, project.to_setting(path))
         project.add_missing_stages()
         project.save()
         return project
@@ -308,6 +305,11 @@ class Project:
         if any(path.is_relative_to(both) and self.folder.is_relative_to(both) for both in (ROOT, home_of(self.folder)) if both):
             return Path(os.path.relpath(path, self.folder)).as_posix()
         return (path.relative_to(self.folder) if path.is_relative_to(self.folder) else path).as_posix()
+
+    @property
+    def slicer_template(self):
+        """The Studio project the tiles take their printer settings from: the built-in one unless the project names another; None = none."""
+        return template_file("BAMBU_TEMPLATE_3MF", self.get("BAMBU_TEMPLATE_3MF"), self.folder)
 
     def to_path(self, setting):
         """The file a path setting points to (None if empty)."""

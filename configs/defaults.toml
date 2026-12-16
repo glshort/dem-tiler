@@ -202,10 +202,11 @@ ROTATE_MIN_GAIN_MM = 1.0           # an odd angle (not 0/90 deg) is used only if
 PLATE_MARGIN_MM = 5.0              # keys and the prime tower stay this far from the bed edges (tiles are centred on their plate)
 
 # Bambu Studio only treats a 3MF as a full project (creating the plates, printer and filaments) when it carries a complete
-# Metadata/project_settings.config. To get one: in Studio pick the H2D, set up the filaments (slots as in [bambu]), save any project
+# Metadata/project_settings.config. One comes with the tiler. For another
+# printer or other settings: in Studio pick the H2D, set up the filaments (slots as in [bambu]), save any project
 # as .3mf, and point this at it. Copied into every tile 3MF and the keys file: its project settings (only the prime tower position
 # is changed), its Studio version and its plate's filament-to-nozzle map. The template's models are ignored.
-BAMBU_TEMPLATE_3MF = ""   # optional (omit = none); skipped if the file is not there
+BAMBU_TEMPLATE_3MF = ""   # "" or omit = the built-in one (H2D), "none" = none; a file of your own is skipped if it is not there
 
 
 # ---------------------------------------------------------------- bow-tie connectors (keys from BOWTIES_PATH, pockets open to the bed)
@@ -269,7 +270,7 @@ CUT_TOP_MM = 60.0                  # cutters reach this height (above any terrai
 [mounting_templates]
 TEMPLATES_HEIGHT_MM = 5.0
 TEMPLATES_DOVETAILS = true         # cut the same bow-tie pockets as the tiles, all the way through. Needs BOWTIES_PATH
-TEMPLATES_BAMBU_TEMPLATE_3MF = ""   # omit = none; skipped (with a warning) if the file is not there
+TEMPLATES_BAMBU_TEMPLATE_3MF = ""   # "" or omit = the built-in one, "none" = none
 
 
 # ---------------------------------------------------------------- performance

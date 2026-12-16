@@ -147,10 +147,10 @@ class ProjectTab(QWidget):
     def _check_printer(self):
         """The template brings its own printer settings into every tile file, so it has to be for the same printer."""
         printer, template = self.printer.currentData(), self.project.get("BAMBU_TEMPLATE_3MF")
-        made_for = template_printer(self.project.to_path(template))
+        made_for = template_printer(self.project.slicer_template)
         wrong = printer is not None and made_for is not None and made_for != printer.name
-        self.printer_note.setText(f"{template} was saved for the {made_for}. Save one for the {printer.name} in Bambu Studio and use that: "
-                                  f"its printer settings go into every tile file." if wrong else "")
+        self.printer_note.setText(f"{template or 'The built-in slicer template'} was saved for the {made_for}. Save a project for the {printer.name} in Bambu "
+                                  f"Studio and pick it in the Generate tab (Slicer template): its printer settings go into every tile file." if wrong else "")
         self.printer_note.setVisible(wrong)
 
     def _crs_edited(self, text):

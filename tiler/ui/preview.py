@@ -539,7 +539,7 @@ class Preview(QWidget):
         if border is None or not border.is_file() or self._state(ocean):
             border = None
         settings = self.project.folder / FILES["project"]
-        template = self.project.to_path(self.project.get("BAMBU_TEMPLATE_3MF"))
+        template = self.project.slicer_template
         return settings, border, self.project.get("TILE_ID_FIELD"), tuple(p and _stamp(p) for p in (settings, border, template))
 
     @property

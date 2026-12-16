@@ -51,7 +51,7 @@ from tiler.core.coast import ease_coast
 from tiler.core import relief
 from tiler.core.outline import joined_outline, map_outline, with_sea
 from tiler.core.tile_grid import largest_tile_mm, make_grid
-from tiler.core.config import load_config as load_tiler_config
+from tiler.core.config import load_config as load_tiler_config, template_file
 from tiler.core.layout import (EDGE_TOL_MM, Bowtie, bowtie_pockets, check_grid, grid_clip_box, load_bowties, load_outline, parse_template_settings,
                                place_bowties, plate_check, read_template_raw, template_bed_size, tower_box)
 from tiler.core.mount_holes import place_holes
@@ -1679,8 +1679,8 @@ _GRID_PLATE_KEYS = ("DUAL_X_MM", "PRIME_TOWER_CORNER", "TILE_SHIFT_FOR_TOWER", "
 
 def _grid_template(C):
     """(settings of the Studio template, {} if there is none; the prime tower to make room for, None if there is none)"""
-    b, path = C["BUILD"], C["BUILD"].get("BAMBU_TEMPLATE_3MF")
-    tpl = parse_template_settings(read_template_raw(path and str(Path(C["BUILD_CONFIG"]).parent / path)))
+    b = C["BUILD"]
+    tpl = parse_template_settings(read_template_raw(template_file("BAMBU_TEMPLATE_3MF", b.get("BAMBU_TEMPLATE_3MF"), Path(C["BUILD_CONFIG"]).parent)))
     return tpl, tower_box(SimpleNamespace(**b), tpl)
 
 

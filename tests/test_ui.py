@@ -101,7 +101,9 @@ def test_paths_are_written_the_same_on_every_system(tmp_path):
     outside = p.to_setting(tmp_path / "x.gpkg")
     assert "\\" not in outside and p.to_path(outside) == tmp_path / "x.gpkg"
     shared = ROOT / "assets" / "bambu_template.3mf"
-    assert p.get("OUTPUT_FOLDER") == "a_tiles" and shared.is_file() and p.to_path(p.get("BAMBU_TEMPLATE_3MF")) == shared          # a new project starts with it
+    assert p.get("OUTPUT_FOLDER") == "a_tiles" and shared.is_file() and p.get("BAMBU_TEMPLATE_3MF") == "" and p.slicer_template == shared         # built in: not named
+    p.set("BAMBU_TEMPLATE_3MF", "mine.3mf")
+    assert p.slicer_template == p.folder / "mine.3mf"
     assert Project(EXAMPLES / "Alaska").to_setting(shared) == "../../../assets/bambu_template.3mf"
 
 
@@ -138,6 +140,7 @@ def test_target_printer(window, tmp_path):
     assert project.get("DUAL_X_MM") == "" and project.get("DUAL_W_MM") == 256
     assert window.save()
     read_toml(project.folder / "project.toml")
+    assert "built-in slicer template was saved for the H2D" in window.project_tab.printer_note.text()
     assert current_printer(Project(project.folder)).name == "P1S"                # others have the same size: the name decides
     project.set("BED_W_MM", 300.0)
     window.project_tab.show_project(project)

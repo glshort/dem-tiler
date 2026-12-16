@@ -87,7 +87,7 @@ If settings or inputs changed since the tiles in `OUTPUT_FOLDER` were built, `bu
 delete that whole folder and build every tile again. (`RESUME = false` in `project.toml` does that on every run, without asking.)
 
 A project folder can be copied to another place or computer (as `Projects/<name>` in a `DEM-Tiler` folder; its sources are downloaded again, or copy
-`Sources/` too; pick the slicer templates again if this repository lies somewhere else there). Finished tiles are still recognised; keep the files' modification times
+`Sources/` too). Finished tiles are still recognised; keep the files' modification times
 when copying, or the prep stages run again.
 
 ## Layout
@@ -97,7 +97,7 @@ when copying, or the prep stages run again.
 | `tiler/core/` | `sources.py` (where projects and sources are), `fetch.py` (source data), `prep_inputs.py`, `build_tiles.py`, `config.py` (tiler settings), `common.py` (shared rules) |
 | `tiler/ui/` | the desktop app (PySide6) |
 | `configs/defaults.toml` | every tiler setting, project-specific ones left empty; what a new project starts with (`prep_defaults.toml`: the same for the prep stages, `prep_optional.toml`: the ones a map may not need) |
-| `assets/` | Bambu Studio projects (H2D) the tile files take their printer, filament and print settings from; shared by all projects |
+| `assets/` | Bambu Studio projects (H2D) the tile files take their printer, filament and print settings from, unless a project names its own (`BAMBU_TEMPLATE_3MF`) |
 | `DEM-Tiler/Projects/<name>/`, outside the repository | one project: `project.toml` (tiler settings), `prep.toml` (prep stages), `SOURCES.md` (what it needs from `Sources/`), and its interim layers, masks and tiles |
 | `DEM-Tiler/Sources/`, outside the repository | the source data of all projects, as downloaded |
 | `tests/` | config checks and end-to-end builds of a small synthetic map (a few minutes) |

@@ -45,6 +45,18 @@ PATH_KEYS = (                      # relative paths are resolved against the con
     "UNMAPPED_PATH", "ALL_VEG_PATH", "FOREST_PATH", "CROPS_PATH", "BOWTIES_PATH",
 )
 
+_ASSETS = Path(__file__).resolve().parents[2] / "assets"
+TEMPLATES = {                      # Bambu Studio projects that come with the tiler, used unless the project file names others
+    "BAMBU_TEMPLATE_3MF": _ASSETS / "bambu_template.3mf", "TEMPLATES_BAMBU_TEMPLATE_3MF": _ASSETS / "bambu_layout_template.3mf",
+}
+
+
+def template_file(key, value, folder):
+    """The Studio template a setting stands for: the built-in one if it is empty, None for "none", else the file it names (seen from `folder`)."""
+    if not value:
+        return TEMPLATES[key]
+    return None if value == "none" else Path(folder) / value
+
 
 class Config:
     """Read-only settings. Besides the keys of the TOML file it has these derived values:
@@ -85,8 +97,11 @@ def read_toml(path):
     for key in OPTIONAL_KEYS:
         if flat.get(key) in (None, ""):
             flat[key] = None
+    for key in TEMPLATES:
+        file = template_file(key, flat[key], path.parent)
+        flat[key] = file and str(file)
     for key in PATH_KEYS:
-        if flat[key]:
+        if flat[key] and key not in TEMPLATES:
             flat[key] = str(path.parent / flat[key])
     return {k: (tuple(v) if isinstance(v, list) else v) for k, v in flat.items()}
 

@@ -63,7 +63,7 @@ def current_printer(project):
     """The printer whose sizes the project uses: the named one, else the one its Studio template is for. None if the sizes are nobody's
     (edited by hand) or fit several."""
     same = [p for p in PRINTERS if all((project.get(k) or "") == v for k, v in p.settings.items())]
-    for name in (project.get("TARGET_PRINTER"), template_printer(project.to_path(project.get("BAMBU_TEMPLATE_3MF")))):
+    for name in (project.get("TARGET_PRINTER"), template_printer(project.slicer_template)):
         for p in same:
             if p.name == name:
                 return p
