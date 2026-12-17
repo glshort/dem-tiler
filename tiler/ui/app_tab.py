@@ -12,7 +12,7 @@ from tiler.ui.stages import STAGES
 FOLDER_KEY = "storage_folder"
 DOWNLOADS_KEY, DOWNLOADS_MOST = "downloads_at_once", 10             # more would be rude to the servers
 STAGES_KEY, STAGES_AT_ONCE = "stages_at_once", 3                    # the biggest stages take several GB of memory each
-TILES_KEY, TILES_AT_ONCE = "tiles_at_once", 3                       # all of Alaska was built with 3 in 32 GB; with 6 it ran out of memory
+TILES_KEY, TILES_AT_ONCE = "tiles_at_once", 3                       # since a69bd21 all of Alaska builds with 6 in 32 GB (at most 5.6 GB together); an Iowa preview takes about 4 GB
 
 
 def default_folder():
