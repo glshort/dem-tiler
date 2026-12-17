@@ -52,8 +52,8 @@ from tiler.core import relief
 from tiler.core.outline import joined_outline, map_outline, with_sea
 from tiler.core.tile_grid import largest_tile_mm, make_grid
 from tiler.core.config import load_config as load_tiler_config, template_file
-from tiler.core.layout import (EDGE_TOL_MM, Bowtie, bowtie_pockets, check_grid, grid_clip_box, load_bowties, load_outline, parse_template_settings,
-                               place_bowties, plate_check, read_template_raw, template_bed_size, tower_box)
+from tiler.core.layout import (EDGE_TOL_MM, Bowtie, bowtie_pockets, check_grid, exclude_tag, grid_clip_box, load_bowties, load_outline,
+                               parse_template_settings, place_bowties, plate_check, read_template_raw, template_bed_size, tower_box)
 from tiler.core.mount_holes import place_holes
 from tiler.core import fetch
 from tiler.core import print_sizes
@@ -1697,6 +1697,8 @@ def plan_grid(C, create=False):
     params = {k: C[k] for k in (*keys, "SCALE", "CRS_WKT")} | {k: C["BUILD"][k] for k in _GRID_BUILD_KEYS} | {k: C["BUILD"].get(k) for k in _GRID_PLATE_KEYS}
     tpl, tower = _grid_template(C)
     params |= {"TOWER": tower, "BED": template_bed_size(tpl, C["BUILD"].get("BED_W_MM"), C["BUILD"].get("BED_D_MM"))}
+    if exclude_tag(tpl):                                    # only then: grids for other printers stay up to date
+        params["EXCLUDE"] = exclude_tag(tpl)
     own, made = ocean_input(C)
     return Plan(stage_signature("tile_grid", GRID_VERSION, params, own, made), out, [out.with_name("tile_grid_debug.gpkg")])
 

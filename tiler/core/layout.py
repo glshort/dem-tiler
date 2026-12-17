@@ -115,6 +115,58 @@ def template_bed_size(tpl, default_w, default_d):
         return default_w, default_d
 
 
+EXCLUDE_GAP_MM = 1.0           # what is put on a plate keeps this far from the part the printer keeps for itself
+
+
+def template_exclude(tpl):
+    """The part of the plate the printer keeps for itself (bed_exclude_area; X1 and P1: 18 x 28 mm front left), a polygon in plate mm;
+    empty if there is none."""
+    try:
+        pts = [tuple(float(c) for c in str(q).lower().split("x")) for q in (tpl or {}).get("bed_exclude_area") or []]
+        p = shapely.make_valid(Polygon(pts)) if len(pts) >= 3 else Polygon()
+    except Exception:
+        return Polygon()
+    return p if p.area > 0 else Polygon()
+
+
+def exclude_tag(tpl):
+    """For signatures: () if the template keeps no part of the plate, so those of other printers stay as they were."""
+    no_go = template_exclude(tpl)
+    return () if no_go.is_empty else (("bed-exclude-v1", no_go.wkt),)
+
+
+def clear_shift(footprints, no_go, limits, step):
+    """Smallest (dx, dy), in steps of `step` mm, that moves all footprints together clear of no_go (EXCLUDE_GAP_MM away) while they stay
+    within limits (x0, y0, x1, y1); (0, 0) if they are clear already, None if no shift does it."""
+    if no_go.is_empty or not footprints:
+        return 0.0, 0.0
+    obs = no_go.buffer(EXCLUDE_GAP_MM, join_style=2)
+    items = shapely.union_all(footprints)
+    if not items.intersects(obs):
+        return 0.0, 0.0
+    bx0, by0, bx1, by1 = items.bounds
+    x0, y0, x1, y1 = limits
+    dxv = np.concatenate([np.arange(0.0, x1 - bx1 + 1e-9, step), -np.arange(step, bx0 - x0 + 1e-9, step)])
+    dyv = np.concatenate([np.arange(0.0, y1 - by1 + 1e-9, step), -np.arange(step, by0 - y0 + 1e-9, step)])
+    if not (len(dxv) and len(dyv)):
+        return None
+    DX, DY = (a.ravel() for a in np.meshgrid(dxv, dyv))
+    order = np.lexsort((np.abs(DX) + np.abs(DY), np.hypot(DX, DY)))
+    shapely.prepare(items)
+    for k in order:                                       # the obstacle moved by -s == the items moved by +s
+        if not items.intersects(affinity.translate(obs, -DX[k], -DY[k])):
+            return float(DX[k]), float(DY[k])
+    return None
+
+
+def zone_limits(cfg, bed_w, bed_d, tiles=True):
+    """(x0, y0, x1, y1) on the plate that what is put there stays within: the dual-nozzle zone for tiles, else the bed."""
+    if not tiles:
+        return 0.0, 0.0, bed_w, bed_d
+    x0, x1 = dual_zone_x(cfg, bed_w)
+    return x0, (bed_d - cfg.DUAL_D_MM) / 2.0, x1, (bed_d + cfg.DUAL_D_MM) / 2.0
+
+
 # ---------------------------------------------------------------- plate
 def _rot_cs(ang):
     """cos/sin of a Z rotation, snapped so 0/90/45 deg give clean numbers (and never -0.0)."""
@@ -200,10 +252,11 @@ def tower_box(cfg, tpl):
     return w, max(cfg.PRIME_TOWER_DEPTH_MM, w), brim
 
 
-def find_prime_tower_spot(cfg, footprints, bed_w, bed_d, w, d, clearance, movable=()):
+def find_prime_tower_spot(cfg, footprints, bed_w, bed_d, w, d, clearance, movable=(), no_go=None):
     """Lower-left corner (plate-local mm) of a w x d prime-tower box (clearance = brim + gap) inside the dual-nozzle zone that stays clear of every
     footprint polygon, as near as possible to PRIME_TOWER_CORNER. footprints[k] with k in `movable` (the tiles) may be slid sideways, staying
-    inside the dual-nozzle zone, if that is the only way to clear the tower; the smallest such shift is used.
+    inside the dual-nozzle zone, if that is the only way to clear the tower; the smallest such shift is used. no_go (template_exclude): the
+    part of the plate the printer keeps for itself; neither the tower nor a shifted tile goes there.
     Returns (x, y, dx, dy, clear): tower corner and the shift to apply to the movable footprints. If nothing is clear, returns the spot
     farthest from the footprints with no shift, and clear is False."""
     dual_x0, dual_x1 = dual_zone_x(cfg, bed_w)
@@ -219,6 +272,9 @@ def find_prime_tower_spot(cfg, footprints, bed_w, bed_d, w, d, clearance, movabl
     fix = [f for k, f in enumerate(footprints) if k not in movable]
     obs_mov = shapely.union_all(mov).buffer(clearance) if mov else Polygon()
     obs_fix = shapely.union_all(fix).buffer(clearance) if fix else Polygon()
+    no_go = Polygon() if no_go is None else no_go
+    if not no_go.is_empty:
+        obs_fix = obs_fix.union(no_go.buffer(EXCLUDE_GAP_MM, join_style=2))
     shapely.prepare(obs_mov)
     shapely.prepare(obs_fix)
     right, rear = "right" in cfg.PRIME_TOWER_CORNER, "rear" in cfg.PRIME_TOWER_CORNER
@@ -244,6 +300,10 @@ def find_prime_tower_spot(cfg, footprints, bed_w, bed_d, w, d, clearance, movabl
             cx0, cy0 = (a[np.ix_([0, -1], [0, -1])].ravel()[None, :] - s[:, [k]] for k, a in enumerate((X, Y)))
             some = ~shapely.intersects(shapely.box(cx0, cy0, cx0 + w, cy0 + d), obs_mov).all(axis=1)
             shifts = [shift for shift, ok in zip(shifts, some) if ok]
+    if mov and not no_go.is_empty:                        # a shift that puts a tile where the printer keeps the plate for itself is none
+        tiles, keep = shapely.union_all(mov), no_go.buffer(EXCLUDE_GAP_MM, join_style=2)
+        shapely.prepare(tiles)
+        shifts = [(dx, dy) for dx, dy in shifts if (dx, dy) == (0.0, 0.0) or not tiles.intersects(affinity.translate(keep, -dx, -dy))]
     hit_fix = shapely.intersects(boxes, obs_fix)
     for dx, dy in shifts:
         hit = hit_fix.copy()
@@ -554,13 +614,14 @@ def plate_check(cfg, ocean):
     tpl = parse_template_settings(read_template_raw(cfg.BAMBU_TEMPLATE_3MF))
     bed_w, bed_d = template_bed_size(tpl, cfg.BED_W_MM, cfg.BED_D_MM)
     tower = tower_box(cfg, tpl)
+    no_go = template_exclude(tpl)
 
     def problem(area):
         empty = area is None or area.is_empty or ocean.intersection(area).is_empty
         tile = None if empty else shapely.convex_hull(outline.intersection(area))
         if tile is None or tile.geom_type != "Polygon":
             return None
-        return tile_problem(cfg, shapely.get_coordinates(tile.exterior)[:-1] / cfg.MM_TO_M, bed_w, bed_d, tower)
+        return tile_problem(cfg, shapely.get_coordinates(tile.exterior)[:-1] / cfg.MM_TO_M, bed_w, bed_d, tower, no_go)
     return problem
 
 
@@ -576,19 +637,27 @@ def _check_fit(cfg, grid, ocean):
     return fits, why
 
 
-def tile_problem(cfg, hull_mm, bed_w, bed_d, tower):
-    """What keeps a tile with this outline from being printed, empty if nothing does; the same rules as for its plate."""
+def tile_problem(cfg, hull_mm, bed_w, bed_d, tower, no_go=None):
+    """What keeps a tile with this outline from being printed, empty if nothing does; the same rules as for its plate.
+    no_go: the part of the plate the printer keeps for itself (template_exclude)."""
     hull = hull_mm - hull_mm.mean(axis=0)
     zw, zd = cfg.DUAL_W_MM, cfg.DUAL_D_MM
     ang, mx, my, fits = best_plate_angle(hull, zw, zd, balance=cfg.ROTATE_FOR_BALANCE, min_gain=cfg.ROTATE_MIN_GAIN_MM)
     x0, y0, x1, y1 = _rot_bounds(hull, ang)
     if not fits:
         return f"{x1 - x0:.0f} x {y1 - y0:.0f} mm at its best turn, more than the {zw:g} x {zd:g} mm the printer can do"
-    if tower is None:
+    no_go = Polygon() if no_go is None else no_go
+    if tower is None and no_go.is_empty:
         return ""
     c, s = _rot_cs(ang)
     x, y = c * hull[:, 0] - s * hull[:, 1], s * hull[:, 0] + c * hull[:, 1]
     on_plate = shapely.convex_hull(shapely.multipoints(np.column_stack([x + sum(dual_zone_x(cfg, bed_w)) / 2 - (x0 + x1) / 2, y + bed_d / 2 - (y0 + y1) / 2])))
+    shift = clear_shift([on_plate], no_go, zone_limits(cfg, bed_w, bed_d), cfg.TILE_SHIFT_STEP_MM)
+    if shift is None:
+        return f"{x1 - x0:.0f} x {y1 - y0:.0f} mm at its best turn: always on the corner of the plate the printer keeps for itself"
+    on_plate = affinity.translate(on_plate, *shift)
+    if tower is None:
+        return ""
     w, d, brim = tower
-    clear = find_prime_tower_spot(cfg, [on_plate], bed_w, bed_d, w, d, brim + cfg.PRIME_TOWER_GAP_MM, movable={0})[4]
+    clear = find_prime_tower_spot(cfg, [on_plate], bed_w, bed_d, w, d, brim + cfg.PRIME_TOWER_GAP_MM, movable={0}, no_go=no_go)[4]
     return "" if clear else f"{x1 - x0:.0f} x {y1 - y0:.0f} mm at its best turn: fits, but leaves no room for the prime tower"

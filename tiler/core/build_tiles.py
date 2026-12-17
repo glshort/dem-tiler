@@ -1255,9 +1255,9 @@ def _item_tf(r, ox, oy, dx, dy):
             f"{ox + px - mnx:.4f} {oy + py - mny:.4f} {-lo[2]:.4f}")
 
 
-def find_prime_tower_spot(cfg, footprints, bed_w, bed_d, label, w, d, clearance, quiet=False, movable=()):
+def find_prime_tower_spot(cfg, footprints, bed_w, bed_d, label, w, d, clearance, quiet=False, movable=(), no_go=None):
     """(x, y, dx, dy), see layout.find_prime_tower_spot; says so if a tile has to move or nothing is clear."""
-    x, y, dx, dy, clear = layout.find_prime_tower_spot(cfg, footprints, bed_w, bed_d, w, d, clearance, movable)
+    x, y, dx, dy, clear = layout.find_prime_tower_spot(cfg, footprints, bed_w, bed_d, w, d, clearance, movable, no_go)
     if not quiet and (dx, dy) != (0.0, 0.0):
         detail(f"  {label}: tile shifted {dx:+.1f}, {dy:+.1f} mm to make room for the prime tower")
     if not quiet and not clear:
@@ -1281,6 +1281,7 @@ def write_bambu_project(cfg, path, plates, bed_w, bed_d, template=None, profile=
     tower_size = tower_box(cfg, tpl) if tower else None
     tower_on = tower_size is not None
     tower_w, tower_d, tower_brim = tower_size or (None, None, None)
+    no_go = layout.template_exclude(tpl)               # X1 / P1: a corner of the plate the printer keeps for itself
     if tower and cfg.PRIME_TOWER_AUTOPLACE and tpl and not tower_on:
         detail("  prime tower is disabled in the template: positions left as in the template")
     if profile and cfg.VARIABLE_LAYER_HEIGHT and tpl:      # the layer profile must stay inside the template's layer-height limits
@@ -1393,10 +1394,20 @@ def write_bambu_project(cfg, path, plates, bed_w, bed_d, template=None, profile=
                                 f'   <metadata key="instance_id" value="0"/>\n'
                                 f'   <metadata key="identify_id" value="{1000 + oid}"/>\n  </model_instance>')
                     del V, F, inlay
+                if not no_go.is_empty and fp:          # everything on the plate slides together, the least it takes
+                    shift = layout.clear_shift(fp, no_go, layout.zone_limits(cfg, bed_w, bed_d, tiles=has_tile), cfg.TILE_SHIFT_STEP_MM)
+                    if shift is None:
+                        warn(f"plate {plate['name']}: no room beside the corner of the plate the printer keeps for itself; Studio will ask to move it")
+                    elif shift != (0.0, 0.0):
+                        detail(f"  {plate['name']}: shifted {shift[0]:+.1f}, {shift[1]:+.1f} mm, off the corner of the plate the printer keeps for itself")
+                        fp = [translate(f, *shift) for f in fp]
+                        for r in recs:
+                            r["px"], r["py"] = r["px"] + shift[0], r["py"] + shift[1]
+                            builds[r["bi"]] = f'<item objectid="{r["oid"]}" printable="1" transform="{_item_tf(r, ox, oy, 0.0, 0.0)}"/>'
                 if tower_on:
                     tx, ty, sdx, sdy = find_prime_tower_spot(cfg, fp, bed_w, bed_d, plate["name"], tower_w, tower_d,
                                                              tower_brim + cfg.PRIME_TOWER_GAP_MM, quiet=not has_tile,
-                                                             movable={r["fi"] for r in recs if r["tile"]})
+                                                             movable={r["fi"] for r in recs if r["tile"]}, no_go=no_go)
                     tower_xy.append((tx, ty))
                     if sdx or sdy:                    # slide the tiles; the tower spot was chosen for the shifted position
                         for r in recs:
@@ -2250,7 +2261,8 @@ def plate_fit_signature(cfg):
     tpl = cfg.BAMBU_TEMPLATE_3MF if cfg.BAMBU_TEMPLATE_3MF and os.path.exists(cfg.BAMBU_TEMPLATE_3MF) else None
     return repr(("plate-fit-v2-any-angle", file_bytes_id(tpl) if tpl else None, cfg.BAMBU_APP_VERSION, cfg.BED_W_MM, cfg.BED_D_MM,
                  cfg.DUAL_W_MM, cfg.DUAL_D_MM, cfg.DUAL_X_MM, cfg.PRIME_TOWER_AUTOPLACE, cfg.PRIME_TOWER_DEPTH_MM, cfg.PRIME_TOWER_GAP_MM, cfg.PRIME_TOWER_CORNER,
-                 cfg.TILE_SHIFT_FOR_TOWER, cfg.TILE_SHIFT_STEP_MM, cfg.ROTATE_FOR_BALANCE, cfg.ROTATE_MIN_GAIN_MM, cfg.PLATE_MARGIN_MM))
+                 cfg.TILE_SHIFT_FOR_TOWER, cfg.TILE_SHIFT_STEP_MM, cfg.ROTATE_FOR_BALANCE, cfg.ROTATE_MIN_GAIN_MM, cfg.PLATE_MARGIN_MM)
+                + layout.exclude_tag(parse_template_settings(read_template_raw(cfg))))
 
 
 def _need_connectors(cfg):
@@ -2321,7 +2333,7 @@ def layout_signature(cfg):
         cfg.SIMPLIFY_MM, cfg.BULLNOSE_ENABLED, cfg.BASE_MM, cfg.DOVETAIL_CLEARANCE_MM,
         cfg.MARKS_ENABLED, cfg.TILE_ID_FIELD, cfg.ID_TEXT_HEIGHT_MM, cfg.ARROW_LENGTH_MM, cfg.ARROW_WIDTH_MM, cfg.MARK_EDGE_MARGIN_MM, cfg.MARK_GAP_MM,
         cfg.MARK_SCALES, cfg.MARK_SEARCH_STEP_MM, cfg.BED_W_MM, cfg.BED_D_MM, cfg.PLATE_MARGIN_MM, cfg.KEYS_SPACING_MM,
-        cfg.BAMBU_APP_VERSION)).encode("utf-8", "replace")).hexdigest()
+        cfg.BAMBU_APP_VERSION) + layout.exclude_tag(parse_template_settings(read_template_raw(cfg, tpl)))).encode("utf-8", "replace")).hexdigest()
 
 
 def keys_files(cfg):
@@ -2341,7 +2353,7 @@ def keys_signature(cfg):
     return hashlib.sha256(repr((
         "keys-v1", {k: vector_id(p) for k, p in keys_files(cfg).items()}, file_bytes_id(tpl) if tpl and os.path.exists(tpl) else None, cfg.DOVETAIL_HEIGHT_MM,
         cfg.DOVETAIL_HEIGHT_CLEARANCE_MM, cfg.SCALE, cfg.CRS.to_wkt(), cfg.BED_W_MM, cfg.BED_D_MM, cfg.PLATE_MARGIN_MM, cfg.KEYS_SPACING_MM,
-        cfg.BAMBU_SEA_FILAMENT, cfg.BAMBU_APP_VERSION)).encode("utf-8", "replace")).hexdigest()
+        cfg.BAMBU_SEA_FILAMENT, cfg.BAMBU_APP_VERSION) + layout.exclude_tag(parse_template_settings(read_template_raw(cfg)))).encode("utf-8", "replace")).hexdigest()
 
 
 def _keys_status(cfg, record):
@@ -2607,7 +2619,13 @@ def keys_on_plates(cfg):
     for thick, groups, template in sets:
         if groups:
             bed_w, bed_d, plates = _plates_of_keys(cfg, groups, template)
-            out.append((bed_w, bed_d, thick, [list(outlines(p)) for p in plates]))
+            no_go = layout.template_exclude(parse_template_settings(read_template_raw(cfg, template)))
+            shown = []
+            for p in plates:
+                keys = list(outlines(p))
+                shift = layout.clear_shift([shapely.convex_hull(k) for k in keys], no_go, (0.0, 0.0, bed_w, bed_d), cfg.TILE_SHIFT_STEP_MM)
+                shown.append([translate(k, *shift) for k in keys] if shift and shift != (0.0, 0.0) else keys)    # as write_bambu_project puts them
+            out.append((bed_w, bed_d, thick, shown))
     return out
 
 
