@@ -116,7 +116,8 @@ class NewProjectDialog(QDialog):
             here = us_states.bytes_here(states, sea > 0)
             left = max(0, us_states.download_bytes(states, sea > 0) - here)
             self.about.setText(f"{len(states)} picked. " + (f"About {size_text(left)} to download" if left else "Nothing to download")
-                               + (f" ({size_text(here)} more is here already)" if here and left else "") + f", scale about 1 : {scale:,.0f}. "
+                               + (f" ({size_text(here)} more is here already)" if here and left else "")
+                               + f" besides the heights, which depend on the scale (about 1 : {scale:,.0f}). "
                                + (f"The map ends {sea:g} mm off the coast, and elsewhere at the outline." if sea else "The map ends at the outline."))
         else:
             self.about.setText("Tick one or more. The lower 48 and DC are here: the land cover used ends there.")

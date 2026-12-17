@@ -34,6 +34,7 @@ STAGE_ORDER = ("ocean_border", "land_mask", "unmapped", "dem_collect", "dem", "a
 # what a new project starts with besides the defaults: the prep stages write these files, so their names are known
 NEW_PROJECT_VALUES = {"DEM_PATH": "interim/dem.tif", "LAND_MASK_PATH": "interim/land_mask.gpkg"}
 MADE_UNLESS_GIVEN = ("ocean_border", "tile_grid")     # stages a project starts with as long as it has no file of its own
+NEW_PROJECT_STAGES = ("dem_collect",)                # and these, in new projects: heights picked from the scale
 
 _RESERVED = {"con", "prn", "aux", "nul", *(f"{p}{i}" for p in ("com", "lpt") for i in range(1, 10))}
 
@@ -129,6 +130,8 @@ class Project:
             project.set(key, value)
         project.set("OUTPUT_FOLDER", project.default_output)
         project.add_missing_stages()
+        for stage in NEW_PROJECT_STAGES:
+            project.add_stage(stage)
         project.save()
         return project
 

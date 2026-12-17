@@ -16,7 +16,6 @@ from tiler.ui.project import ROOT, ProjectError
 OUTLINES = "outlines/us_states/cb_2023_us_state_500k.zip"
 RIVERS = "water/hydrorivers/HydroRIVERS_v10_na_shp.zip"
 COUNTRIES = "outlines/natural_earth/ne_10m_admin_0_countries_lakes.zip"
-HEIGHTS = "elevation/usgs_3dep_1arcsec"
 LAND_COVER = "land_cover/nlcd_2021"
 RIVER_MM2 = 630                    # rivers drawn as lines: those that drain at least this much on the print (judged on Iowa: 2,000 km2 at 1 : 1.78 million)
 NLCD = ("https://www.mrlc.gov/geoserver/mrlc_download/wcs?service=WCS&version=2.0.1&request=GetCoverage&coverageId=mrlc_download__NLCD_2021_Land_Cover_L48"
@@ -64,11 +63,7 @@ common), followed by `- key: value` lines:
 - licence: public domain (US government)
 - varies: made by the service on request: the same request may not give the same bytes
 
-## elevation/usgs_3dep_1arcsec/
-- page: https://apps.nationalmap.gov/downloader/ (Elevation Products (3DEP), 1 arc-second DEM, current)
-- what: USGS 3DEP 1 arc-second DEM (about 30 m), 1 x 1 degree tiles
-- used by: DEM_SOURCES
-- licence: public domain (US government)
+Heights are not listed here: the stage "Collect source DEMs" picks them to suit the print's scale (`interim/dem_plan.json` says which).
 """
 
 COUNTRIES_BYTES = 5_103_737
@@ -114,8 +109,9 @@ def _square_bytes():
 
 
 def download_bytes(states, sea=False):
-    dem, nlcd = _pieces(states)
-    return (FIXED_BYTES + (COUNTRIES_BYTES if sea else 0) + sum(data()["dem_bytes"][t] for t in dem) + len(nlcd) * _square_bytes()
+    """Without the heights: the stage Collect source DEMs picks those from the scale."""
+    _, nlcd = _pieces(states)
+    return (FIXED_BYTES + (COUNTRIES_BYTES if sea else 0) + len(nlcd) * _square_bytes()
             + sum(data()["states"][s]["water_bytes"] for s in states))
 
 
@@ -154,11 +150,9 @@ def smallest_river_km2(scale):
 
 def sources_list(name, states, sea=False):
     """The text of SOURCES.md. sea: with what a strip of sea needs."""
-    dem, nlcd = _pieces(states)
+    _, nlcd = _pieces(states)
     cell, offset = data()["nlcd_cell"], data()["nlcd_offset"]
     out = [HEAD.format(name=name, states=in_words(states))] + ([COUNTRIES_ENTRY] if sea else [])
-    for t in dem:
-        out.append(f"## {HEIGHTS}/USGS_1_{t}.tif\n- url: {USGS}/Elevation/1/TIFF/current/{t}/USGS_1_{t}.tif\n- about: {data()['dem_bytes'][t]}\n")
     for i, j in nlcd:
         x, y = i * cell + offset, j * cell + offset
         out.append(f"## {LAND_COVER}/nlcd_2021_{i}_{j}.tif\n- url: {NLCD.format(x, x + cell, y, y + cell)}\n- about: {_square_bytes()}\n")
@@ -196,7 +190,6 @@ def fill(project, states, print_mm, sea_mm=0):
     if sea_mm:
         prep("ocean_border", OCEAN_SEA_MM=float(sea_mm), OCEAN_NEIGHBOURS=source(COUNTRIES), OCEAN_NEIGHBOURS_WHERE="ADM0_A3 <> 'USA'")
     prep("land_mask", LAND_SOURCE=source(OUTLINES), LAND_WHERE=f"STUSPS IN ({codes})")
-    prep("dem", DEM_SOURCES=[source(HEIGHTS)])
     prep("all_veg", ALL_VEG_SOURCE=source(LAND_COVER), ALL_VEG_CLASSES=[52, 71, 95])
     prep("forest", FOREST_SOURCE=source(LAND_COVER))
     prep("crops", CROPS_SOURCE=source(LAND_COVER))

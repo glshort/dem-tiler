@@ -32,7 +32,7 @@ def test_every_state(tmp_path):
     for code, name in us_states.names().items():
         datasets = fetch.parse(us_states.sources_list("x", [code]))
         files = [f for ds in datasets for f in ds.files]
-        assert len(files) > 4 and not any(f.by_hand for f in files), name
+        assert len(files) >= 4 and not any(f.by_hand for f in files), name
         assert sum(f.about_size for f in files) == us_states.download_bytes([code]), name
         west, south, east, north = us_states.data()["states"][code]["bounds"]
         dem = us_states.data()["states"][code]["dem"]
@@ -44,7 +44,7 @@ def test_every_state(tmp_path):
     for key in ("LAND_SOURCE", "ALL_VEG_SOURCE", "CROPS_SOURCE", "FOREST_SOURCE", "WATER_SOURCE", "WATER_LINES_SOURCE"):
         assert Path(C[key]).relative_to(tmp_path / "sources").as_posix() in {p.rstrip("/") for p in listed}, key
         assert fetch.not_there(project.folder, C[key]), key                           # so the stages say what to do
-    assert fetch.not_there(project.folder, C["DEM_SOURCES"][0]) and not project.modified
+    assert C["DEM_SOURCES"] == [] and C["DEM_KIND"] == "automatic" and not project.modified     # heights from the stage Collect source DEMs
 
 
 def test_iowa_as_made_by_hand():
@@ -73,7 +73,7 @@ def test_sizes_are_written_down_after_the_first_download(tmp_path):
     text = us_states.sources_list("x", ["DC"])
     for newline in ("\n", "\r\n"):
         (tmp_path / "SOURCES.md").write_bytes(text.replace("\n", newline).encode())
-        path = next(f.path for ds in fetch.read(tmp_path) for f in ds.files if f.path.startswith(us_states.HEIGHTS))
+        path = next(f.path for ds in fetch.read(tmp_path) for f in ds.files if f.path.startswith("water/nhd/"))
         fetch.record(tmp_path, path, 123, "ab" * 32)
         files = {f.path: f for ds in fetch.read(tmp_path) for f in ds.files}
         assert files[path].size == 123 and files[path].sha256 == "ab" * 32 and "about" not in files[path].info and files[path].info["url"]
