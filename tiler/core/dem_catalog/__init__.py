@@ -90,29 +90,36 @@ def sources():
 def choose(target_m, kind, catalogue=None):
     """The sources to use, in order of priority: those of the kind asked for that are fine enough, the coarsest first (smaller downloads, and
     still fine enough; each one fills what the ones before leave), then the coarsest world-wide one that is fine enough behind them, or the
-    finest there is, with a warning. Returns ([Source], [warnings])."""
+    finest there is, with a warning. Returns ([Source], [(name of the source a warning is about, its text)])."""
     catalogue = catalogue if catalogue is not None else sources()
     fine = sorted((s for s in catalogue if s.cell_m <= target_m), key=lambda s: -s.cell_m)
-    picked = []
+    picked, warnings = [], []
     for s in (s for s in fine if s.kind == kind):
         picked.append(s)
         if s.world:                                        # covers everything: nothing after it would be used
             return picked, []
+    of_kind = sorted((s for s in catalogue if s.kind == kind), key=lambda s: (s.cell_m, s.world))
+    if not picked and of_kind:                             # none is fine enough: the finest there is
+        picked = of_kind[:1]
+        warnings.append((picked[0].name, f"no {kind} source has cells of {target_m:g} m or less: {picked[0].label} ({picked[0].cell_m:g} m) is the finest; "
+                        f"the print will be no sharper than that"))
+        if picked[0].world:
+            return picked, warnings
     fill = [s for s in fine if s.world][:1]
-    warnings = []
     if not fill:
         fill = sorted((s for s in catalogue if s.world), key=lambda s: s.cell_m)[:1]
         if fill:
-            warnings.append(f"no source that covers the whole world has cells of {target_m:g} m or less: {fill[0].label} ({fill[0].cell_m:g} m) "
-                            f"is the finest, where nothing finer covers the map; the print will be no sharper than that there")
+            warnings.append((fill[0].name, f"no source that covers the whole world has cells of {target_m:g} m or less: {fill[0].label} ({fill[0].cell_m:g} m) "
+                            f"is the finest, where nothing finer covers the map; the print will be no sharper than that there"))
     return picked + fill, warnings
 
 
-def plan(lon, lat, target_m, kind, say=print, catalogue=None):
-    """What to download for an area (points in longitude and latitude, see area_points): a dict for the plan file.
-    Sources that have no tile in the area are left out."""
+def plan(points, target_m, kind, say=print, catalogue=None):
+    """What to download for an area: a dict for the plan file. points(spacing) -> longitudes and latitudes that cover it (see area_points), or
+    those two arrays. Sources that have no tile in the area are left out."""
     chosen, warnings = choose(target_m, kind, catalogue)
-    out = {"version": VERSION, "kind": kind, "target_m": round(target_m, 3), "sources": [], "tiles": [], "warnings": warnings}
+    lon, lat = points(min(s.spacing_m for s in chosen)) if callable(points) else points
+    out = {"version": VERSION, "kind": kind, "target_m": round(target_m, 3), "sources": [], "tiles": [], "warnings": []}
     left = np.ones(len(lon), bool)                          # points no source before has covered
     for s in chosen:
         if not left.any():
@@ -127,6 +134,7 @@ def plan(lon, lat, target_m, kind, say=print, catalogue=None):
             left &= ~(mine & covered(tiles, lon, lat))
         out["sources"].append(s.about())
         out["tiles"] += [{"path": t.path, "url": t.url, "size": t.size, "source": s.name} for t in tiles]
+        out["warnings"] += [text for name, text in warnings if name == s.name]
     return out
 
 

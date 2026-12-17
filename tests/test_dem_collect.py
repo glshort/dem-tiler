@@ -26,7 +26,7 @@ CATALOGUE = [source("glo90", 90, SURFACE, True), source("glo30", 30, SURFACE, Tr
 
 def names(target, kind):
     picked, warnings = dem_catalog.choose(target, kind, CATALOGUE)
-    return [s.name for s in picked], warnings
+    return [s.name for s in picked], [text for _, text in warnings]
 
 
 def test_the_rule():
@@ -36,7 +36,8 @@ def test_the_rule():
     assert names(20, SURFACE)[0] == ["ifsar5", "glo30"]                    # where it has none, the finest world one fills, with a warning
     picked, warnings = names(20, BARE)                                     # no world one is fine enough: the finest fills, with a warning
     assert picked == ["ned10", "lidar1", "glo30"] and "glo30 (30 m) is the finest, where nothing finer covers the map" in warnings[0]
-    assert names(3, SURFACE)[0] == ["glo30"] and "GLO" not in names(3, SURFACE)[1][0] and "30 m" in names(3, SURFACE)[1][0]
+    assert names(3, SURFACE)[0] == ["ifsar5", "glo30"] and "ifsar5 (5 m) is the finest" in names(3, SURFACE)[1][0]   # none fine enough: the finest
+    assert names(0.5, BARE)[0] == ["lidar1", "glo30"] and "lidar1 (1 m) is the finest" in names(0.5, BARE)[1][0]
     assert dem_catalog.automatic_kind(700_000) == BARE and dem_catalog.automatic_kind(800_000) == SURFACE
 
 
@@ -57,21 +58,35 @@ def test_each_source_covers_what_it_can():
     lon, lat = np.repeat([-95.5, -94.5, -93.5, -92.5], 10), np.repeat([41.5, 41.5, 41.5, 49.5], 10)
     ned = Fake("ned", 30, BARE, has={(41, -96): 50, (41, -95): 48, (41, -94): 5})
     glo = Fake("glo", 30, SURFACE, world=True, has={c: 40 for c in [(41, -96), (41, -95), (41, -94), (49, -93)]})
-    plan = dem_catalog.plan(lon, lat, 50, BARE, catalogue=[ned, glo], say=lambda *a: None)
+    plan = dem_catalog.plan((lon, lat), 50, BARE, catalogue=[ned, glo], say=lambda *a: None)
     assert [s["name"] for s in plan["sources"]] == ["ned", "glo"] and glo.asked == {(41, -94), (49, -93)}
     assert [t["path"] for t in plan["tiles"]] == ["elevation/ned/(41, -96).tif", "elevation/ned/(41, -95).tif", "elevation/ned/(41, -94).tif",
                                                   "elevation/glo/(41, -94).tif", "elevation/glo/(49, -93).tif"]
     glo.asked = set()
-    assert [s["name"] for s in dem_catalog.plan(lon, lat, 50, SURFACE, catalogue=[ned, glo], say=lambda *a: None)["sources"]] == ["glo"]
+    assert [s["name"] for s in dem_catalog.plan((lon, lat), 50, SURFACE, catalogue=[ned, glo], say=lambda *a: None)["sources"]] == ["glo"]
 
 
 def test_copernicus_names():
     glo90, glo30 = copernicus.SOURCES
     assert glo90.tile_name(59, -134) == "Copernicus_DSM_COG_30_N59_00_W134_00_DEM"
     assert glo30.tile_name(-1, 5) == "Copernicus_DSM_COG_10_S01_00_E005_00_DEM"
-    one, third = usgs.SOURCES
+    one, third, *_ = usgs.SOURCES
     assert one.tile_name(41, -92) == "n42w092" and third.code == "13" and one.folder == "elevation/usgs_3dep_1arcsec/"
     assert list(one.covers(np.array([-93.0, 10.0, 179.0]), np.array([42.0, 50.0, 52.0]))) == [True, False, True]
+
+
+def test_overlapping_survey_projects(monkeypatch):
+    """The newest tile first; an older one only where the newer ones leave points; a surface model never."""
+    lidar = usgs.SOURCES[3]
+
+    def item(title, date, x0, x1):
+        return {"title": title, "publicationDate": date, "downloadURL": f"https://x/{title.replace(' ', '_')}.tif", "sizeInBytes": 9,
+                "boundingBox": {"minX": x0, "maxX": x1, "minY": 41.0, "maxY": 42.0}}
+    found = [item("old west", "2012-01-01", -94.0, -93.5), item("new", "2020-01-01", -93.8, -93.0), item("old east", "2012-01-01", -93.5, -93.0),
+             item("new DSM", "2021-01-01", -94.0, -93.0)]
+    monkeypatch.setattr(lidar, "listed", lambda south, west: found)
+    lon, lat = np.linspace(-93.95, -93.05, 10), np.full(10, 41.5)
+    assert [t.path.rsplit("/", 1)[1] for t in lidar.tiles(lon, lat, say=lambda *a: None)] == ["new.tif", "old_west.tif"]
     lon, lat = np.array([179.5, -179.5, -0.2]), np.array([51.2, 51.7, -0.5])
     assert dem_catalog.degree_cells(lon, lat) == {(51, 179), (51, -180), (-1, -1)}
 

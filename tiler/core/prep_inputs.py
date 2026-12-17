@@ -1109,13 +1109,16 @@ def stage_collect(C, force):
         kind, why = dem_kind(C)
         target, margin = C["DEM_RES_M"] / dem_catalog.FINER, C["DEM_RES_M"] * dem_catalog.MARGIN_CELLS
         info(f"Collect source DEMs: {kind} ({why}), cells of {target:g} m or less (half the DEM's {C['DEM_RES_M']:g} m)")
-        with step("Finding the land"):
+        with step("Reading the land"):
             parts = [g for p in dem_masks(C) for g in gpd.read_file(p).to_crs(C["CRS"]).geometry.values if g is not None]
-            spacing = min(s.spacing_m for s in dem_catalog.sources())
-            lon, lat = dem_catalog.area_points(parts, C["CRS"], spacing, margin, ocean_border(C).buffer(margin))
-        if not len(lon):
-            raise SystemExit("Collect source DEMs: there is no land inside the ocean border")
-        found = dem_catalog.plan(lon, lat, target, kind, info)
+            within = ocean_border(C).buffer(margin)
+
+        def points(spacing):
+            lon, lat = dem_catalog.area_points(parts, C["CRS"], spacing, margin, within)
+            if not len(lon):
+                raise SystemExit("Collect source DEMs: there is no land inside the ocean border")
+            return lon, lat
+        found = dem_catalog.plan(points, target, kind, info)
         for w in found["warnings"]:
             warn(w)
         if not found["tiles"]:
