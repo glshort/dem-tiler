@@ -27,7 +27,7 @@ BIGGEST = tile_preview.MAX_PIXELS ** 2 * 6         # bytes of the biggest there 
 NOT_READ = {"VERT_EXAG", "N_WORKERS", "BAMBU_TEMPLATE_3MF", "OUTPUT_FOLDER", "MARKS_ENABLED", "TEMPLATES_HEIGHT_MM", "OVERHANG_PATH", "TEMPLATES_BAMBU_TEMPLATE_3MF", *tile_preview.MATERIALS}
 # Of those, what counts for the layout (number and arrow are cut through it) and the keys of the connectors (the templates have the size of the plates)
 READ_FOR = {LAYOUT: {"OVERHANG_PATH", "MARKS_ENABLED"}, KEYS: {"OVERHANG_PATH", "BAMBU_TEMPLATE_3MF", "TEMPLATES_BAMBU_TEMPLATE_3MF"}}
-NOT_SAVED_YET = {"BULLNOSE_ENABLED": True, "MARKS_ENABLED": False}         # {setting that counts as it is in the window, saved or not: what it is when left out}
+NOT_SAVED_YET = {"BULLNOSE_ENABLED": True, "MARKS_ENABLED": False, "HEIGHTS_FROM_LOWEST_LAND": False}         # {setting that counts as it is in the window, saved or not: what it is when left out}
 BACKGROUND = "#dcdcdc"             # not white, like glaciers and paper-white filament
 
 

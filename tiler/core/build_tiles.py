@@ -853,6 +853,14 @@ def boolean_chain(verts, faces, prism, cutters, pre_cuts=(), flat_fill=None):
     return res, note
 
 
+def height_shift(cfg):
+    """Metres every land height is lowered by: 0 with heights from sea level; with HEIGHTS_FROM_LOWEST_LAND, so far that the lowest land of the
+    whole map (not of the tile) sits at MIN_LAND_ELEV_M. The sea stays at 0 m."""
+    if not cfg.HEIGHTS_FROM_LOWEST_LAND or not cfg.DEM_PATH:
+        return 0.0
+    return relief.shift(cfg.DEM_PATH, cfg.SEA_THRESHOLD_M, cfg.MIN_LAND_ELEV_M)
+
+
 def read_dem_lattice(cfg, src, minx, miny, maxx, maxy):
     """Read the DEM on a lattice aligned to the DEM's own pixel grid (identical for every tile,
     so neighbouring tiles match at shared edges) and block-average STEP x STEP pixels."""
@@ -874,6 +882,8 @@ def read_dem_lattice(cfg, src, minx, miny, maxx, maxy):
     valid = (z != cfg.NODATA) & np.isfinite(z)
     if src.nodata is not None and np.isfinite(src.nodata):
         valid &= (z != np.float32(src.nodata))
+    if down := height_shift(cfg):                          # heights from the map's lowest land: the same for every tile, so seams meet
+        z = np.where(valid & (z > cfg.SEA_THRESHOLD_M), z - np.float32(down), z).astype(np.float32)
 
     nr, nc = z.shape[0] // cfg.STEP, z.shape[1] // cfg.STEP
     zb = np.where(valid, z, 0.0).reshape(nr, cfg.STEP, nc, cfg.STEP)
@@ -2305,6 +2315,8 @@ def tile_signature(cfg):
                 cfg.MAX_MERGE_CELLS, cfg.BAMBU_SEA_FILAMENT, cfg.VARIABLE_LAYER_HEIGHT, input_ids(cfg))
     if cfg.BOWTIES_PATH:
         parts += ("bowties-v1", cfg.DOVETAIL_HEIGHT_MM, cfg.DOVETAIL_CLEARANCE_MM)
+    if cfg.HEIGHTS_FROM_LOWEST_LAND:                       # only then: tiles from sea level keep their signature
+        parts += ("from-lowest-land-v1",)
     if cfg.CROPS_PATH:                                     # only then: tiles without cropland keep their signature
         parts += ("crops-paint-v1", cfg.CROPS_FILAMENT)
     if _edge_grows_past_cells(cfg):                        # only then do the tiles differ from those of earlier versions
@@ -3039,7 +3051,7 @@ def main(argv=None):
     cfg = load_config(Path(a.config).resolve(), **({"N_WORKERS": a.workers} if a.workers else {}))
     if a.status:
         tiles, problem = tile_status(cfg)
-        found = relief.suggest(cfg.DEM_PATH, cfg.SCALE)
+        found = relief.suggest(cfg.DEM_PATH, cfg.SCALE, cfg.HEIGHTS_FROM_LOWEST_LAND)
         tell(event="status", tiles=[t._asdict() for t in tiles], problem=problem, heights=found and {"factor": found.factor, "text": found.text})
         for t in tiles:
             info(f"{t.tag}: {t.text}")

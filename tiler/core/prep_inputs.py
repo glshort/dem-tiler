@@ -1452,7 +1452,7 @@ def stage_dem(C, force):
              f"DEM_FILL_MAX_DIST_KM from any data (see the still_empty layer in {dbg.name}); add a source that covers them "
              f"or raise DEM_FILL_MAX_DIST_KM")
     stage_done(C, "dem", plan)
-    if found := relief.suggest(out, C["SCALE"]):
+    if found := relief.suggest(out, C["SCALE"], bool(C["BUILD"].get("HEIGHTS_FROM_LOWEST_LAND"))):
         info(f"  suggested VERT_EXAG: {found.text} (project.toml has {C['BUILD'].get('VERT_EXAG')})")
 
 

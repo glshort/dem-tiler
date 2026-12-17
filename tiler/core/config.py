@@ -37,7 +37,7 @@ OPTIONAL_KEYS = (                  # may be omitted in the file -> None (or the 
     "SURFACE_ICE_PATH", "LAND_MASK_PATH", "SURFACE_WATER_PATH", "SURFACE_WATER_FILAMENT", "PAINT_LEAF_MM", "PAINT_MAX_DEPTH",
     "SURFACE_WATER_MIN_WIDTH_MM", "BULLNOSE_ENABLED", "UNMAPPED_PATH", "UNMAPPED_FILAMENT", "SURFACE_ICE_FILAMENT",
     "ALL_VEG_PATH", "ALL_VEG_FILAMENT", "FOREST_PATH", "FOREST_FILAMENT", "CROPS_PATH", "CROPS_FILAMENT", "WALL_COLOR_DEPTH_MM",
-    "TARGET_PRINTER", "DUAL_X_MM", "OVERHANG_PATH", "BOWTIES_PATH", *UNUSED_KEYS,
+    "TARGET_PRINTER", "DUAL_X_MM", "OVERHANG_PATH", "BOWTIES_PATH", "HEIGHTS_FROM_LOWEST_LAND", *UNUSED_KEYS,
 )
 PATH_KEYS = (                      # relative paths are resolved against the config file's folder
     "DEM_PATH", "GRID_PATH", "OCEAN_PATH", "OVERHANG_PATH", "OUTPUT_FOLDER", "BAMBU_TEMPLATE_3MF",
@@ -126,7 +126,8 @@ def _fill_defaults(v):
             ("SURFACE_WATER_FILAMENT", v["BAMBU_SEA_FILAMENT"]),   # lakes and rivers default to the sea colour
             ("WALL_COLOR_DEPTH_MM", 0.4),                          # the top colour runs this far down vertical walls (5 x 0.08 mm land layers); 0 = off
             ("UNMAPPED_FILAMENT", v["LAND_BASE_FILAMENT"]),        # unmapped land colour: stone
-            ("BULLNOSE_ENABLED", True)):
+            ("BULLNOSE_ENABLED", True),
+            ("HEIGHTS_FROM_LOWEST_LAND", False)):                  # heights count from sea level
         if v[key] is None:
             v[key] = default
 
@@ -179,8 +180,9 @@ def _check(v):
             raise SystemExit(f"config: MODIFIER_ABOVE_SEA_MM ({v['MODIFIER_ABOVE_SEA_MM']:g}) must be above 0 and below {hi:g}: Studio slices "
                              f"each layer at its middle, so the lowest land's top layer (sliced at {hi:g} mm above sea level) must be "
                              f"inside the modifier.")
-    if not isinstance(v["BULLNOSE_ENABLED"], bool):
-        raise SystemExit("config: BULLNOSE_ENABLED must be true or false.")
+    for key in ("BULLNOSE_ENABLED", "HEIGHTS_FROM_LOWEST_LAND"):
+        if not isinstance(v[key], bool):
+            raise SystemExit(f"config: {key} must be true or false.")
     if not (isinstance(v["BULLNOSE_ROWS"], int) and 2 <= v["BULLNOSE_ROWS"] <= 40):
         raise SystemExit("config: BULLNOSE_ROWS must be a whole number from 2 to 40.")
     if v["LAND_MASK_PATH"] and not v["MIN_LAND_ELEV_M"] > v["SEA_THRESHOLD_M"]:
