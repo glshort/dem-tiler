@@ -12,7 +12,6 @@ from tiler.ui.generate_tab import GenerateTab
 from tiler.ui.new_project import NewProjectDialog
 from tiler.ui.prep_tab import PrepTab
 from tiler.ui.project import Project, ProjectError, list_projects
-from tiler.ui.project_tab import ProjectTab
 from tiler.ui.sources_tab import SourcesTab
 
 APP_NAME = "DEM Tiler"
@@ -42,13 +41,10 @@ class MainWindow(QMainWindow):
         column.addWidget(self.list, 1)
         column.addLayout(buttons)
 
-        self.project_tab = ProjectTab()
-        self.project_tab.changed.connect(self._update)
         self.app_tab = AppTab(self)
         self.app_tab.moved.connect(self._storage_changed)
         self.tabs = QTabWidget()
         self.tabs.addTab(self.start, "Projects")                    # this one or those of a project are there, see _show_tabs
-        self.tabs.addTab(self.project_tab, "Project")
         self.sources_tab = SourcesTab(self)                         # for all projects: last, with or without one
         self.prep_tab = PrepTab(self)
         self.prep_tab.changed.connect(self._update)
@@ -114,8 +110,6 @@ class MainWindow(QMainWindow):
             if states:
                 us_states.fill(project, states, print_mm, sea_mm)
             self._show_project(project)
-            if states:
-                self.tabs.setCurrentWidget(self.prep_tab)           # what to do next: its stages download what they need
         except (ProjectError, OSError) as e:
             self.error("The project can't be created", str(e))
 
@@ -171,16 +165,20 @@ class MainWindow(QMainWindow):
         """Those of a project, or the list of projects, with this one in front. It comes first: hiding the tab in front would open its neighbour."""
         self.tabs.setTabVisible(self.tabs.indexOf(first), True)
         self.tabs.setCurrentWidget(first)
-        for tab in (self.start, self.project_tab, self.prep_tab, self.generate_tab):
+        for tab in (self.start, self.prep_tab, self.generate_tab):
             self.tabs.setTabVisible(self.tabs.indexOf(tab), (tab is self.start) == (first is self.start))
 
     def _show_project(self, project):
+        """In the Prep tab, at Print and printer: what a new project needs first."""
         self.project = project
-        self.project_tab.show_project(project)
         self.prep_tab.show_project(project)
         self.generate_tab.show_project(project)
-        self._show_tabs(self.project_tab)
+        self._show_tabs(self.prep_tab)
         self._update()
+
+    def show_print_settings(self):
+        self.tabs.setCurrentWidget(self.prep_tab)
+        self.prep_tab.list.setCurrentItem(self.prep_tab.items["print"])
 
     def _update(self):
         self.setWindowTitle(f"{self.project.name}[*] - {APP_NAME}" if self.project else APP_NAME)

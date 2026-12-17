@@ -51,7 +51,7 @@ from tiler.core.coast import ease_coast
 from tiler.core import relief
 from tiler.core.outline import joined_outline, map_outline, with_sea
 from tiler.core.tile_grid import largest_tile_mm, make_grid
-from tiler.core.config import load_config as load_tiler_config, template_file
+from tiler.core.config import load_config as load_tiler_config, template_file, template_printer
 from tiler.core.layout import (EDGE_TOL_MM, Bowtie, bowtie_pockets, check_grid, exclude_tag, grid_clip_box, load_bowties, load_outline,
                                parse_template_settings, place_bowties, plate_check, read_template_raw, template_bed_size, tower_box)
 from tiler.core.mount_holes import place_holes
@@ -180,12 +180,8 @@ def load_config(path, **changes):
     for k in ("CRS", "OCEAN_PATH", "NODATA", "STEP", "PRINT_SIZE_MM", "PRINT_SIZE_AXIS", "NOZZLE_MM", "CELL_NOZZLE_RATIO"):
         if k not in b:
             raise SystemExit(f"{bc}: needs {k}")
-    for k in ("CRS", "OCEAN_PATH"):
-        if b[k] == "":
-            raise SystemExit(f"{k} is not set in {bc.name}")
-    C["CRS"] = parse_crs(b["CRS"])
-    C["CRS_WKT"] = C["CRS"].to_wkt()
-    C["RIO_CRS"] = RioCRS.from_wkt(C["CRS_WKT"])
+    if b["OCEAN_PATH"] == "":
+        raise SystemExit(f"OCEAN_PATH is not set in {bc.name}")
     C["NODATA"], C["STEP"] = float(b["NODATA"]), int(b["STEP"])
     C["OCEAN_PATH"] = str((bc.parent / b["OCEAN_PATH"]).resolve())
     C["BUILD"], C["FIXED_SCALE"], C["DEM_RES_SET"] = b, float(b["SCALE"]) if b.get("SCALE") else None, C["DEM_RES_M"]
@@ -193,18 +189,37 @@ def load_config(path, **changes):
     C["OCEAN_MADE"] = C["OCEAN_MARGIN_MM"] is not None and Path(C["OCEAN_PATH"]) == (Path(C["INTERIM_FOLDER"]) / "ocean_border.gpkg").resolve()
     if not C["OCEAN_MADE"] and not os.path.isfile(C["OCEAN_PATH"]):
         raise SystemExit(f"OCEAN_PATH not found: {C['OCEAN_PATH']}")
-    check_print_settings(b["PRINT_SIZE_MM"], b["PRINT_SIZE_AXIS"], b["NOZZLE_MM"], b["CELL_NOZZLE_RATIO"])
     for k in ("PRINT_SIZE_MM", "PRINT_SIZE_AXIS", "NOZZLE_MM", "CELL_NOZZLE_RATIO"):
         C[k] = b[k]
+    # what the stage Print and printer says is wrong; the other stages wait for it (not a stop here, so it shows as that stage's problem)
+    C["PRINT_PROBLEM"], C["CRS"] = print_problem(b), None
+    if not C["PRINT_PROBLEM"]:
+        C["CRS"] = parse_crs(b["CRS"])
+    C["CRS_WKT"] = C["CRS"] and C["CRS"].to_wkt()
+    C["RIO_CRS"] = C["CRS"] and RioCRS.from_wkt(C["CRS_WKT"])
     C["VERBOSE"] = bool(C["VERBOSE"])
     set_scale(C)
     return C
 
 
+def print_problem(b):
+    """What is wrong with the projection or the print settings of the tiler's config `b`, in words; "" if nothing."""
+    if b["CRS"] == "":
+        return "no projection picked yet"
+    if b["PRINT_SIZE_MM"] in ("", None) and not b.get("SCALE"):
+        return "no print size set yet"
+    try:
+        parse_crs(b["CRS"])
+        check_print_settings(b["PRINT_SIZE_MM"] or 1, b["PRINT_SIZE_AXIS"], b["NOZZLE_MM"], b["CELL_NOZZLE_RATIO"])
+    except SystemExit as e:
+        return str(e).removeprefix("config: ")
+    return ""
+
+
 def set_scale(C):
     """Work out what depends on the ocean border: the scale and the DEM's cell size. Both None as long as there is no border yet."""
     _OCEAN.clear()
-    if not os.path.isfile(C["OCEAN_PATH"]):
+    if C["PRINT_PROBLEM"] or not os.path.isfile(C["OCEAN_PATH"]):
         C["SCALE"] = C["SCALE_FROM"] = C["DEM_RES_M"] = C["RES_FROM"] = None
         _set_sizes(C)
         return
@@ -764,6 +779,66 @@ def apply_edits(C, key, geom):
 def edits_note(added, removed):
     return "" if added.is_empty and removed.is_empty else \
         f"; hand edits added {added.area / 1e6:,.3f} km2 and removed {removed.area / 1e6:,.3f} km2"
+
+
+# ---------------------------------------------------------------- first stage: print and printer
+PRINT_VERSION = "print-v1"
+_PRINT_KEYS = ("PRINT_SIZE_MM", "PRINT_SIZE_AXIS", "FIXED_SCALE", "NOZZLE_MM", "CELL_NOZZLE_RATIO", "CRS_WKT")
+_PRINTER_KEYS = ("TARGET_PRINTER", "BED_W_MM", "BED_D_MM", "DUAL_W_MM", "DUAL_D_MM", "DUAL_X_MM")
+
+
+def slicer_template(C):
+    """The Studio template the tiles get their settings from (see config.template_file); None = none."""
+    b = C["BUILD"]
+    return template_file("BAMBU_TEMPLATE_3MF", b.get("BAMBU_TEMPLATE_3MF"), Path(C["BUILD_CONFIG"]).parent, b.get("TARGET_PRINTER"))
+
+
+def plan_print(C, create=False):
+    """The projection, the print size, the printer and the slicer template, all set in the tiler's config. Nothing to wait for; a problem here
+    makes the other stages wait (load_config)."""
+    out = Path(C["INTERIM_FOLDER"]) / "print.json"
+    if C["PRINT_PROBLEM"]:
+        raise SystemExit(C["PRINT_PROBLEM"])
+    b, tpl = C["BUILD"], slicer_template(C)
+    if tpl is not None and not tpl.is_file():
+        raise SystemExit(f"the slicer template {tpl.name} is not there" + ("" if b.get("BAMBU_TEMPLATE_3MF") else
+                                                                         f": none comes with this app for the {b.get('TARGET_PRINTER')}"))
+    made_for, printer = tpl and template_printer(tpl), b.get("TARGET_PRINTER")
+    if made_for and printer and made_for != printer:
+        raise SystemExit(f"the slicer template {tpl.name} was saved for the {made_for}, not the {printer}: save a project for the {printer} in Bambu "
+                         f"Studio and pick that, or leave the field empty for the one that comes with this app")
+    params = {k: C[k] for k in _PRINT_KEYS} | {k: b.get(k) for k in _PRINTER_KEYS} | {"TEMPLATE": tpl and file_bytes_id(tpl)}
+    return Plan(stage_signature("print", PRINT_VERSION, params, []), out, [])
+
+
+def stage_print(C, force):
+    """Writes what the print and the printer come to, for a look and so that the stage has a result: print.json."""
+    plan = plan_print(C, create=True)
+    if stage_is_current(C, "print", "Print and printer", plan, force):
+        return
+    b, tpl = C["BUILD"], slicer_template(C)
+    settings = parse_template_settings(read_template_raw(tpl)) if tpl else {}
+    try:
+        tower = tower_box(SimpleNamespace(**b), settings)
+    except AttributeError:                                  # an old config without the prime tower's settings
+        tower = None
+    zone = [b.get("DUAL_W_MM"), b.get("DUAL_D_MM")]
+    found = {"projection": crs_label(C["CRS"]), "CRS": b["CRS"],
+             "print_size_mm": None if C["FIXED_SCALE"] else C["PRINT_SIZE_MM"], "along": None if C["FIXED_SCALE"] else C["PRINT_SIZE_AXIS"],
+             "scale": C["FIXED_SCALE"], "nozzle_mm": C["NOZZLE_MM"], "mesh_cell_mm": round(C["NOZZLE_MM"] * C["CELL_NOZZLE_RATIO"], 4),
+             "printer": b.get("TARGET_PRINTER") or template_printer(tpl) if tpl else b.get("TARGET_PRINTER"),
+             "bed_mm": list(template_bed_size(settings, b.get("BED_W_MM"), b.get("BED_D_MM"))), "tile_zone_mm": zone, "tile_zone_from_left_mm": b.get("DUAL_X_MM") or None,
+             "slicer_template": None if tpl is None else tpl.name if b.get("BAMBU_TEMPLATE_3MF") else f"built in ({tpl.name})",
+             "template_saved_for": tpl and template_printer(tpl), "prime_tower_mm": tower and list(tower)}
+    tmp = plan.out.with_name(plan.out.name + ".part")
+    tmp.write_text(json.dumps(found, indent=2), encoding="utf-8")
+    put_result(C, "print", tmp, plan.out)
+    along = {"long": "longer side", "width": "width (east-west)", "height": "height (north-south)"}[C["PRINT_SIZE_AXIS"]]
+    size = f"scale 1 : {C['FIXED_SCALE']:,.0f}" if C["FIXED_SCALE"] else f"{C['PRINT_SIZE_MM']:g} mm along the {along}"
+    tiles = f", tiles up to {zone[0]:g} x {zone[1]:g} mm" if all(isinstance(v, (int, float)) for v in zone) else ""
+    info(f"Print and printer: {found['projection']}; {size}; {C['NOZZLE_MM']:g} mm nozzle; {found['printer'] or 'printer not named'}{tiles}; "
+         f"slicer template {found['slicer_template'] or 'none'}")
+    stage_done(C, "print", plan)
 
 
 # ---------------------------------------------------------------- stage 0: ocean border
@@ -2041,10 +2116,8 @@ _GRID_PLATE_KEYS = ("DUAL_X_MM", "PRIME_TOWER_CORNER", "TILE_SHIFT_FOR_TOWER", "
 
 def _grid_template(C):
     """(settings of the Studio template, {} if there is none; the prime tower to make room for, None if there is none)"""
-    b = C["BUILD"]
-    tpl = parse_template_settings(read_template_raw(template_file("BAMBU_TEMPLATE_3MF", b.get("BAMBU_TEMPLATE_3MF"), Path(C["BUILD_CONFIG"]).parent,
-                                                                  b.get("TARGET_PRINTER"))))
-    return tpl, tower_box(SimpleNamespace(**b), tpl)
+    tpl = parse_template_settings(read_template_raw(slicer_template(C)))
+    return tpl, tower_box(SimpleNamespace(**C["BUILD"]), tpl)
 
 
 def plan_grid(C, create=False):
@@ -2317,7 +2390,8 @@ class Stage(NamedTuple):
     after: tuple                   # stages whose results it reads
 
 
-STAGES = [Stage("ocean_border", "Ocean border", stage_ocean, plan_ocean, "OCEAN_MARGIN_MM", ()),
+STAGES = [Stage("print", "Print and printer", stage_print, plan_print, "PRINT_SIZE_AXIS", ()),          # always there
+          Stage("ocean_border", "Ocean border", stage_ocean, plan_ocean, "OCEAN_MARGIN_MM", ("print",)),
           Stage("land_mask", "Land mask", stage_land_mask, plan_land_mask, "LAND_SOURCE", ("ocean_border",)),
           Stage("unmapped", "Unmapped land", stage_unmapped, plan_unmapped, "UNMAPPED_SOURCE", ("ocean_border", "land_mask")),
           Stage("dem_collect", "Collect source DEMs", stage_collect, plan_collect, "DEM_KIND", ("ocean_border", "land_mask", "unmapped")),
@@ -2353,6 +2427,8 @@ def stage_status(C):
                             "sig": None})
                 continue
             try:
+                if C["PRINT_PROBLEM"] and s.name != "print":
+                    raise Waiting("", "print")
                 plan = s.plan(C)
                 sig = plan.sig
                 edited = edited_by_hand(C, s.name, plan.out)
@@ -2439,6 +2515,8 @@ def main():
     for s in STAGES:                 # always in pipeline order; a changed upstream output makes the later stage rerun
         if s.name in only:
             event(event="stage", stage=s.name)
+            if C["PRINT_PROBLEM"] and s.name != "print":
+                raise SystemExit(f"{s.label}: waiting for Print and printer ({C['PRINT_PROBLEM']})")
             s.run(C, a.force)
         if s.name == "ocean_border":                      # the border is there now: so is the scale
             set_scale(C)

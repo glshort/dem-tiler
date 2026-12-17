@@ -47,6 +47,18 @@ def window(app, tmp_path):
     w.deleteLater()
 
 
+def print_form(window):
+    """The settings of the stage Print and printer, as the Prep tab shows them."""
+    window.show_print_settings()
+    return window.prep_tab.print_form
+
+
+def pick_template(window, tab, name):
+    """In the stage Print and printer, then back to the Generate tab `tab`."""
+    print_form(window).template.edit.setText(name)
+    window.tabs.setCurrentWidget(tab)
+
+
 # ---------------------------------------------------------------- project files
 def test_changes_leave_the_rest_of_the_file_alone(tmp_path):
     original = (EXAMPLES / "Alaska" / "project.toml").read_bytes().replace(b"\r\n", b"\n")
@@ -110,8 +122,9 @@ def test_paths_are_written_the_same_on_every_system(tmp_path):
 # ---------------------------------------------------------------- window
 def test_create_edit_save_reopen(window, tmp_path):
     window.new_project("Island")
-    assert window.tabs.currentWidget() is window.project_tab and not window.isWindowModified() and not window.save_action.isEnabled()
-    tab = window.project_tab
+    assert window.tabs.currentWidget() is window.prep_tab and not window.isWindowModified() and not window.save_action.isEnabled()
+    assert window.prep_tab.stage.name == "print"
+    tab = print_form(window)
     assert tab.size.text() == "not set" and "Needed" in tab.crs_note.text()
     tab.crs.setText("4326")
     assert "not projected" in tab.crs_note.text()
@@ -125,6 +138,7 @@ def test_create_edit_save_reopen(window, tmp_path):
     assert window.list.count() == 1 and window.project is None
 
     window.open_project(tmp_path / "projects" / "Island")
+    tab = print_form(window)
     assert (tab.crs.text(), tab.size.value(), tab.axis.currentData()) == ("3338", 80, "width")
     assert window.project.get("CRS") == 3338 and not window.isWindowModified()
     assert window.errors == []
@@ -132,7 +146,8 @@ def test_create_edit_save_reopen(window, tmp_path):
 
 def test_target_printer(window, tmp_path):
     window.new_project("a")
-    box, project = window.project_tab.printer, window.project
+    form, project = print_form(window), window.project
+    box = form.printer
     assert box.currentText() == "H2D (300 x 320)" and [box.itemText(i) for i in range(box.count())] == [p.label for p in PRINTERS]
     box.setCurrentIndex(box.findText("X2D (235.5 x 256)"))
     assert [project.get(k) for k in ("TARGET_PRINTER", "BED_W_MM", "BED_D_MM", "DUAL_W_MM", "DUAL_D_MM", "DUAL_X_MM")] == ["X2D", 256, 256, 235.5, 256, 20.5]
@@ -140,10 +155,11 @@ def test_target_printer(window, tmp_path):
     assert project.get("DUAL_X_MM") == "" and project.get("DUAL_W_MM") == 256
     assert window.save()
     read_toml(project.folder / "project.toml")
-    assert window.project_tab.printer_note.isHidden() and template_printer(project.slicer_template) == "P1S"          # the template goes along
+    assert form.printer_note.isHidden() and template_printer(project.slicer_template) == "P1S"          # the template goes along
     assert current_printer(Project(project.folder)).name == "P1S"                # others have the same size: the name decides
     project.set("BED_W_MM", 300.0)
-    window.project_tab.show_project(project)
+    window.prep_tab._show_stage()
+    box = window.prep_tab.print_form.printer
     assert box.currentText() == "Not chosen (256 x 256)"
 
 
@@ -155,7 +171,7 @@ def test_printer_of_an_older_project(window, tmp_path):
     with zipfile.ZipFile(cfg.parent / "template.3mf", "w") as z:
         z.writestr("Metadata/project_settings.config", json.dumps({"printer_model": "Bambu Lab H2D Pro"}))
     window.open_project(cfg.parent)
-    tab = window.project_tab
+    tab = print_form(window)
     assert tab.printer.currentText() == "H2D Pro (300 x 320)" and not window.isWindowModified() and tab.printer_note.isHidden()
     tab.printer.setCurrentIndex(tab.printer.findText("H2C (300 x 320)"))
     assert "saved for the H2D Pro" in tab.printer_note.text() and not tab.printer_note.isHidden()
@@ -172,15 +188,15 @@ def test_opening_a_project_changes_nothing(window):
 
 def test_unsaved_changes_are_asked_about(window, tmp_path):
     window.new_project("a")
-    window.project_tab.size.setValue(80)
+    print_form(window).size.setValue(80)
     window.ask_unsaved = lambda: "cancel"
     window.close_project()
     assert window.project is not None and not window.close()
     window.ask_unsaved = lambda: "discard"
     window.close_project()
     window.open_project(tmp_path / "projects" / "a")
-    assert window.project_tab.size.value() == 0
-    window.project_tab.size.setValue(90)
+    assert print_form(window).size.value() == 0
+    print_form(window).size.setValue(90)
     window.ask_unsaved = lambda: "save"
     window.close_project()
     assert Project(tmp_path / "projects" / "a").get("PRINT_SIZE_MM") == 90
@@ -191,7 +207,7 @@ def test_changes_made_in_a_text_editor_are_not_lost(window, tmp_path):
     path = tmp_path / "projects" / "a" / "project.toml"
     edited = path.read_text(encoding="utf-8") + "# my note\n"
     path.write_text(edited, encoding="utf-8")
-    window.project_tab.size.setValue(80)
+    print_form(window).size.setValue(80)
     window.ask = lambda *a: False
     assert not window.save() and path.read_text(encoding="utf-8") == edited and window.isWindowModified()
     window.ask = lambda *a: True
@@ -221,6 +237,8 @@ def test_stage_texts_match_the_core():
     for s in STAGES:
         keys = {x.key for x in s.settings if not x.section}
         assert all(x.key in defaults[x.section] for x in s.settings if x.section)          # what the tiler reads itself, in project.toml
+        if not keys:                                                 # Print and printer: nothing in prep.toml
+            continue
         assert set(known[s.name]) <= set(sections[s.name]) <= keys and keys <= {*known[s.name], *prep_inputs._OPTIONAL}
 
 
@@ -292,8 +310,7 @@ def prep_tab(window, app, tmp_path):
     tab.wait = wait
     window.show()
     window.open_project(tmp_path / "projects" / "isle")
-    assert tab._check is None                                        # nothing is started before the tab is opened
-    window.tabs.setCurrentWidget(tab)
+    assert window.tabs.currentWidget() is tab and tab._check is not None      # a project opens here, with its states
     wait(tab.idle)
     yield tab
     tab.stop()
@@ -420,7 +437,9 @@ def test_queue_runs_side_by_side_in_the_right_order(queue):
     tab = queue
     tab.run()
     tab.wait(lambda: tab.running)
-    assert tab.going() == {"ocean_border"} and tab.items["dem"].text(1) == "Queued pending Ocean border, Land mask, Unmapped land, Collect source DEMs"
+    assert tab.going() == {"print"} and tab.items["dem"].text(1) == "Queued pending Print and printer, Ocean border, Land mask, Unmapped land, Collect source DEMs"
+    tab.end("print")
+    assert tab.going() == {"ocean_border"}
     tab.end("ocean_border")
     assert tab.going() == {"land_mask", "tile_grid", "layout_border"}
     tab.end("layout_border")
@@ -442,7 +461,7 @@ def test_an_error_only_stops_what_depends_on_it(queue):
     tab = queue
     tab.run()
     tab.wait(lambda: tab.running)
-    for name in ("ocean_border", "land_mask"):
+    for name in ("print", "ocean_border", "land_mask"):
         tab.end(name)
     tab.end("unmapped", ok=False)
     assert "dem" not in tab._queue and tab.going() == {"tile_grid", "ice", "water", "layout_border"} and "DEM is left out" in tab.log.toPlainText()
@@ -664,7 +683,7 @@ def test_prep_of_a_new_project(window, app, tmp_path):
             app.processEvents()
             time.sleep(0.01)
     wait()
-    assert tab.note.text() == "CRS is not set in project.toml" and tab.items["dem"].text(1) == "Not known"
+    assert tab.note.isHidden() and tab.items["print"].text(1) == "No projection picked yet" and tab.items["land_mask"].text(1) == "Waiting for Print and printer"
     make_project(tmp_path / "map")
     for key, value in (("CRS", 3338), ("PRINT_SIZE_MM", 80.0)):
         window.project.set(key, value)
@@ -722,11 +741,11 @@ def test_a_new_print_size_counts_at_once(window, prep_tab):
     tab.wait(tab.idle)
     before = {s.name: tab.items[s.name].text(1) for s in STAGES}
     assert before["dem"] == "Up to date"
-    window.project_tab.size.setValue(project.get("PRINT_SIZE_MM") / 2)
+    print_form(window).size.setValue(project.get("PRINT_SIZE_MM") / 2)
     tab.wait(tab.idle)
     assert window.isWindowModified() and "new print size" in tab.note.text()
     assert tab.items["dem"].text(1) == "Out of date" and tab.items["land_mask"].text(1) == before["land_mask"]
-    window.project_tab.size.setValue(project.get("PRINT_SIZE_MM") * 2)
+    print_form(window).size.setValue(project.get("PRINT_SIZE_MM") * 2)
     tab.wait(tab.idle)
     assert {s.name: tab.items[s.name].text(1) for s in STAGES} == before and window.errors == []
 
@@ -1197,8 +1216,7 @@ def test_settings_of_the_tiler(window, generate):
     tab, project = generate, window.project
     assert tab.fields["FOREST_FILAMENT"].currentData() == 2 and tab.fields["FOREST_FILAMENT"].count() == 18 and not tab.colours_note.isHidden()
     assert not tab.fields["UNMAPPED_FILAMENT"].isEnabled() and not tab.fields["MARK_FILAMENT"].isEnabled()
-    tab.fields["BAMBU_TEMPLATE_3MF"].edit.setText("template.3mf")
-    tab.fields["BAMBU_TEMPLATE_3MF"].edit.editingFinished.emit()
+    pick_template(window, tab, "template.3mf")
     assert tab.fields["FOREST_FILAMENT"].count() == 6 and tab.colours_note.isHidden()
     tab.fields["LAND_BASE_FILAMENT"].setCurrentIndex(4)
     assert project.get("LAND_BASE_FILAMENT") == 5 and tab.fields["UNMAPPED_FILAMENT"].currentData() == 5 and project.get("UNMAPPED_FILAMENT") is None
@@ -1233,10 +1251,10 @@ def test_generate_says_what_is_missing(window, app, tmp_path):
 
 
 def test_list_says_what_does_not_fit(window, generate):
-    """The map in the Prep tab knows, and it was never on screen."""
+    """The map in the Prep tab knows."""
     tab = generate
     tab.wait(lambda: tab.preview.grid)
-    assert not any("fit the printer" in t for t in tile_texts(tab)) and set(tab.preview.items) == {"tile_grid"}
+    assert not any("fit the printer" in t for t in tile_texts(tab)) and "tile_grid" in tab.preview.items
     window.project.set("DUAL_W_MM", 20.0)
     assert window.save()
     tab.wait(lambda: tab.idle() and all("does not fit the printer" in t for t in tile_texts(tab)))
@@ -1247,7 +1265,7 @@ def previews_done(tab):
 
 
 def reopen(window, tab):
-    window.tabs.setCurrentWidget(window.project_tab)
+    window.tabs.setCurrentWidget(window.app_tab)
     window.tabs.setCurrentWidget(tab)
 
 
@@ -1271,7 +1289,7 @@ def test_tile_previews(window, generate, monkeypatch):
         image = view._item.levels[0]
         return image.pixelColor(image.width() - 3, 3).getRgb()[:3]   # the island's centre: ice
     before, text = middle(), view.text.text()
-    tab.fields["BAMBU_TEMPLATE_3MF"].edit.setText("template.3mf")
+    pick_template(window, tab, "template.3mf")
     tab.wait(lambda: middle() != before)
     assert middle()[2] > middle()[0] and window.isWindowModified()   # the template's blue, without saving
     tab.fields["VERT_EXAG"].setValue(5)

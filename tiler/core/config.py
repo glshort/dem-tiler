@@ -66,6 +66,17 @@ def template_file(key, value, folder, printer):
     return None if value == "none" else Path(folder) / value
 
 
+def template_printer(path):
+    """Name of the printer a Bambu Studio project (.3mf) was saved for, without "Bambu Lab"; None if it doesn't say."""
+    import json
+    import zipfile
+    try:
+        with zipfile.ZipFile(path) as z:
+            return json.loads(z.read("Metadata/project_settings.config"))["printer_model"].removeprefix("Bambu Lab ")
+    except Exception:                  # no such file, not a project, ...: the tiler itself copes with that too
+        return None
+
+
 class Config:
     """Read-only settings. Besides the keys of the TOML file it has these derived values:
     CONFIG_PATH; SCALE_FROM_SIZE (SCALE was worked out from PRINT_SIZE_MM); MM_TO_M (model mm -> projected metres);

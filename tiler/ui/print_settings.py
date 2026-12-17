@@ -1,4 +1,5 @@
-"""The Project tab: the settings that both the prep stages and the tiler use."""
+"""The settings of the prep stage Print and printer: projection, print size, printer, nozzle and slicer template, all in project.toml, since the
+tiler reads them too. Also the file field the other tabs use."""
 from PySide6.QtCore import QLocale, Signal
 from PySide6.QtWidgets import (QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
                                QVBoxLayout, QWidget)
@@ -53,10 +54,14 @@ class PathField(QWidget):
         self.note.setText("" if there else self.missing)
 
 
-class ProjectTab(QWidget):
-    changed = Signal()
+TEMPLATE_FILTER = "Bambu Studio projects (*.3mf);;All files (*)"
 
-    def __init__(self, parent=None):
+
+class PrintSettings(QWidget):
+    """The form; made anew each time the stage is shown."""
+    changed = Signal(str)                                           # the key of the setting
+
+    def __init__(self, project, parent=None):
         super().__init__(parent)
         self.project, self._loading = None, False
 
@@ -76,6 +81,10 @@ class ProjectTab(QWidget):
         self.printer = QComboBox()
         self.printer_note = QLabel()
         self.printer_note.setWordWrap(True)
+        self.template = PathField("Slicer template", TEMPLATE_FILTER)
+        self.template.edit.setPlaceholderText("Built in, for the target printer")
+        self.template.setToolTip("Only needed for other filament or print settings: a project saved in Bambu Studio for the target printer, with the\n"
+                                 "filaments in the slots of the Generate tab. Its settings go into every tile file. Empty = the one that comes with this app.")
 
         size_row = QHBoxLayout()
         size_row.addWidget(self.size)
@@ -97,17 +106,20 @@ class ProjectTab(QWidget):
         form.addRow("Target printer", printer_row)
         form.addRow("", self.printer_note)
         form.addRow("Nozzle", nozzle_row)
+        form.addRow("Slicer template", self.template)
         page = QVBoxLayout(self)
+        page.setContentsMargins(0, 0, 0, 0)
         page.addLayout(form)
-        page.addStretch(1)
 
         self.crs.textChanged.connect(self._crs_edited)
         self.size.valueChanged.connect(lambda v: self._set("PRINT_SIZE_MM", v or "", "print"))
         self.axis.currentIndexChanged.connect(lambda: self._set("PRINT_SIZE_AXIS", self.axis.currentData(), "print"))
         self.printer.currentIndexChanged.connect(self._printer_picked)
         self.nozzle.valueChanged.connect(lambda v: self._set("NOZZLE_MM", v, "print"))
+        self.template.changed.connect(self._template_edited)
+        self._show(project)
 
-    def show_project(self, project):
+    def _show(self, project):
         self.project, self._loading = project, True                 # filling in the fields is not a change
         try:
             self.crs.setText(str(project.get("CRS", "")))
@@ -117,13 +129,19 @@ class ProjectTab(QWidget):
             self.size_note.setVisible(bool(project.get("SCALE")))
             self._list_printers()
             self.nozzle.setValue(_number(project.get("NOZZLE_MM")) or 0.4)
+            self.template.show_setting(project, project.get("BAMBU_TEMPLATE_3MF"))
         finally:
             self._loading = False
 
     def _set(self, key, value, section):
         if not self._loading and self.project:
             self.project.set(key, value, section=section)
-            self.changed.emit()
+            self.changed.emit(key)
+
+    def _template_edited(self, value):
+        self._set("BAMBU_TEMPLATE_3MF", value, "plate_fitting")
+        if not self._loading:
+            self._check_printer()
 
     def _list_printers(self):
         self.printer.clear()
@@ -150,7 +168,7 @@ class ProjectTab(QWidget):
         made_for = template_printer(self.project.slicer_template)
         wrong = printer is not None and made_for is not None and made_for != printer.name
         self.printer_note.setText(f"{template or 'The built-in slicer template'} was saved for the {made_for}. Save a project for the {printer.name} in Bambu "
-                                  f"Studio and pick it in the Generate tab (Slicer template): its printer settings go into every tile file." if wrong else "")
+                                  f"Studio and pick it below (Slicer template), or leave that empty: its printer settings go into every tile file." if wrong else "")
         self.printer_note.setVisible(wrong)
 
     def _crs_edited(self, text):

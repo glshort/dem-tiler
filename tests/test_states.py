@@ -137,7 +137,7 @@ def test_new_state_project_in_the_window(app, tmp_path):
     w.error = lambda title, text: pytest.fail(text)
     w.new_project("Delaware", ["DE"], 250.0)
     assert w.tabs.currentWidget() is w.prep_tab and not w.isWindowModified()
-    assert w.project.get("PRINT_SIZE_MM") == 250 and "Albers" in w.project_tab.crs_note.text()
+    assert w.project.get("PRINT_SIZE_MM") == 250 and "Albers" in w.prep_tab.print_form.crs_note.text()
     tab = w.prep_tab                                                  # one water file or several
     tab.list.setCurrentItem(tab.items["water"])
     field = tab.fields["WATER_SOURCE"]
@@ -227,7 +227,7 @@ OCEAN_MIN_PART_PERCENT = 0
     assert g.intersection(theirs.union(abroad)).area < 0.01 * mm ** 2
     assert "Ocean border: up to date" in run("tiler.core.prep_inputs", prep, "--only", "ocean_border")
     (tmp_path / "world.gpkg").unlink()
-    assert "world.gpkg" in run("tiler.core.prep_inputs", prep, "--status").split("\n")[0]
+    assert "world.gpkg" in run("tiler.core.prep_inputs", prep, "--status").split("\n")[1]
 
 
 def test_several_water_files(tmp_path):

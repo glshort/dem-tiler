@@ -566,7 +566,7 @@ class Preview(QWidget):
     def _show_note(self):
         waiting = [la.label for la in LAYERS if la.name in self.jobs and self.boxes[la.name].isChecked() and self.jobs[la.name] != self._done(la.name)]
         if self.project and self.crs is None:
-            text = "Set the projection in the Project tab to see the map."
+            text = "Set the projection under Print and printer to see the map."
         elif waiting:
             text = f"Reading {', '.join(waiting)}..."
         else:

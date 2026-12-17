@@ -18,7 +18,7 @@ from tiler.ui.open_file import KEY as QGIS_KEY, open_file, qgis_program
 from tiler.ui.prep_process import PrepProcess
 from tiler.ui.preview import Preview
 from tiler.ui.project import FILES, STAGE_RESULTS, ProjectError
-from tiler.ui.project_tab import VECTOR_FILTER, PathField
+from tiler.ui.print_settings import VECTOR_FILTER, PathField, PrintSettings
 from tiler.ui.stages import BEFORE, BY_NAME, CHOICES, STAGES, can_run, shown
 
 RASTER_FILTER = "Rasters (*.tif *.tiff *.img *.vrt);;Packed downloads (*.zip *.tar *.gz *.tgz);;All files (*)"
@@ -270,7 +270,7 @@ class PrepTab(QWidget):
             item = self.items[s.name] = QTreeWidgetItem([s.label, ""])
             item.setData(0, Qt.ItemDataRole.UserRole, s.name)
             self.list.addTopLevelItem(item)
-        self.list.setCurrentItem(self.items["land_mask"])
+        self.list.setCurrentItem(self.items["print"])
         self.list.currentItemChanged.connect(lambda: self._show_stage())
 
         self.run_all_button = QPushButton("Run everything out of date")
@@ -325,11 +325,13 @@ class PrepTab(QWidget):
             splitter.setSizes(sizes)
             splitter.setChildrenCollapsible(False)
 
-        missing = QWidget()                                         # for a project without a prep.toml
+        missing = QWidget()                                         # for a project without a prep.toml: only the print settings
         column = QVBoxLayout(missing)
         text = QLabel("This project has no prep.toml: its input layers were made some other way.")
         self.create_button = QPushButton("Create prep.toml")
         self.create_button.clicked.connect(self.create_prep)
+        self.print_form, self.missing_place = None, QVBoxLayout()
+        column.addLayout(self.missing_place)
         column.addStretch(1)
         column.addWidget(text, 0, Qt.AlignmentFlag.AlignCenter)
         column.addWidget(self.create_button, 0, Qt.AlignmentFlag.AlignCenter)
@@ -350,6 +352,16 @@ class PrepTab(QWidget):
         self.watch.want(None, [])
         self.log.clear()
         self.pages.setCurrentIndex(0 if project is None or project.has("prep") else 1)
+        while self.missing_place.count():
+            self.missing_place.takeAt(0).widget().deleteLater()
+        if project and not project.has("prep"):
+            title = QLabel(BY_NAME["print"].label)
+            font = title.font()
+            font.setBold(True)
+            title.setFont(font)
+            self.missing_place.addWidget(title)
+            self.missing_place.addWidget(self._print_form())
+        self.list.setCurrentItem(self.items["print"])               # first, and what a new project needs first
         self._show_status()
         self._show_stage()
         self.show_saved()
@@ -409,7 +421,9 @@ class PrepTab(QWidget):
                 box = ByHandBox(self.project.folder, self._by_hand_shown)
                 box.picked.connect(self._take)
                 column.addWidget(box)
-            if used:
+            if stage.name == "print":                               # fields that work together: picking a printer sets several settings
+                column.addWidget(self._print_form())
+            elif used:
                 form = QFormLayout()
                 form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
                 for s in shown(stage, self.project):
@@ -434,6 +448,16 @@ class PrepTab(QWidget):
         column.addStretch(1)
         self.panel.setWidget(page)
         self._show_running()
+
+    def _print_form(self):
+        self.print_form = PrintSettings(self.project)
+        self.print_form.changed.connect(self._print_changed)
+        return self.print_form
+
+    def _print_changed(self, key):
+        self.changed.emit()
+        if key in ("CRS", "BAMBU_TEMPLATE_3MF", "TARGET_PRINTER", "DUAL_W_MM", "DUAL_D_MM", "DUAL_X_MM", "BED_W_MM", "BED_D_MM"):
+            self.window_.generate_tab.settings_changed()            # its colours come from the template; the map's red tiles from the plate
 
     def _set(self, key, value, section=""):
         """section: of project.toml, for what the tiler reads itself."""

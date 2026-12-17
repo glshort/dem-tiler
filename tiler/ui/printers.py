@@ -1,8 +1,8 @@
 """Bambu Lab printers and their plate sizes, from Bambu Studio 02.09's printer profiles (resources/profiles/BBL/machine: printable_area and
 extruder_printable_area). Tiles need two nozzles on a multi-nozzle printer, so there the area that BOTH nozzles reach counts."""
-import json
-import zipfile
 from dataclasses import dataclass
+
+from tiler.core.config import template_printer  # noqa: F401  (here too, for the app)
 
 
 @dataclass(frozen=True)
@@ -48,15 +48,6 @@ PRINTERS = (
     Printer("H2C", 330.0, 320.0, 300.0, 25.0),
     Printer("H3C", 330.0, 320.0),
 )
-
-
-def template_printer(path):
-    """Name of the printer a Bambu Studio project (.3mf) was saved for, without "Bambu Lab"; None if it doesn't say."""
-    try:
-        with zipfile.ZipFile(path) as z:
-            return json.loads(z.read("Metadata/project_settings.config"))["printer_model"].removeprefix("Bambu Lab ")
-    except Exception:                  # no such file, not a project, ...: the tiler itself copes with that too
-        return None
 
 
 def current_printer(project):

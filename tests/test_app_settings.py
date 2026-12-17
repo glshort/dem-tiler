@@ -75,7 +75,7 @@ def test_settings_tab_without_and_with_a_project(make_window, tmp_path):
     w.new_project("Delaware", ["DE"], 250.0)
     home = tmp_path / "home" / "DEM-Tiler"
     assert w.errors == [] and w.project.folder == home / "Projects" / "Delaware" and w.sources_tab.root == home / "Sources"
-    assert names() == ["Project", "Prep", "Generate", "App settings", "Sources"] and w.tabs.currentWidget() is w.prep_tab
+    assert names() == ["Prep", "Generate", "App settings", "Sources"] and w.tabs.currentWidget() is w.prep_tab
     assert w.project.get("LAND_SOURCE", which="prep").startswith("../../Sources/outlines/")          # the folder can be moved as a whole
     assert w.project.has_stage("dem_collect") and w.project.get("DEM_SOURCES", which="prep") == []
     w.close_project()

@@ -15,7 +15,7 @@ from tiler.ui.prep_process import BuildProcess
 from tiler.ui.prep_tab import COLOURS, NumberField, _dot, add_text, capital
 from tiler.ui.preview import LAYERS
 from tiler.ui.project import FILES
-from tiler.ui.project_tab import AXES, PathField
+from tiler.ui.print_settings import AXES
 from tiler.ui.stages import Setting
 from tiler.ui.tile_view import NOT_SAVED_YET, TileView
 
@@ -220,8 +220,9 @@ class GenerateTab(QWidget):
             size, axis = p.get("PRINT_SIZE_MM"), dict(AXES).get(p.get("PRINT_SIZE_AXIS"), "")
             text = f"scale 1 : {p.get('SCALE'):,.0f}" if p.get("SCALE") else f"{size:g} mm along the {axis}" if size else "not set"
             change = QPushButton("Change...")
-            change.setToolTip("In the Project tab. With another size, the prep stages have to run again before the tiles are built.")
-            change.clicked.connect(lambda: self.window_.tabs.setCurrentWidget(self.window_.project_tab))
+            change.setToolTip("In the Prep tab, Print and printer, with the printer and the slicer template. With another size, the prep stages have to "
+                              "run again before the tiles are built.")
+            change.clicked.connect(self.window_.show_print_settings)
             self.size_text = QLabel(text)
             line = QHBoxLayout()
             for w in (self.size_text, change):
@@ -278,25 +279,17 @@ class GenerateTab(QWidget):
                 field.currentIndexChanged.connect(lambda _i, c=c, field=field: self._slot_picked(c, field.currentData()))
                 form.addRow(c.label, field)
             self._enable_colours()
-            self.colours_note = QLabel("" if colours else "The slicer template (below) doesn't say which colours the filament slots have.")
+            self.colours_note = QLabel("" if colours else "The slicer template (Prep tab, Print and printer) doesn't say which colours the filament slots have.")
             self.colours_note.setWordWrap(True)
             self.colours_note.setVisible(not colours)
             form.addRow("", self.colours_note)
 
-            field = self.fields["BAMBU_TEMPLATE_3MF"] = PathField("Slicer template", "Bambu Studio projects (*.3mf);;All files (*)")
-            field.show_setting(p, p.get("BAMBU_TEMPLATE_3MF"))
-            field.edit.setPlaceholderText("Built in, for the target printer")
-            field.setToolTip("Only needed for other filament or print settings: a project saved in Bambu Studio, with the filaments in\n"
-                             "the slots above. Its settings go into every tile file. Empty = the one that comes with this app for the target printer.")
-            field.changed.connect(lambda v: self._set("BAMBU_TEMPLATE_3MF", v, "plate_fitting"))
-            field.edit.editingFinished.connect(self._template_picked)
-            form.addRow("Slicer template", field)
             field = self.fields["OUTPUT_FOLDER"] = QLineEdit(str(p.get("OUTPUT_FOLDER") or ""))
             field.setToolTip("Where the tiles go, in the project's folder. With another name, the tiles you have stay as they are.")
             field.setPlaceholderText(p.default_output)
             field.textChanged.connect(lambda text: self._set("OUTPUT_FOLDER", text.strip() or p.default_output, "paths"))
             form.addRow("Output folder", field)
-            self._shown_template = p.get("BAMBU_TEMPLATE_3MF")
+        self._settings_stale = False
         self.panel.setWidget(page)
 
     def _show_heights(self):
@@ -331,9 +324,10 @@ class GenerateTab(QWidget):
             self.fields[c.key].setEnabled(used)
             self.fields[c.key].setToolTip("" if used else "Not used in this project")
 
-    def _template_picked(self):
-        if self.project and self.project.get("BAMBU_TEMPLATE_3MF") != self._shown_template:
-            self._show_settings()
+    def settings_changed(self):
+        """The Prep tab changed the print size, the printer or the slicer template (whose filament colours are shown here): shown anew when
+        this tab is opened."""
+        self._settings_stale = True
 
     # ---------------------------------------------------------------- the tiles
     @property
@@ -473,8 +467,11 @@ class GenerateTab(QWidget):
             self._opened = True
         if self.project:
             self._enable_colours()                                  # the Prep tab may have added or removed layers
-            if not self.project.modified:
+            stale = self._settings_stale
+            if not self.project.modified or stale:
                 self._show_settings()                               # the print size may be another, or the template was saved again
+            if stale:
+                self.tile_view.redraw()                             # the template's colours, at once, saved or not
         self._show_tiles()
         if self._stale:
             self.check()

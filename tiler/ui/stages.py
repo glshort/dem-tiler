@@ -85,6 +85,18 @@ def _cover(prefix):
 
 
 STAGES = (
+    Stage("print", "Print and printer", "What the map is printed on and how big: the projection, the size of the print, the printer, its nozzle, and the "
+          "slicer template whose printer, filament and print settings go into every tile file. Nearly everything after depends on these; a new "
+          "print size counts in the list at once, even before it is saved.",
+          "print.json", "",
+          (Setting("CRS", "Projection", "crs", "A projected coordinate system in metres that suits the area: an EPSG number or a PROJ string", section="print"),
+           Setting("PRINT_SIZE_MM", "Print size", "number", "Of the whole map (the ocean border's bounding box)", "mm", "not set", section="print"),
+           Setting("PRINT_SIZE_AXIS", "Along the", "axis", "The longer side, the width (east-west) or the height (north-south)", section="print"),
+           Setting("TARGET_PRINTER", "Target printer", "printer", "Sets the size of the plate the tiles have to fit", section="plate_fitting"),
+           Setting("NOZZLE_MM", "Nozzle", "number", "The detail is sized for it", "mm", section="print"),
+           Setting("BAMBU_TEMPLATE_3MF", "Slicer template", "template", "A project saved in Bambu Studio; empty = the one that comes with this app for the "
+                   "target printer", section="plate_fitting")),
+          after=(), optional=False),
     Stage("ocean_border", "Ocean border", "The outline of the whole map: a smooth line around the land polygons of the land mask, which bridges bays "
           "and follows straight land borders exactly. You can change the result by hand. Sizes are on the print.",
           "ocean_border.gpkg", "ocean_border_debug.gpkg",
@@ -107,7 +119,7 @@ STAGES = (
                    "Where the land ends in a straight line at least this long, the border runs exactly parallel to it, with sharp corners", "mm", "never"),
            Setting("OCEAN_MIN_PART_PERCENT", "Leave out parts below", "number", "Far-off islands with less than this share of the land are left out",
                    "% of the land", "keep all", maximum=100),
-           _edits("OCEAN")), after=(), own="OCEAN_PATH", meant_to_be_edited=True),
+           _edits("OCEAN")), after=("print",), own="OCEAN_PATH", meant_to_be_edited=True),
     Stage("land_mask", "Land mask", "What is land and what is sea: the land polygons, clipped to the ocean border.",
           "land_mask.gpkg", "land_mask_debug.gpkg",
           (Setting("LAND_SOURCE", "Land polygons", "vector", "A coastline file, or the area itself for a map without a coast"),
@@ -234,7 +246,7 @@ def can_run(status):
     run, left_out = [], []
     for s in STAGES:
         state = status[s.name]["state"]
-        if state == "problem" or (state == "waiting" and any(a in left_out for a in s.after)):
+        if state == "problem" or (state == "waiting" and any(a in left_out for a in BEFORE[s.name])):      # also through a stage not used
             left_out.append(s.name)
         elif state != "off":
             run.append(s.name)

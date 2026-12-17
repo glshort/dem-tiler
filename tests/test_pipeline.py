@@ -482,7 +482,7 @@ def test_status_changes_nothing_and_agrees_with_a_run(tmp_path):
     prep.write_text(text + '[ice]\nICE_SOURCE = ""\nICE_MIN_AREA_KM2 = 0.0\n', encoding="utf-8")
     files = sorted(tmp_path.rglob("*"))
     waiting, new, off, problem, current = (("waiting", False), ("new", False), ("off", False), ("problem", False), ("current", False))
-    assert states(prep) == {"land_mask": new, "unmapped": waiting, "dem_collect": off, "dem": waiting, "cover_collect": off, "all_veg": off, "crops": off, "forest": off, "ice": problem, "water": off,
+    assert states(prep) == {"print": new, "land_mask": new, "unmapped": waiting, "dem_collect": off, "dem": waiting, "cover_collect": off, "all_veg": off, "crops": off, "forest": off, "ice": problem, "water": off,
                             "ocean_border": off, "tile_grid": off, "bowties": new, "mount_points": off, "layout_border": off}
     out = run("tiler.core.prep_inputs", prep, "--status")
     assert "Land mask: not run yet" in out and "DEM: waiting for Land mask" in out and "Glaciers: ICE_SOURCE is not set" in out
@@ -496,13 +496,33 @@ def test_status_changes_nothing_and_agrees_with_a_run(tmp_path):
     mask = tmp_path / "interim" / "land_mask.gpkg"
     land = gpd.read_file(mask)
     land.assign(geometry=land.buffer(-100)).to_file(mask, layer="land_mask", driver="GPKG")
-    assert states(prep) | {"ice": None} == {"land_mask": ("current", True), "unmapped": ("outdated", False), "dem_collect": off, "dem": ("outdated", False),
+    assert states(prep) | {"ice": None} == {"print": new, "land_mask": ("current", True), "unmapped": ("outdated", False), "dem_collect": off, "dem": ("outdated", False),
                                             "cover_collect": off, "all_veg": off, "crops": off, "forest": off, "ice": None, "water": off,
                                             "ocean_border": off, "tile_grid": off, "bowties": new, "mount_points": off, "layout_border": off}
     prep.write_text(prep.read_text(encoding="utf-8").replace("LAND_CLIP_PAD_KM = 20.0", "LAND_CLIP_PAD_KM = 10.0"), encoding="utf-8")
     assert states(prep)["land_mask"] == ("outdated", True)
     run("tiler.core.prep_inputs", prep, "--only", "land_mask", "--overwrite-edits-of", "land_mask")
     assert states(prep)["land_mask"] == current
+
+
+def test_print_and_printer(tmp_path):
+    """The first stage: its problems make the others wait; a new printer or template puts it out of date, and only it."""
+    cfg, prep = make_project(tmp_path)
+    run("tiler.core.prep_inputs", prep)
+    assert states(prep)["print"] == states(prep)["land_mask"] == ("current", False)
+    found = json.loads((tmp_path / "interim" / "print.json").read_text(encoding="utf-8"))
+    assert found["printer"] == "H2D" and found["tile_zone_mm"] == [300, 320] and found["print_size_mm"] == 80
+    text = cfg.read_text(encoding="utf-8")
+    cfg.write_text(text.replace('TARGET_PRINTER = "H2D"', 'TARGET_PRINTER = "P1S"'), encoding="utf-8")
+    assert states(prep)["print"] == ("outdated", False) and states(prep)["land_mask"] == ("current", False)
+    for wrong, says in (("CRS = 3338", 'CRS = ""'), ("CRS = 3338", "CRS = 4326"), ("PRINT_SIZE_MM = 80.0", 'PRINT_SIZE_MM = ""')):
+        cfg.write_text(text.replace(*(wrong, says)), encoding="utf-8")
+        status = {s["stage"]: s for s in prep_inputs.stage_status(load_prep_config(prep))}
+        assert status["print"]["state"] == "problem" and status["land_mask"]["state"] == "waiting", says
+        assert status["land_mask"]["text"] == "waiting for Print and printer"
+    assert "not projected" in prep_inputs.print_problem({**load_prep_config(prep)["BUILD"], "PRINT_SIZE_MM": 80.0, "CRS": 4326})
+    with pytest.raises(AssertionError, match="Land mask: waiting for Print and printer"):
+        run("tiler.core.prep_inputs", prep, "--only", "land_mask")
 
 
 @pytest.mark.parametrize("moment", ["before the result is in place", "after the result is in place"])
