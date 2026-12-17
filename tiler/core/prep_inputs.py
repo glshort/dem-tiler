@@ -397,6 +397,13 @@ class Download(SystemExit):
     """Files a stage needs are on the project's list and can be downloaded: running the stage gets them."""
 
 
+class ByHand(SystemExit):
+    """Files a stage needs have to be got by hand (in a browser, with an account); `files`: their paths below the shared folder."""
+    def __init__(self, text, files):
+        super().__init__(text)
+        self.files = files
+
+
 def need_source(C, key):
     """Stop if a source isn't set, or if files of it that are on the project's list aren't there. Those a program can get are downloaded first
     when the stage runs; --status only says how many there are."""
@@ -409,7 +416,7 @@ def need_source(C, key):
     if by_hand:
         f = by_hand[0]
         more = f" and {len(by_hand) - 1} more files" if len(by_hand) > 1 else ""
-        raise SystemExit(f"{key}: {Path(f.path).name}{more} can't be downloaded by a program ({f.by_hand}): get {'them' if more else 'it'} by hand, see the Sources tab")
+        raise ByHand(f"waiting: file needed, {Path(f.path).name}{more} ({f.by_hand})", [f.path for f in by_hand])
     if not DOWNLOAD:
         raise Download(f"{len(gone)} file{'s' if len(gone) > 1 else ''} to download")
     download(C, key, gone)
@@ -2030,7 +2037,7 @@ def stage_status(C):
     _KNOWN_CONTENT = {}
     try:
         for s in STAGES:
-            edited, sig, after = False, None, [x.label for x in STAGES if x.name in stale and x.name in s.after]
+            edited, sig, after, by_hand = False, None, [x.label for x in STAGES if x.name in stale and x.name in s.after], []
             if C[s.source] is None:
                 out.append({"stage": s.name, "state": "off", "edited": False, "text": "not used", "sig": None})
                 continue
@@ -2054,11 +2061,13 @@ def stage_status(C):
                 else:
                     state = "outdated" if _stage_record(C, s.name).get("results") else "new"
                     text = f"{'out of date' if state == 'outdated' else 'not run yet'}, {e}"
+            except ByHand as e:                           # can be got now, even if the stage waits for another one
+                state, text, by_hand = "problem", str(e), e.files
             except SystemExit as e:
                 state, text = "problem", str(e)
             if state != "current" or after:
                 stale.add(s.name)
-            out.append({"stage": s.name, "state": state, "edited": edited, "text": text, "sig": sig})
+            out.append({"stage": s.name, "state": state, "edited": edited, "text": text, "sig": sig, "by_hand": by_hand})
     finally:
         _KNOWN_CONTENT = None
     return out

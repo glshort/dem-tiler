@@ -303,6 +303,46 @@ def select(tab, stage):
     tab.list.setCurrentItem(tab.items[stage])
 
 
+def test_files_got_by_hand(window, prep_tab, tmp_path):
+    """A source only a browser can get: the stage waits for it and its panel says how; the file is taken from the Downloads folder once it is
+    complete (a copy), and the stage can run."""
+    from tiler.ui.by_hand import ByHandBox
+    tab, project = prep_tab, tmp_path / "projects" / "isle"
+    shared, downloads = tmp_path / "sources", tmp_path / "Downloads"
+    (shared / "ice").mkdir(parents=True)
+    downloads.mkdir()
+    glaciers = (project / "glaciers.gpkg").read_bytes()
+    (project / "SOURCES.md").write_text("## ice/glaciers.gpkg\n- page: https://example.org/glaciers (the 2020 file)\n- manual: a map's export page\n\n", encoding="utf-8")
+    prep = project / "prep.toml"
+    prep.write_text(prep.read_text(encoding="utf-8").replace('ICE_SOURCE = "glaciers.gpkg"', 'ICE_SOURCE = "../../sources/ice/glaciers.gpkg"'), encoding="utf-8")
+    window.open_project(project)
+    window.tabs.setCurrentWidget(tab)
+    tab.wait(tab.idle)
+    assert tab.items["ice"].text(1).startswith("Waiting: file needed, glaciers.gpkg"), tab.items["ice"].text(1)
+    select(tab, "ice")
+    assert tab.panel.widget().findChild(ByHandBox) is not None
+    assert tab.watch.timer.isActive() and list(tab.watch.wanted) == ["ice/glaciers.gpkg"]
+
+    tab.watch.folder = downloads
+    (downloads / "glaciers.gpkg.crdownload").write_bytes(glaciers[:100])          # still coming
+    tab.watch.look()
+    tab.watch.look()
+    assert not (shared / "ice" / "glaciers.gpkg").exists()
+    (downloads / "glaciers.gpkg.crdownload").rename(downloads / "glaciers.gpkg")
+    (downloads / "glaciers.gpkg").write_bytes(glaciers)
+    tab.watch.look()                                                 # seen once: it might still be growing
+    assert not (shared / "ice" / "glaciers.gpkg").exists()
+    tab.watch.look()
+    assert (shared / "ice" / "glaciers.gpkg").read_bytes() == glaciers and (downloads / "glaciers.gpkg").exists()
+    assert "ice/glaciers.gpkg: taken into the sources folder" in tab.log.toPlainText()
+    tab.wait(tab.idle)
+    assert tab.items["ice"].text(1) in ("Not run yet", "Waiting for Land mask"), tab.items["ice"].text(1)
+    assert tab.panel.widget().findChild(ByHandBox) is None and not tab.watch.timer.isActive()
+
+    tab._take([str(downloads / "glaciers.gpkg")])                    # dropped once more: it is there already
+    assert "Not taken: glaciers.gpkg: not one of the files this project still needs" in tab.log.toPlainText()
+
+
 def test_run_from_the_prep_tab(window, prep_tab, tmp_path):
     tab, interim = prep_tab, tmp_path / "projects" / "isle" / "interim"
     assert tab.items["land_mask"].text(1) == "Not run yet" and tab.items["unmapped"].text(1) == "Not used"

@@ -109,7 +109,7 @@ def test_folders_shared_with_other_projects(tmp_path):
     assert out.count("1 more in this folder aren't in this project's SOURCES.md") >= 2, out
     assert np.array_equal(dem(tmp_path), before)
     (shared / files[0]).unlink()
-    assert "can't be downloaded by a program" in run("tiler.core.prep_inputs", prep, "--status")
+    assert "waiting: file needed" in run("tiler.core.prep_inputs", prep, "--status")
 
 
 def test_stages_download_what_they_need(tmp_path, server):

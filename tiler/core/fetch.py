@@ -170,6 +170,14 @@ def missing(root, ds):
     return [f for f in ds.files if not (Path(root) / f.path).is_file()]
 
 
+def sha256_of(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        while block := fh.read(1 << 22):
+            h.update(block)
+    return h.hexdigest()
+
+
 def size_text(n):
     for unit, step in (("GB", 2**30), ("MB", 2**20), ("KB", 2**10)):
         if n >= step:

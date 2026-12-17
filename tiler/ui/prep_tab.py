@@ -12,6 +12,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDoubleSpinBox, QFi
 
 from tiler.core.print_sizes import SIZES, default_mm, on_ground
 from tiler.core.sources import shared_folder
+from tiler.core.take_in import take_in
+from tiler.ui.by_hand import ByHandBox, DownloadsWatch, DropPage
 from tiler.ui.open_file import KEY as QGIS_KEY, open_file, qgis_program
 from tiler.ui.prep_process import PrepProcess
 from tiler.ui.preview import Preview
@@ -254,6 +256,9 @@ class PrepTab(QWidget):
         self._todo = None                                           # what to put in the queue once the check is done
         self._stale = True                                          # the status on screen may be old
         self._live = {}                                             # the NOT_SAVED_YET settings it was worked out with that aren't saved
+        self._by_hand_shown = None                                  # the files to get by hand the panel shows
+        self.watch = DownloadsWatch(self)
+        self.watch.taken.connect(self._took)
 
         self.list = QTreeWidget()
         self.list.setHeaderLabels(["Stage", "Status"])
@@ -342,6 +347,7 @@ class PrepTab(QWidget):
         self.stop()
         self.project, self.status, self.problem, self._stale = project, {}, "", True
         self._trouble, self._live = {}, {}
+        self.watch.want(None, [])
         self.log.clear()
         self.pages.setCurrentIndex(0 if project is None or project.has("prep") else 1)
         self._show_status()
@@ -368,8 +374,10 @@ class PrepTab(QWidget):
     # ---------------------------------------------------------------- the stage on screen
     def _show_stage(self):
         self.fields, self.buttons = {}, {}
-        page = QWidget()
+        page = DropPage()
+        page.dropped.connect(self._take)
         column = QVBoxLayout(page)
+        self._by_hand_shown = None
         if self.project and self.project.has("prep"):
             stage, used = self.stage, self._in_use(self.stage)
             title = QLabel(stage.label)
@@ -396,6 +404,11 @@ class PrepTab(QWidget):
                 row.addWidget(button)
             row.addStretch(1)
             column.addLayout(row)
+            self._by_hand_shown = self.status.get(stage.name, {}).get("by_hand") or [] if used else []
+            if self._by_hand_shown:
+                box = ByHandBox(self.project.folder, self._by_hand_shown)
+                box.picked.connect(self._take)
+                column.addWidget(box)
             if used:
                 form = QFormLayout()
                 form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
@@ -474,6 +487,35 @@ class PrepTab(QWidget):
         self._show_status()
         self.preview.refresh()
 
+    # ---------------------------------------------------------------- files got by hand
+    def _want_files(self):
+        """Look out for the files the stages wait for in the Downloads folder; show them in the panel."""
+        paths = sorted({p for s in self.status.values() for p in s.get("by_hand") or []})
+        self.watch.want(self.project.folder if self.project else None, paths)
+        now = (self.status.get(self.stage.name, {}).get("by_hand") or []) if self.project and self.project.has("prep") else []
+        if self._by_hand_shown is not None and now != self._by_hand_shown:
+            self._show_stage()
+
+    def _take(self, paths):
+        """Picked or dropped by the user."""
+        if self.project:
+            self._took(*take_in(self.project.folder, paths))
+
+    def _took(self, taken, problems):
+        for path in taken:
+            self._say(f"{path}: taken into the sources folder (a copy)\n")
+        for text in problems:
+            self._say(f"Not taken: {text}\n")
+        if taken:
+            for s in self.status.values():
+                if s.get("by_hand"):
+                    s["by_hand"] = [p for p in s["by_hand"] if p not in taken]
+                    if not s["by_hand"]:                            # until the next check says more
+                        s.update(state="new", text="the files are here")
+            self._want_files()
+            self._show_status()
+            self.refresh()
+
     # ---------------------------------------------------------------- files
     def _interim(self, name):
         return self.project.to_path(self.project.get("INTERIM_FOLDER", "interim", "prep")) / name
@@ -529,7 +571,7 @@ class PrepTab(QWidget):
             elif status is None or status["state"] == "off":
                 state, text = None, "checking..." if self._check else "not known"
             else:
-                state, text = status["state"], status["text"]
+                state, text = ("waiting" if status.get("by_hand") else status["state"]), status["text"]
             text = capital(text)
             self._show_item(item, state, text)
             if s.name == "tile_grid" and state != "running" and s.name not in self._queue:
@@ -637,6 +679,7 @@ class PrepTab(QWidget):
             self.problem = text.splitlines()[-1] if "Traceback" in text else text
         check.deleteLater()
         self._show_status()
+        self._want_files()
         self.show_saved()
         self.preview.refresh()
         for stage in todo if todo and ok else ():
