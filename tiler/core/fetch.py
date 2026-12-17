@@ -176,7 +176,8 @@ def planned(project):
         for s in found.get("sources", []):
             info = {k: v for k, v in s.get("info", {}).items() if isinstance(v, str)}
             ds = Dataset(s["folder"], info)
-            ds.files = [File(t["path"], {"url": t["url"], **({"about": str(t["size"])} if t.get("size") else {})}, info)
+            ds.files = [File(t["path"], {"url": t["url"], **({"about": str(t["size"])} if t.get("size") else {}),
+                                         **({"window": ",".join(map(str, t["window"]))} if t.get("window") else {})}, info)
                         for t in found.get("tiles", []) if t.get("source") == s["name"]]
             out.append(ds)
     return out
@@ -547,6 +548,8 @@ class Fetch:
     def _download(self, f):
         target, part, origin = self.root / f.path, part_of(self.root, f), self.root / (f.path + ".part.from")
         target.parent.mkdir(parents=True, exist_ok=True)
+        if f.info.get("window"):
+            return self._cut(f, part, target)
         resumed = bool(_size(part))
         self._load(f, part, origin)
         if resumed and f.sha256 and self._sha256(f, part) != f.sha256:
@@ -562,6 +565,36 @@ class Fetch:
         os.replace(part, target)
         origin.unlink(missing_ok=True)
         return new
+
+    def _cut(self, f, part, target):
+        """A block of one huge cloud-optimized GeoTIFF (see dem_catalog/cog.py): only its own part is read. Not resumed: started again."""
+        from tiler.core.dem_catalog import cog          # rasterio: only here, the rest of this module needs nothing but Python
+        window = tuple(int(v) for v in f.info["window"].split(","))
+        part.unlink(missing_ok=True)
+        total = self.total[f.path] or 1
+
+        def progress(share):
+            self.have[f.path] = int(share * total)
+        failures = 0
+        while True:
+            try:
+                cog.cut(f.info["url"], window, part, progress, self.stopping)
+                break
+            except InterruptedError:
+                part.unlink(missing_ok=True)
+                raise Stopped
+            except Exception as e:                         # GDAL's own errors are not OSErrors
+                part.unlink(missing_ok=True)
+                failures += 1
+                if failures >= TRIES:
+                    raise Failed(f"cutting it out of {f.info['url']} failed {TRIES} times in a row ({e})")
+                if self.stopping.wait(PAUSE_S * 2 ** (failures - 1)):
+                    raise Stopped
+        self.have[f.path] = self.total[f.path] = _size(part)
+        if target.exists():
+            raise Failed("there is a file of that name now; it was left alone")
+        os.replace(part, target)
+        return ""
 
     def _renewed(self, f):
         return f"Try again; if the publisher has a new version and you want it, delete the size and sha256 lines of {f.path} in {LIST}"

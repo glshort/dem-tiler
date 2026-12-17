@@ -23,7 +23,7 @@ import numpy as np
 
 from tiler.core import fetch
 
-VERSION = 1                        # of the rule and the catalogue: a new one puts plans out of date
+VERSION = 2                        # of the rule and the catalogue: a new one puts plans out of date
 BARE, SURFACE = "bare ground", "surface"
 KINDS = ("automatic", BARE, SURFACE)
 CANOPY_M, LAYER_MM, DEFAULT_EXAG = 30.0, 0.08, 2.0          # automatic: bare ground where 30 m of trees would be more than a layer, at the default exaggeration
@@ -47,6 +47,7 @@ class Tile:
     url: str
     size: int = None
     cell: tuple = None             # (south, west) of a 1 x 1 degree tile
+    window: tuple = None           # (col, row, width, height): a block cut out of one huge file (see cog.py), not a file of its own
 
 
 @dataclass
@@ -83,8 +84,8 @@ def automatic_kind(scale):
 
 def sources():
     """All sources, finest last within each kind."""
-    from tiler.core.dem_catalog import copernicus, usgs
-    return [*copernicus.SOURCES, *usgs.SOURCES]
+    from tiler.core.dem_catalog import copernicus, nrcan, usgs
+    return [*copernicus.SOURCES, *nrcan.SOURCES, *usgs.SOURCES]     # at equal cells the first wins: MRDEM knows exactly where it has data, 3DEP doesn't
 
 
 def choose(target_m, kind, catalogue=None):
@@ -133,7 +134,8 @@ def plan(points, target_m, kind, say=print, catalogue=None):
         if not s.world:
             left &= ~(mine & covered(tiles, lon, lat))
         out["sources"].append(s.about())
-        out["tiles"] += [{"path": t.path, "url": t.url, "size": t.size, "source": s.name} for t in tiles]
+        out["tiles"] += [{"path": t.path, "url": t.url, "size": t.size, "source": s.name, **({"window": list(t.window)} if t.window else {})}
+                         for t in tiles]
         out["warnings"] += [text for name, text in warnings if name == s.name]
     return out
 
