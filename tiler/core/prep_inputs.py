@@ -85,7 +85,7 @@ _OPTIONAL_STAGES = {"ocean_border": ("OCEAN_MARGIN_MM", "OCEAN_CLOSE_GAPS_MM", "
                     "ice": ("ICE_SOURCE",),
                     "water": ("WATER_SOURCE",)}
 _OPTIONAL = ("VERBOSE", "OCEAN_JOIN_ISLANDS_MM", "OCEAN_MIN_PART_MM2", "OCEAN_SEA_MM", "OCEAN_NEIGHBOURS", "OCEAN_NEIGHBOURS_WHERE", "OCEAN_EDITS", "LAND_SOURCE_LAYER", "LAND_WHERE", "LAND_EDITS", "UNMAPPED_SOURCE_LAYER", "UNMAPPED_WHERE", "UNMAPPED_EASE_RATIO", "UNMAPPED_EASE_MAX_M",
-             "UNMAPPED_EDITS", "DEM_RES_M",
+             "UNMAPPED_EDITS", "DEM_RES_M", "COVER_YEAR",
              "ALL_VEG_EDITS", "CROPS_EDITS", "FOREST_EDITS", "ICE_SOURCE_LAYER", "ICE_EDITS",
              "WATER_SOURCE_LAYER", "WATER_WHERE", "WATER_JOIN_BY", "WATER_EDITS",
              "WATER_LINES_SOURCE", "WATER_LINES_SOURCE_LAYER", "WATER_LINES_WHERE",
@@ -148,6 +148,12 @@ def load_config(path, **changes):
     C["DEM_FROM_PLAN"] = C["DEM_KIND"] is not None and not C["DEM_SOURCES"]      # the DEM stage uses what Collect source DEMs picked
     if C["COVER_PROVIDER"] is not None and C["COVER_PROVIDER"] not in cover_catalog.PROVIDERS:
         raise SystemExit(f"config: COVER_PROVIDER must be one of {', '.join(repr(k) for k in cover_catalog.PROVIDERS)}")
+    if C["COVER_YEAR"] in (None, ""):
+        C["COVER_YEAR"] = cover_catalog.LATEST
+    elif str(C["COVER_YEAR"]).isdecimal():                # the app writes its choices as text
+        C["COVER_YEAR"] = int(C["COVER_YEAR"])
+    if C["COVER_YEAR"] != cover_catalog.LATEST and C["COVER_YEAR"] not in cover_catalog.ALL_YEARS:
+        raise SystemExit(f"config: COVER_YEAR must be \"latest\" or one of the years there is land cover for: {', '.join(map(str, cover_catalog.ALL_YEARS))}")
     if C["WATER_SOURCE"]:                                 # one file, or a list of them (one per state, for instance)
         one = isinstance(C["WATER_SOURCE"], str)
         found = [str((path.parent / p).resolve()) for p in ([C["WATER_SOURCE"]] if one else C["WATER_SOURCE"])]
@@ -1618,7 +1624,7 @@ def plan_cover_collect(C, create=False):
     for p, stage in zip(masks, ("land_mask", "unmapped")):
         need_result(p, "Collect land cover", stage)
     own, made = ocean_input(C)
-    params = {"COVER_PROVIDER": C["COVER_PROVIDER"], "crops": C["CROPS_SOURCE"] is not None, "catalogue": cover_catalog.VERSION, "CRS_WKT": C["CRS_WKT"]}
+    params = {"COVER_PROVIDER": C["COVER_PROVIDER"], "COVER_YEAR": C["COVER_YEAR"], "crops": C["CROPS_SOURCE"] is not None, "catalogue": cover_catalog.VERSION, "CRS_WKT": C["CRS_WKT"]}
     return Plan(stage_signature("cover_collect", COVER_COLLECT_VERSION, params, own, masks + made), cover_plan_path(C), [])
 
 
@@ -1630,14 +1636,16 @@ def stage_cover_collect(C, force):
         return
     plan = plan_cover_collect(C, create=True)
     if not stage_is_current(C, "cover_collect", "Collect land cover", plan, force):
-        info(f"Collect land cover: {C['COVER_PROVIDER']}")
+        info(f"Collect land cover: {C['COVER_PROVIDER']}, {'the most recent year' if C['COVER_YEAR'] == cover_catalog.LATEST else C['COVER_YEAR']}")
         margin = C["DEM_RES_M"] * dem_catalog.MARGIN_CELLS
         with step("Reading the land"):
             parts = [g for p in dem_masks(C) for g in gpd.read_file(p).to_crs(C["CRS"]).geometry.values if g is not None]
             lon, lat = dem_catalog.area_points(parts, C["CRS"], 3000.0, margin, ocean_border(C).buffer(margin))
         if not len(lon):
             raise SystemExit("Collect land cover: there is no land inside the ocean border")
-        found = cover_catalog.plan((lon, lat), C["COVER_PROVIDER"], C["CROPS_SOURCE"] is not None, info)
+        found = cover_catalog.plan((lon, lat), C["COVER_PROVIDER"], C["CROPS_SOURCE"] is not None, info, year=C["COVER_YEAR"])
+        for text in found["warnings"]:
+            warn(f"  {text}")
         if not found["tiles"]:
             raise SystemExit("Collect land cover: no land cover found for this map")
         tmp = plan.out.with_name(plan.out.name + ".part")
@@ -1672,17 +1680,31 @@ def cover_raster(C, pre, path, force):
     # a file, or tiles (a folder, a packed file) joined into one virtual raster
     layers = dem_layers([C[f"{pre}_SOURCE"]], ocean_border(C).bounds, C["RIO_CRS"], -1.0, info, lambda f: sources.unpack(f, unpacked(C), info),
                         heights=False, listed=lambda folder: listed(C, folder))
-    if len(layers) > 1:
-        raise SystemExit(f"{pre}_SOURCE: its tiles don't fit together (another projection or cell size): {', '.join(l.label for l in layers)}")
-    src_path, keep = layers[0].path, layers[0].memory           # noqa: F841 (keeps the virtual raster alive)
     out = np.zeros((H, W), dtype=np.float32)
     found = set()
-    windows, files = list(_windows(W, H, 1024)), PerThread(lambda: rasterio.open(src_path))
+    windows = list(_windows(W, H, 1024))
+    for layer in layers:                                  # tiles in several projections (UTM zones): one after the other, the higher share wins
+        _read_cover(C, pre, layer, res, classes, transform, windows, out, found, len(layers) > 1)
+    absent = [c for c in classes if c not in found]
+    if absent:
+        warn(f"{pre}_CLASSES: {', '.join(map(str, absent))} not found in {', '.join(l.label for l in layers)} on this map")
+    tmp = str(path) + ".part.tif"
+    with rasterio.open(tmp, "w", **_profile(transform, W, H, None, C["RIO_CRS"])) as dst:
+        dst.write(out, 1)
+        dst.update_tags(PREP_SIGNATURE=sig)
+    replace_file(tmp, path)
+    return out, transform
+
+
+def _read_cover(C, pre, layer, res, classes, transform, windows, out, found, several):
+    """The share of the wanted classes of one group of tiles, into `out` (the higher where it has some already)."""
+    src_path, keep = layer.path, layer.memory               # noqa: F841 (keeps the virtual raster alive)
+    files = PerThread(lambda: rasterio.open(src_path))
     with rasterio.open(src_path) as src:
         if src.crs is None:
             raise SystemExit(f"{src_path} has no CRS")
         if src.crs.is_projected and src.crs.linear_units in ("metre", "meter") and max(src.res) > res * 1.05:
-            warn(f"{layers[0].label} has {max(src.res):g} m cells, coarser than {pre}_RES_M = {res:g}")
+            warn(f"{layer.label} has {max(src.res):g} m cells, coarser than {pre}_RES_M = {res:g}")
         cells = (1024 * res / max(src.res)) ** 2 if src.crs.is_projected else 1e8           # of the source in a window, about 10 bytes each
     threads = max(1, min(THREADS, int(2e9 / (10 * cells))))
 
@@ -1709,19 +1731,11 @@ def cover_raster(C, pre, path, force):
 
     with files:
         for i, (win, (part, there)) in enumerate(zip(windows, in_threads(read, windows, threads)), 1):
-            chunk_progress(i, len(windows), "Reading land cover")
+            chunk_progress(i, len(windows), "Reading land cover" + (f", {layer.label}" if several else ""))
             found.update(there)
             if part is not None:
-                out[win.row_off:win.row_off + win.height, win.col_off:win.col_off + win.width] = part
-    absent = [c for c in classes if c not in found]
-    if absent:
-        warn(f"{pre}_CLASSES: {', '.join(map(str, absent))} not found in {layers[0].label} on this map")
-    tmp = str(path) + ".part.tif"
-    with rasterio.open(tmp, "w", **_profile(transform, W, H, None, C["RIO_CRS"])) as dst:
-        dst.write(out, 1)
-        dst.update_tags(PREP_SIGNATURE=sig)
-    replace_file(tmp, path)
-    return out, transform
+                rows, cols = slice(win.row_off, win.row_off + win.height), slice(win.col_off, win.col_off + win.width)
+                out[rows, cols] = np.maximum(out[rows, cols], part)
 
 
 def _cover_params(C, pre):

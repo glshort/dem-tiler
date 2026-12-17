@@ -1,10 +1,13 @@
 """The stage "Collect land cover": which provider is picked, and the whole way on the synthetic map, with a server on this computer standing in for
 ESA WorldCover."""
 import json
+import re
 
 import geopandas as gpd
 import numpy as np
+import pytest
 import rasterio
+from pyproj import Transformer
 from rasterio.transform import from_origin
 from rasterio.warp import Resampling, reproject
 
@@ -13,20 +16,64 @@ from test_fetch import server  # noqa: F401  (a fixture)
 from test_pipeline import run
 from test_sources import set_line
 from tiler.core import cover_catalog, dem_catalog
+from tiler.core.dem_catalog import cog
 
 
-def test_the_provider():
+def fake_coarse(url):
+    """NLCD's coarse copy as the map service would send it, for the box asked for: data west of 83.03 W only (Detroit, not Windsor)."""
+    x0, x1 = map(float, re.search(r"subset=[Xx]\(([^,]+),([^)]+)\)", url).groups())
+    y0, y1 = map(float, re.search(r"subset=[Yy]\(([^,]+),([^)]+)\)", url).groups())
+    n = 50
+    transform = from_origin(x0, y1, (x1 - x0) / n, (y1 - y0) / n)
+    cols, rows = np.meshgrid(np.arange(n) + 0.5, np.arange(n) + 0.5)
+    crs = 3338 if "_AK" in url else 5070
+    lon, _ = Transformer.from_crs(crs, 4326, always_xy=True).transform(*(transform @ (cols, rows)))
+    return np.where(np.asarray(lon) < -83.03, 41, 0).astype("uint8"), transform
+
+
+def test_the_provider_and_year(monkeypatch):
+    monkeypatch.setattr(cover_catalog.NLCD, "coarse", staticmethod(fake_coarse))
+    monkeypatch.setattr(cog.CogBlocks, "covers", lambda self, lon, lat: (np.asarray(lon) > -83.03) & (np.asarray(lon) < -52) & (np.asarray(lat) > 41.6))   # NRCan
     iowa = np.linspace(-96, -91, 10), np.linspace(41, 43, 10)
-    over_the_border = np.array([-96.0, -96.0]), np.array([42.0, 51.0])          # Manitoba
+    over_the_border = np.array([-96.0, -96.0]), np.array([42.0, 51.0])          # Manitoba: outside every state's box, no question asked
+    detroit, windsor = (np.array([-83.08]), np.array([42.36])), (np.array([-82.98]), np.array([42.29]))     # Windsor lies in Michigan's box
+    nowhere = np.array([10.0]), np.array([50.0])
     assert cover_catalog.choose("automatic", *iowa).name == "nlcd_2021"
+    assert cover_catalog.choose("automatic", *detroit).name == "nlcd_2021"
+    assert cover_catalog.choose("automatic", *windsor).name == "nrcan_landcover_2020"
     assert cover_catalog.choose("automatic", *over_the_border).name == "esa_worldcover_2021"
+    assert cover_catalog.choose("automatic", *nowhere).name == "esa_worldcover_2021"
+    assert cover_catalog.choose("automatic", *iowa, year=2016).name == "nlcd_2016"
+    assert cover_catalog.choose("automatic", *iowa, year=2020).name == "esa_worldcover_2020"      # NLCD has no 2020
+    assert cover_catalog.choose("automatic", np.array([-150.0]), np.array([61.2])).name == "nlcd_ak_2016"     # Anchorage (fake: west of 83 W)
     assert cover_catalog.choose("worldcover", *iowa).name == "esa_worldcover_2021"
-    nlcd = cover_catalog.NLCD()
+    assert cover_catalog.choose("esri", *iowa).name == "esri_lulc_2023"
+    assert cover_catalog.choose("nrcan", *iowa, year=2015).name == "nrcan_landcover_2015"
+    with pytest.raises(SystemExit, match="worldcover has 2020, 2021"):
+        cover_catalog.choose("worldcover", *iowa, year=2016)
+    with pytest.raises(SystemExit, match="none of the land cover sources"):
+        cover_catalog.choose("automatic", *nowhere, year=2016)
+
+    nlcd = cover_catalog.NLCD(2021)
     assert cover_catalog.roles(nlcd, crops_used=True)["all_veg"] == [51, 52, 71, 72, 74, 95]
     assert cover_catalog.roles(nlcd, crops_used=False)["all_veg"] == [51, 52, 71, 72, 74, 81, 82, 95]
     tiles = nlcd.tiles(*iowa, say=lambda *a: None)
     assert tiles[0].path.startswith("land_cover/nlcd_2021/nlcd_2021_") and "subset=X(" in tiles[0].url and tiles[0].size == 25_000_000
+    assert "NLCD_2016_Land_Cover_AK" in cover_catalog.NLCD(2016, "AK").tiles(np.array([-150.0]), np.array([61.2]), say=lambda *a: None)[0].url
     assert cover_catalog.WorldCover.tile_name(48, -156) == "N48W156" and cover_catalog.WorldCover.tile_name(-3, 9) == "S03E009"
+    esri = cover_catalog.Esri(2023)
+    assert esri.tile_name(-149.9, 61.2) == "06V" and esri.tile_name(-93.6, 42.0) == "15T" and esri.tile_name(151.2, -33.9) == "56H"
+    blocks = cover_catalog.NRCan(2020).blocks
+    assert blocks.folder == "land_cover/nrcan_landcover_2020/" and blocks.stem() == "landcover-2020-classification"
+
+
+def test_plan_names_the_year(monkeypatch, server):
+    monkeypatch.setenv(dem_catalog.STAND_IN, server.url)
+    url = "/esa-worldcover.s3.eu-central-1.amazonaws.com/v100/2020/map/ESA_WorldCover_10m_2020_v100_N48W156_Map.tif"
+    server.files[url] = b"x" * 10
+    found = cover_catalog.plan((np.array([-155.5]), np.array([48.5])), "worldcover", True, say=lambda *a: None, year=2020)
+    assert found["provider"] == "esa_worldcover_2020" and found["year"] == 2020 and found["sources"][0]["year"] == 2020
+    assert [t["path"] for t in found["tiles"]] == ["land_cover/esa_worldcover_2020/ESA_WorldCover_10m_2020_v100_N48W156_Map.tif"]
 
 
 def worldcover_tile(folder, south, west, cells=1500):
@@ -78,3 +125,31 @@ def test_collected_and_used(tmp_path, server, monkeypatch):
     set_line(prep, "ALL_VEG_SOURCE", '"land_cover.tif"')
     set_line(prep, "ALL_VEG_CLASSES", "[1, 2]")
     assert "Collect land cover: not used: no land cover layer" in run("tiler.core.prep_inputs", prep, "--status")
+
+
+def test_tiles_in_two_projections(tmp_path):
+    """Land cover in tiles of two projections (UTM zones, as Esri's): read one after the other, the same forest as from one file."""
+    _, prep = make_project(tmp_path, variant="veg")
+    run("tiler.core.prep_inputs", prep)
+    forest_before = area(tmp_path / "interim" / "forest_mask.gpkg")
+    folder = tmp_path / "two_zones"
+    folder.mkdir()
+    with rasterio.open(tmp_path / "land_cover.tif") as src:
+        a, profile = src.read(1), src.profile
+        half = a.shape[1] // 2
+        west = np.where(np.arange(a.shape[1]) < half, a, 0).astype(a.dtype)
+        with rasterio.open(folder / "west.tif", "w", **profile) as dst:
+            dst.write(west, 1)
+        east = np.where(np.arange(a.shape[1]) >= half, a, 0).astype(a.dtype)
+        cells = 1500
+        x0, y0, x1, y1 = rasterio.warp.transform_bounds(src.crs, "EPSG:4326", *src.bounds)
+        transform = from_origin(x0, y1, (x1 - x0) / cells, (y1 - y0) / cells)
+        out = np.zeros((cells, cells), dtype=a.dtype)
+        reproject(east, out, src_transform=src.transform, src_crs=src.crs, dst_transform=transform, dst_crs="EPSG:4326", src_nodata=0, dst_nodata=0,
+                  resampling=Resampling.nearest)
+        with rasterio.open(folder / "east.tif", "w", driver="GTiff", dtype=a.dtype, count=1, width=cells, height=cells, crs="EPSG:4326",
+                           transform=transform, nodata=0) as dst:
+            dst.write(out, 1)
+    set_line(prep, "FOREST_SOURCE", '"two_zones"')
+    run("tiler.core.prep_inputs", prep)                  # stopped before: "its tiles don't fit together"
+    assert abs(area(tmp_path / "interim" / "forest_mask.gpkg") / forest_before - 1) < 0.03

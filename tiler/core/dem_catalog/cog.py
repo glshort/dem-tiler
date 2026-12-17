@@ -41,9 +41,14 @@ def remote(url):
 class CogBlocks(Source):
     """A source of one COG at `url`, fetched in blocks. boxes: (west, south, east, north) where it may have data, so that maps elsewhere never ask."""
 
-    def __init__(self, name, label, url, cell_m, kind, datum, info, boxes, block=BLOCK, spacing_m=3000.0):
+    def __init__(self, name, label, url, cell_m, kind, datum, info, boxes, block=BLOCK, spacing_m=3000.0, folder=None, bytes_per_cell=BYTES_PER_CELL):
+        """folder: below the shared one, if not elevation/<name>/ (land cover, say); bytes_per_cell: about, compressed (heights 2.4, classes 0.3)."""
         super().__init__(name, label, cell_m, kind, datum, info, spacing_m=spacing_m)
-        self.url, self.boxes, self.block = url, boxes, block
+        self.url, self.boxes, self.block, self._folder, self.bytes_per_cell = url, boxes, block, folder, bytes_per_cell
+
+    @property
+    def folder(self):
+        return self._folder or super().folder
 
     def stem(self):
         return self.url.rsplit("/", 1)[-1].rsplit(".", 1)[0]
@@ -107,7 +112,7 @@ class CogBlocks(Source):
             col, row = bc * self.block, br * self.block
             w, h = min(self.block, width - col), min(self.block, height - row)
             name = f"{self.stem()}_r{br:03d}_c{bc:03d}.tif"
-            t = Tile(f"{self.folder}{name}", self.url, int(w * h * BYTES_PER_CELL))
+            t = Tile(f"{self.folder}{name}", self.url, int(w * h * self.bytes_per_cell))
             t.window = (col, row, w, h)
             out.append(t)
         return out

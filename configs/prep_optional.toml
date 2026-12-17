@@ -60,12 +60,15 @@ DEM_KIND = "automatic"             # "automatic", "bare ground" or "surface"
 
 
 # ---------------------------------------------------------------- stage 3b: collect land cover
-# Finds land cover for the land inside the ocean border and downloads it, with the classes each layer needs: NLCD 2021 (30 m) where the whole
-# map lies in the lower 48, ESA WorldCover 2021 (10 m) anywhere else. Used by the land cover layers below whose SOURCE is empty (""); with
-# empty CLASSES ([]) they take the provider's: forest, all vegetation (green, not forest or cropland), cropland.
+# Finds land cover for the land inside the ocean border and downloads it, with the classes each layer needs. Automatic: the national source whose
+# data covers the whole map (NLCD 30 m for the lower 48 or for Alaska, NRCan 30 m for Canada), else ESA WorldCover (10 m, the whole world); Esri's
+# 10 m annual map only when named. Used by the land cover layers below whose SOURCE is empty (""); with empty CLASSES ([]) they take the provider's:
+# forest, all vegetation (green, not forest or cropland), cropland.
 # Output: interim/cover_plan.json (the files and classes picked).
 [cover_collect]
-COVER_PROVIDER = "automatic"       # "automatic", "nlcd" or "worldcover"
+COVER_PROVIDER = "automatic"       # "automatic", "nlcd" (lower 48), "nlcd_alaska", "nrcan" (Canada), "worldcover" or "esri"
+COVER_YEAR = "latest"              # "latest" = the provider's most recent, or a year it has: nlcd 2001, 2004, 2006, 2008, 2011, 2013, 2016, 2019, 2021;
+                                   # nlcd_alaska 2001, 2011, 2016; nrcan 2010, 2015, 2020; worldcover 2020, 2021; esri 2017 to 2023
 
 
 # ---------------------------------------------------------------- stage 4: all vegetation

@@ -3,6 +3,7 @@
 Only names and texts: what the settings do is in tiler/core/prep_inputs.py, starting values are in configs/prep_*.toml."""
 from typing import NamedTuple
 
+from tiler.core import cover_catalog
 from tiler.core.print_sizes import SIZES, is_set
 
 
@@ -33,7 +34,7 @@ class Stage(NamedTuple):
 
 
 CHOICES = {"resampling": ("average", "bilinear", "cubic", "cubic_spline", "lanczos", "nearest", "med", "mode", "min", "max"),
-           "dem_kind": ("automatic", "bare ground", "surface"), "cover_provider": ("automatic", "nlcd", "worldcover")}
+           "dem_kind": ("automatic", "bare ground", "surface"), "cover_provider": cover_catalog.PROVIDERS, "cover_year": (cover_catalog.LATEST, *map(str, cover_catalog.ALL_YEARS))}
 
 
 def _layer(prefix):
@@ -144,11 +145,14 @@ STAGES = (
            Setting("DEM_FILL_MAX_DIST_KM", "Fill holes up to", "number", "Holes are filled up to this far from the nearest data", "km"),
            Setting("DEM_FILL_SMOOTHING", "Smoothing passes", "whole", "Over the filled cells only; none leaves streaks in big holes", "", "none", maximum=100)),
           after=("ocean_border", "land_mask", "unmapped", "dem_collect"), optional=False),
-    Stage("cover_collect", "Collect land cover", "Finds land cover for the land on the map and downloads it, with the classes each layer needs: NLCD 2021 "
-          "(30 m) where the whole map lies in the lower 48, ESA WorldCover (10 m) anywhere else. Used by All vegetation, Forest and Cropland when their "
+    Stage("cover_collect", "Collect land cover", "Finds land cover for the land on the map and downloads it, with the classes each layer needs: NLCD (30 m) "
+          "for the lower 48 or Alaska, NRCan (30 m) for Canada, ESA WorldCover (10 m) anywhere else, or Esri's 10 m map; the most recent year unless you pick one. Used by All vegetation, Forest and Cropland when their "
           "land cover is left empty.",
           "cover_plan.json", "",
-          (Setting("COVER_PROVIDER", "Provider", "cover_provider", "Automatic: NLCD where the whole map lies in the lower 48, else ESA WorldCover"),),
+          (Setting("COVER_PROVIDER", "Provider", "cover_provider", "Automatic: the national source whose data covers the whole map (NLCD in the lower 48, NLCD Alaska, "
+                   "NRCan in Canada), else ESA WorldCover. Esri's 10 m map only when picked here"),
+           Setting("COVER_YEAR", "Year", "cover_year", "latest = the provider's most recent. "
+                   + "; ".join(f"{k}: {', '.join(map(str, y))}" for k, y in cover_catalog.YEARS.items()))),
           after=("ocean_border", "land_mask", "unmapped")),
     Stage("all_veg", "All vegetation", "Everything green, as smooth patches from a land cover raster. Forest is painted over it; it is painted over cropland.",
           "all_veg_mask.gpkg", "all_veg_mask_debug.gpkg", _cover("ALL_VEG"), after=("ocean_border", "land_mask", "cover_collect")),
