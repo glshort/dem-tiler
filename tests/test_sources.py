@@ -14,7 +14,8 @@ from rasterio.transform import from_origin
 from rasterio.warp import Resampling, calculate_default_transform, reproject
 from shapely.geometry import LineString, Point, box
 
-from synthetic import CENTRE, CRS, make_project
+from synthetic import CENTRE, CRS, ROOT, make_project
+from test_fetch import server  # noqa: F401  (a fixture)
 from test_pipeline import run
 from tiler.core import prep_inputs as prep_core
 from tiler.core.dem_sources import files_in
@@ -108,7 +109,41 @@ def test_folders_shared_with_other_projects(tmp_path):
     assert out.count("1 more in this folder aren't in this project's SOURCES.md") >= 2, out
     assert np.array_equal(dem(tmp_path), before)
     (shared / files[0]).unlink()
-    assert "not downloaded yet" in run("tiler.core.prep_inputs", prep, "--status")
+    assert "can't be downloaded by a program" in run("tiler.core.prep_inputs", prep, "--status")
+
+
+def test_stages_download_what_they_need(tmp_path, server):
+    """A tile on the list that isn't there: --status says it is to be downloaded and touches nothing; running the stage gets it, and the result is
+    the same as with all tiles there from the start."""
+    _, prep = make_project(tmp_path)
+    shared = tmp_path / "sources"
+    cut_into_tiles(tmp_path / "dem_source.tif", shared / "heights", 150)
+    files = sorted(f.relative_to(shared).as_posix() for f in shared.rglob("*.tif"))
+    set_line(prep, "DEM_SOURCES", '["sources/heights"]')
+    run("tiler.core.prep_inputs", prep)
+    before = dem(tmp_path)
+
+    gone = shared / files[1]
+    server.files["/" + files[1]] = gone.read_bytes()
+    gone.unlink()
+    (tmp_path / "SOURCES.md").write_text("## heights/\n\n" + "".join(f"## {f}\n" + (f"- url: {server.url}/{f}\n" if f == files[1] else "") + "\n"
+                                                                      for f in files), encoding="utf-8")
+    status = run("tiler.core.prep_inputs", prep, "--status")
+    assert "DEM: out of date, 1 file to download" in status, status
+    assert not gone.exists() and not server.asked
+    out = run("tiler.core.prep_inputs", prep, "--only", "dem")
+    assert "DEM_SOURCES: downloading 1 file" in out and gone.exists(), out
+    assert np.array_equal(dem(tmp_path), before)
+    assert f"- sha256: " in (tmp_path / "SOURCES.md").read_text(encoding="utf-8")          # written down for the next time
+
+    other = shared / files[2]                              # one that can't come: the stage stops and says why
+    server.files.pop("/" + files[2], None)
+    other.unlink()
+    (tmp_path / "SOURCES.md").write_text((tmp_path / "SOURCES.md").read_text(encoding="utf-8").replace(f"## {files[2]}\n", f"## {files[2]}\n- url: {server.url}/{files[2]}\n"),
+                                         encoding="utf-8")
+    r = subprocess.run([sys.executable, "-m", "tiler.core.prep_inputs", str(prep), "--only", "dem"], cwd=ROOT, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
+    assert r.returncode != 0 and "the download failed" in r.stdout + r.stderr and "404" in r.stdout + r.stderr, r.stdout + r.stderr
 
 
 def test_folders_without_heights(tmp_path):

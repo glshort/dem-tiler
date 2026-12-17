@@ -270,8 +270,8 @@ def only_listed(project, folder):
     return {Path(folder) / f.path[len(mine) + 1:] for ds in datasets for f in ds.files if f.path.startswith(mine + "/")} or None
 
 
-def not_there(project, source):
-    """Files a source setting needs that are on the project's list but not there: a half-filled folder of tiles would go unnoticed."""
+def wanted(project, source):
+    """[(dataset, file)] a source setting needs that are on the project's list but not there: a half-filled folder of tiles would go unnoticed."""
     root, mine = shared_folder(project), _in_shared(project, source)
     if mine is None:
         return []
@@ -280,8 +280,21 @@ def not_there(project, source):
     except Problem:
         return []                                          # says so where it matters, when downloading
     stem = mine[:-4] + "." if mine.lower().endswith(".shp") else None
-    return [f.path for ds in datasets for f in missing(root, ds)
+    return [(ds, f) for ds in datasets for f in missing(root, ds)
             if f.path == mine or f.path.startswith(mine + "/") or mine.startswith(f.path + "/") or (stem and f.path.startswith(stem))]
+
+
+def not_there(project, source):
+    """The paths of wanted()."""
+    return [f.path for _, f in wanted(project, source)]
+
+
+def only_these(pairs):
+    """Datasets holding only these (dataset, file) pairs, for a Fetch of just what one setting needs."""
+    out = {}
+    for ds, f in pairs:
+        out.setdefault(ds.path, Dataset(ds.path, ds.info)).files.append(f)
+    return list(out.values())
 
 
 # ---------------------------------------------------------------- download

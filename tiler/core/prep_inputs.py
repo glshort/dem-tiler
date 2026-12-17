@@ -389,12 +389,60 @@ def raster_files(C, sources):
     return [f for p in sources for f in files_in(p, only=listed(C, p))]
 
 
+DOWNLOAD = False                   # set when stages run: a source on the project's list that isn't there yet is downloaded then (never by --status)
+DOWNLOADS_AT_ONCE = fetch.AT_ONCE
+
+
+class Download(SystemExit):
+    """Files a stage needs are on the project's list and can be downloaded: running the stage gets them."""
+
+
 def need_source(C, key):
+    """Stop if a source isn't set, or if files of it that are on the project's list aren't there. Those a program can get are downloaded first
+    when the stage runs; --status only says how many there are."""
     if not C[key]:
         raise SystemExit(f"{key} is not set in the prep config")
-    gone = [f for p in (C[key] if isinstance(C[key], list) else [C[key]]) for f in fetch.not_there(C["_PROJECT"], p)]
-    if gone:
-        raise SystemExit(f"{key}: {gone[0]}{f' and {len(gone) - 1} more files are' if len(gone) > 1 else ' is'} not downloaded yet (Sources tab, or python -m tiler.core.fetch)")
+    gone = list({f.path: (ds, f) for p in (C[key] if isinstance(C[key], list) else [C[key]]) for ds, f in fetch.wanted(C["_PROJECT"], p)}.values())
+    if not gone:
+        return
+    by_hand = [f for _, f in gone if f.by_hand]
+    if by_hand:
+        f = by_hand[0]
+        more = f" and {len(by_hand) - 1} more files" if len(by_hand) > 1 else ""
+        raise SystemExit(f"{key}: {Path(f.path).name}{more} can't be downloaded by a program ({f.by_hand}): get {'them' if more else 'it'} by hand, see the Sources tab")
+    if not DOWNLOAD:
+        raise Download(f"{len(gone)} file{'s' if len(gone) > 1 else ''} to download")
+    download(C, key, gone)
+
+
+def download(C, key, pairs):
+    """Get these (dataset, file) pairs into the shared sources folder, with progress for the app."""
+    root = sources.shared_folder(C["_PROJECT"])
+    tty = sys.stdout.isatty() and not EVENTS
+
+    def say(text):
+        print(("\r" if tty else "") + f"  {text}", flush=True)
+
+    def progress(**what):
+        if what["event"] != "progress":
+            return
+        if what["total"]:
+            event(event="progress", label="Downloading", done=what["done"], total=what["total"])
+        else:
+            event(event="progress", label=f"Downloading, {fetch.size_text(what['done'])}", done=0, total=0)
+        if tty:
+            print(f"\r  Downloading: {fetch.progress_text(what)}", end="", flush=True)
+
+    info(f"{key}: downloading {len(pairs)} file{'s' if len(pairs) > 1 else ''} into {root}")
+    errors = fetch.Fetch(C["_PROJECT"], root, fetch.only_these(pairs), say, progress, DOWNLOADS_AT_ONCE).run()
+    if tty:
+        print(flush=True)
+    if errors:
+        first = next(iter(errors.values()))
+        raise SystemExit(f"{key}: the download failed: {first}" + (f" (and {len(errors) - 1} more)" if len(errors) > 1 else ""))
+    left = [f for p in (C[key] if isinstance(C[key], list) else [C[key]]) for f in fetch.not_there(C["_PROJECT"], p)]
+    if left:
+        raise SystemExit(f"{key}: {left[0]} is still not there after the download")
 
 
 def need_result(path, label, stage):
@@ -1999,6 +2047,13 @@ def stage_status(C):
                     text += f" for now ({' and '.join(after)} first)"
             except Waiting as e:
                 state, text = "waiting", f"waiting for {next(x.label for x in STAGES if x.name == e.stage)}"
+            except Download as e:                         # sources come first in the plans: what it waits for has to be found out here
+                first = next((x for x in out if x["stage"] in s.after and x["state"] in ("new", "waiting", "problem")), None)
+                if first:
+                    state, text = "waiting", f"waiting for {next(x.label for x in STAGES if x.name == first['stage'])}"
+                else:
+                    state = "outdated" if _stage_record(C, s.name).get("results") else "new"
+                    text = f"{'out of date' if state == 'outdated' else 'not run yet'}, {e}"
             except SystemExit as e:
                 state, text = "problem", str(e)
             if state != "current" or after:
@@ -2010,7 +2065,7 @@ def stage_status(C):
 
 
 def main():
-    global VERBOSE, EVENTS
+    global VERBOSE, EVENTS, DOWNLOAD, DOWNLOADS_AT_ONCE
     utf8_output()
     ap = argparse.ArgumentParser(description="Rebuild the tiler's input layers from the raw source data.")
     ap.add_argument("config", help="the prep.toml of a project")
@@ -2022,8 +2077,12 @@ def main():
     ap.add_argument("--with", dest="settings", default="{}", help="with --status: settings to use instead of those in the tiler's config, as JSON: "
                                                                   "{\"PRINT_SIZE_MM\": 800}")
     ap.add_argument("--events", action="store_true", help="also write the status and progress in a form the app can read")
+    ap.add_argument("--downloads-at-once", type=int, default=fetch.AT_ONCE, metavar="N",
+                    help=f"files of a missing source downloaded side by side (default {fetch.AT_ONCE})")
     a = ap.parse_args()
-    EVENTS = a.events
+    if a.downloads_at_once < 1:
+        ap.error("--downloads-at-once must be at least 1")
+    EVENTS, DOWNLOAD, DOWNLOADS_AT_ONCE = a.events, not a.status, a.downloads_at_once
     changes = json.loads(a.settings)
     if changes and not a.status:
         raise SystemExit("--with only goes with --status: the stages use the settings in the files")

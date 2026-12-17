@@ -787,7 +787,8 @@ class PrepTab(QWidget):
 
     def _start(self, name):
         options = self._queue.pop(name)
-        self._runs[name] = p = PrepProcess(self.project.folder / FILES["prep"], ["--only", name, *options], self)
+        self._runs[name] = p = PrepProcess(self.project.folder / FILES["prep"], ["--only", name, *options,
+                                                                                 "--downloads-at-once", str(self.window_.app_tab.downloads.value())], self)
         p.options = options
         self._doing[name], self._lines[name] = "Running", ""
         p.text.connect(lambda text: self._heard(name, text))
