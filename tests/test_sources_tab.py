@@ -1,5 +1,6 @@
 """The Sources tab: everything in the app's Sources folder, for all projects, with downloads under way seen from the files alone."""
 import os
+import shutil
 import time
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")               # before Qt starts
@@ -9,7 +10,7 @@ from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
 
 from test_fetch import DATA, entry, write_list
-from tiler.core import archive, fetch
+from tiler.core import archive, fetch, sources
 from tiler.ui.main_window import MainWindow
 
 
@@ -111,4 +112,110 @@ def test_tab_with_and_without_a_project(tmp_path, shared_sources):
     assert tab.items["dem/"].isExpanded() and "dem/4.tif" in tab.rows["dem/"] and tab.current_file == "dem/3.tif"
     w.new_project("d")                                                # the tab stays, last, for all projects
     assert w.tabs.isTabVisible(w.tabs.indexOf(tab)) and w.tabs.indexOf(tab) == w.tabs.count() - 1
+    w.deleteLater()
+
+
+def test_check_sha256(tmp_path, shared_sources):
+    projects = two_projects(tmp_path, shared_sources)
+    entries = archive.inventory(shared_sources, projects)
+    dem = {e.path: e for e in entries}["dem/"]
+    todo = archive.to_check(shared_sources, entries)
+    assert [f.path for f in todo] == ["dem/1.tif", "dem/2.tif"]               # there and with a sha256 listed
+    (shared_sources / "dem" / "2.tif").write_bytes(DATA[::-1])                # same size, other bytes: only a check finds it
+    assert archive.status(shared_sources, dem)["state"] == "new"
+    seen = []
+    assert archive.check(shared_sources, todo, lambda d, t: seen.append((d, t))) == {"dem/1.tif": True, "dem/2.tif": False}
+    assert seen[-1] == (2 * len(DATA), 2 * len(DATA)) and archive.to_check(shared_sources, entries) == []
+    assert archive.file_status(shared_sources, dem, "dem/1.tif")["text"] == "Ready, checked"
+    assert archive.file_status(shared_sources, dem, "dem/2.tif")["state"] == "problem"
+    (shared_sources / "dem" / "3.tif").write_bytes(DATA)
+    s = archive.status(shared_sources, dem)
+    assert s["state"] == "problem" and s["text"].startswith("1 of 3 files: not the listed file")
+    (shared_sources / "dem" / "2.tif").write_bytes(DATA)                      # downloaded again: no longer checked
+    assert archive.file_status(shared_sources, dem, "dem/2.tif")["text"] == "Ready"
+    assert [f.path for f in archive.to_check(shared_sources, entries)] == ["dem/2.tif", "dem/3.tif"]
+    assert archive.check(shared_sources, archive.to_check(shared_sources, entries), stop=lambda: True) == {}
+    assert "dem" not in [e.path.split("/")[0] for e in archive.inventory(shared_sources, projects) if e.path.startswith(".")]
+    assert archive.CHECKED not in [p for e in archive.inventory(shared_sources, projects) for p in e.unlisted]
+
+
+def test_removal(tmp_path, shared_sources):
+    projects = two_projects(tmp_path, shared_sources)
+    (shared_sources / "water.zip").write_bytes(DATA)
+    copy = shared_sources / sources.UNPACKED / "water.zip"                    # its shared unpacked copy goes with it
+    copy.mkdir(parents=True)
+    (copy / "w.gpkg").write_bytes(b"g")
+    (copy.parent / "water.zip.json").write_text("{}")
+    entries = {e.path: e for e in archive.inventory(shared_sources, projects)}
+    assert sources.UNPACKED not in str([p for e in entries.values() for p in e.unlisted])
+    assert set(archive.removal(shared_sources, entries["water.zip"])) == {shared_sources / "water.zip", copy, copy.parent / "water.zip.json"}
+    assert archive.removal(shared_sources, entries["old/"]) == [shared_sources / "old"]              # a folder all of whose files go
+    assert archive.removal(shared_sources, entries["dem/"]) == [shared_sources / "dem"]
+    (shared_sources / "dem" / "3.tif.part").write_bytes(b"p")
+    assert archive.removal(shared_sources, entries["dem/"], "dem/3.tif") == [shared_sources / "dem" / "3.tif.part"]
+    unused = [p for e in archive.unused(entries.values()) for p in archive.removal(shared_sources, e, unused_only=True)]
+    assert sorted(unused) == sorted([shared_sources / "dem" / "readme.txt", shared_sources / "old", shared_sources / "stray.zip"])
+    assert archive.removal_size(unused) == 3 + 10 + 5
+    (shared_sources / "dem" / "1.cpg").write_bytes(b"UTF-8")                  # goes with 1.tif: never unused
+    entries = {e.path: e for e in archive.inventory(shared_sources, projects)}
+    assert archive.goes_with(entries["dem/"], "dem/1.cpg") == "dem/1.tif" and archive.goes_with(entries["dem/"], "dem/readme.txt") is None
+    assert archive.removal(shared_sources, entries["dem/"], unused_only=True) == [shared_sources / "dem" / "readme.txt"]
+    assert archive.file_status(shared_sources, entries["dem/"], "dem/1.cpg")["text"] == "Goes with 1.tif"
+    assert archive.removal(shared_sources, entries["dem/"], "dem/1.tif") == [shared_sources / "dem" / "1.cpg", shared_sources / "dem" / "1.tif"]
+
+
+def test_shared_unpacking(tmp_path, shared_sources):
+    """A packed file in the shared folder is unpacked once, into its .unpacked folder, for every project; one elsewhere into the project's."""
+    import zipfile
+    z = shared_sources / "water" / "w.zip"
+    z.parent.mkdir(parents=True)
+    with zipfile.ZipFile(z, "w") as f:
+        f.writestr("w.gpkg", b"g")
+    a = sources.local(z, tmp_path / "a" / "unpacked", shared=shared_sources)
+    b = sources.local(z, tmp_path / "b" / "unpacked", shared=shared_sources)
+    assert a == b == str(shared_sources / sources.UNPACKED / "water" / "w.zip" / "w.gpkg") and not (tmp_path / "a").exists()
+    own = tmp_path / "own.zip"
+    own.write_bytes(z.read_bytes())
+    assert sources.local(own, tmp_path / "a" / "unpacked", shared=shared_sources) == str(tmp_path / "a" / "unpacked" / "own.zip" / "w.gpkg")
+
+
+def test_check_and_remove_in_the_tab(tmp_path, shared_sources):
+    app = QApplication.instance() or QApplication([])
+    projects = two_projects(tmp_path, shared_sources)
+    w = MainWindow(projects, QSettings(str(tmp_path / "app.ini"), QSettings.Format.IniFormat))
+    errors, asked, trashed = [], [], []
+    w.error = lambda title, text: errors.append(title)
+    w.ask = lambda text, question, yes: asked.append((text, question)) or True
+    tab = w.sources_tab
+
+    def trash(p):
+        trashed.append(p)
+        shutil.rmtree(p) if p.is_dir() else p.unlink()
+        return True
+    tab.trash = trash
+    w.show()
+    w.tabs.setCurrentWidget(tab)
+    app.processEvents()
+    (shared_sources / "dem" / "2.tif").write_bytes(DATA[::-1])
+    tab.check(all_=True)
+    tab.checker[0].wait(10_000)
+    for _ in range(50):
+        app.processEvents()
+        if tab.checker is None:
+            break
+        time.sleep(0.05)
+    assert tab.checker is None and errors == ["1 file is not the listed one"]
+    assert tab.items["dem/"].text(3).startswith("1 of 3 files: not the listed file")
+    assert "18 bytes in files no project lists" in tab.summary.text() and tab.unused_button.isEnabled()
+
+    tab.list.setCurrentItem(tab.items["dem/"])
+    tab.items["dem/"].setExpanded(True)
+    tab.list.setCurrentItem(tab.rows["dem/"]["dem/2.tif"])
+    tab.remove()
+    assert trashed == [shared_sources / "dem" / "2.tif"] and "a, b still use it" in asked[-1][1]
+    assert tab.rows["dem/"]["dem/2.tif"].text(3) == "Needs download"
+    tab.remove_unused()
+    assert set(trashed[1:]) == {shared_sources / "dem" / "readme.txt", shared_sources / "old", shared_sources / "stray.zip"}
+    assert not tab.unused_button.isEnabled() and list(tab.items) == ["dem/", "water.zip", "ice/"]
+    w.close()
     w.deleteLater()

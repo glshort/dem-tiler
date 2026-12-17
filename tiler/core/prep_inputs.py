@@ -386,13 +386,17 @@ class Waiting(SystemExit):
 
 
 def unpacked(C):
-    """Where packed sources are unpacked; see sources.py."""
+    """Where packed sources outside the shared folder are unpacked; those in it go to its own (see sources.py)."""
     return Path(C["INTERIM_FOLDER"]) / "unpacked"
+
+
+def unpack(C, packed):
+    return sources.unpack(packed, unpacked(C), info, sources.shared_folder(C["_PROJECT"]))
 
 
 def source_path(C, key, kinds=sources.VECTORS):
     """The path of a source to open, unpacked first if it is packed."""
-    return sources.local(C[key], unpacked(C), kinds, info)
+    return sources.local(C[key], unpacked(C), kinds, info, sources.shared_folder(C["_PROJECT"]))
 
 
 def listed(C, folder):
@@ -1324,7 +1328,7 @@ def stage_dem(C, force):
          f"from {len(dem_sources(C))} source(s)")
 
     owners = []
-    layers = dem_layers(dem_sources(C), ocean_border(C).bounds, rcrs, float(nd), info, lambda f: sources.unpack(f, unpacked(C), info),
+    layers = dem_layers(dem_sources(C), ocean_border(C).bounds, rcrs, float(nd), info, lambda f: unpack(C, f),
                         listed=lambda folder: listed(C, folder), owners=owners)
     seams = len(set(owners)) > 1                          # several sources: each is shifted to meet the first, and blended in at the seams
     owner_of = np.full(256, -1, np.int16)                 # source by layer number; 255 = no layer
@@ -1678,7 +1682,7 @@ def cover_raster(C, pre, path, force):
         except rasterio.errors.RasterioIOError:
             pass                                          # damaged: made again
     # a file, or tiles (a folder, a packed file) joined into one virtual raster
-    layers = dem_layers([C[f"{pre}_SOURCE"]], ocean_border(C).bounds, C["RIO_CRS"], -1.0, info, lambda f: sources.unpack(f, unpacked(C), info),
+    layers = dem_layers([C[f"{pre}_SOURCE"]], ocean_border(C).bounds, C["RIO_CRS"], -1.0, info, lambda f: unpack(C, f),
                         heights=False, listed=lambda folder: listed(C, folder))
     out = np.zeros((H, W), dtype=np.float32)
     found = set()
@@ -1972,7 +1976,7 @@ def stage_water(C, force):
     with step("Reading and dissolving the lakes and rivers"):
         water, n_src, lines, n_lines = Polygon(), 0, [], 0
         if C["WATER_SOURCE"]:
-            water, n_src = read_union([sources.local(p, unpacked(C), info=info) for p in water_sources(C)], crs, C["WATER_SOURCE_LAYER"], C["WATER_WHERE"], touching=ocean_border(C),
+            water, n_src = read_union([sources.local(p, unpacked(C), info=info, shared=sources.shared_folder(C["_PROJECT"])) for p in water_sources(C)], crs, C["WATER_SOURCE_LAYER"], C["WATER_WHERE"], touching=ocean_border(C),
                                       min_km2=C["WATER_MIN_SOURCE_KM2"], in_blocks=True, join_by=C["WATER_JOIN_BY"])
             water = polys_only(shapely.force_2d(water))
     if C["WATER_SOURCE"] and water.is_empty:

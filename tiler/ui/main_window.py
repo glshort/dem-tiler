@@ -256,6 +256,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         if self.may_leave():
             self.settings.setValue("geometry", self.saveGeometry())
+            self.sources_tab.stop()
             event.accept()
         else:
             event.ignore()

@@ -4,7 +4,8 @@ All projects share one folder for them (`shared_folder`), so that each file is k
 Sources in a folder called DEM-Tiler, wherever the user wants that, or projects and sources in the repository.
 
 A source path can name a packed file (`sources/x.zip`) or a file inside one (`sources/x.zip/folder/y.shp`). Packed files are unpacked once, when a
-stage needs them, into the interim folder's `unpacked` folder, and used again until the packed file changes. Reading straight out of one would
+stage needs them, and used again until the packed file changes: those in the shared folder into its `.unpacked` folder (once for all projects),
+others into the project's interim `unpacked` folder. Reading straight out of one would
 be very slow for big ones: a database or a raster needs to jump around in its file, and a packed file can only be read from the start."""
 import json
 import os
@@ -25,6 +26,7 @@ ROOT = Path(__file__).resolve().parents[2]                     # repository fold
 HOME = "DEM-Tiler"                                             # the folder with Projects and Sources in it
 PACKED = (".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz")
 VECTORS = {".shp", ".gpkg", ".geojson", ".json", ".fgb", ".gdb", ".kml", ".gml", ".sqlite"}
+UNPACKED = ".unpacked"                                         # below the shared folder: packed sources unpacked, one copy for all projects
 RASTERS = {".tif", ".tiff", ".img", ".hgt", ".dt0", ".dt1", ".dt2", ".bil", ".flt", ".asc", ".jp2", ".vrt"}
 
 
@@ -132,10 +134,33 @@ def only_one(path, waiting):
         yield                                                  # closing the file lets go of the lock
 
 
-def unpack(packed, folder, info=print):
-    """The folder `packed` is unpacked into, below `folder`; unpacked only if it isn't there yet or the packed file changed since.
-    Stages that run at the same time may need the same packed file: the first one unpacks it, the others wait."""
-    packed, folder = Path(packed), Path(folder)
+def unpacked_in(packed, folder, shared=None):
+    """The folder a packed file is unpacked below: for one in the shared folder, its place in the shared UNPACKED folder (one copy for all
+    projects); for any other, `folder` (the project's own)."""
+    if shared is not None:
+        try:
+            rel = Path(packed).resolve().relative_to(Path(shared).resolve())
+        except ValueError:
+            rel = None
+        if rel and rel.parts[0] not in (UNPACKED, ".locks"):
+            return Path(shared) / UNPACKED / rel.parent
+    return None if folder is None else Path(folder)
+
+
+def unpacked_copy(packed, shared):
+    """[paths] of the shared unpacked copy of a packed file in the shared folder and its record and lock (those that are there)."""
+    base = unpacked_in(packed, None, shared)
+    if base is None:
+        return []
+    name = Path(packed).name
+    return [p for p in (base / name, base / (name + ".json"), base / (name + ".lock"), base / (name + ".part")) if p.exists()]
+
+
+def unpack(packed, folder, info=print, shared=None):
+    """The folder `packed` is unpacked into, below `folder` (or the shared one, see `unpacked_in`); unpacked only if it isn't there yet or the
+    packed file changed since. Stages that run at the same time, in any project, may need the same packed file: the first one unpacks it, the
+    others wait."""
+    packed, folder = Path(packed), unpacked_in(packed, folder, shared)
     target, record = folder / packed.name, folder / (packed.name + ".json")
     st = packed.stat()
     now = {"size": st.st_size, "time": st.st_mtime_ns}
@@ -187,12 +212,13 @@ def data_files(folder, kinds):
     return sorted(out, key=lambda f: str(f).lower())
 
 
-def local(path, folder, kinds=VECTORS, info=print):
-    """A path that can be opened: unpacks what it is in (into `folder`) where needed. A packed file named alone must hold one file of these kinds."""
+def local(path, folder, kinds=VECTORS, info=print, shared=None):
+    """A path that can be opened: unpacks what it is in (into `folder`, or the shared one) where needed. A packed file named alone must hold one
+    file of these kinds."""
     packed, inner = split(path)
     if packed is None:
         return str(path)
-    root = unpack(packed, folder, info)
+    root = unpack(packed, folder, info, shared)
     if inner:
         p = root / inner
         if not p.exists():
