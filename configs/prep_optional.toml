@@ -49,6 +49,16 @@ UNMAPPED_EASE_MAX_M = 1000.0       # bigger steps (m) are reported and left alon
 UNMAPPED_EDITS = "unmapped_edits.gpkg"   # your own changes, like LAND_EDITS. The land mask still wins: to give it less land, edit that
 
 
+# ---------------------------------------------------------------- stage 2b: collect source DEMs
+# Finds height rasters just fine enough for the print (cells at most half the DEM's), for the land and unmapped land inside the ocean border, and
+# downloads them into the shared sources folder. Bare ground first where 30 m of trees would show on the print at the default exaggeration (x 2), a
+# surface model where they wouldn't; Copernicus (the whole world) fills what the others leave. Not used while DEM_SOURCES lists files of its own:
+# leave that list empty ([]) to use the ones found here.
+# Output: interim/dem_plan.json (the sources and tiles picked; the DEM stage reads it).
+[dem_collect]
+DEM_KIND = "automatic"             # "automatic", "bare ground" or "surface"
+
+
 # ---------------------------------------------------------------- stage 4: all vegetation
 # Made the same way as the forest layer, which the tiler paints over it.
 # 1. Land cover raster -> share of every RES_MM cell that is one of CLASSES. Output: interim/<layer>_cover.tif (0 to 1); it is kept, so

@@ -28,7 +28,7 @@ STAGE_RESULTS = {"ocean_border": ("OCEAN_PATH", "ocean_border.gpkg"), "tile_grid
                  "water": ("SURFACE_WATER_PATH", "water_mask.gpkg"), "bowties": ("BOWTIES_PATH", "bowties.gpkg"),
                  "mount_points": ("MOUNT_POINTS_PATH", "mount_points.gpkg"),
                  "layout_border": ("OVERHANG_PATH", "layout_border.gpkg")}
-STAGE_ORDER = ("ocean_border", "land_mask", "unmapped", "dem", "all_veg", "forest", "crops", "ice", "water", "tile_grid", "bowties", "mount_points",
+STAGE_ORDER = ("ocean_border", "land_mask", "unmapped", "dem_collect", "dem", "all_veg", "forest", "crops", "ice", "water", "tile_grid", "bowties", "mount_points",
                "layout_border")
 
 # what a new project starts with besides the defaults: the prep stages write these files, so their names are known
@@ -225,12 +225,12 @@ class Project:
         before, after = "\n".join(lines[:at]).rstrip(), "\n".join(lines[at:]).strip("\n")
         new = f"{before}\n\n\n{block}\n" + (f"\n\n{after}\n" if after else "")
         self._replace_prep(new.replace("\n", nl), {**self._doc["prep"].unwrap(), stage: tomlkit.parse(block).unwrap()[stage]})
-        if self.tiler_uses(stage) is None:
+        if stage in STAGE_RESULTS and self.tiler_uses(stage) is None:
             self.use_result(stage)
 
     def remove_stage(self, stage):
         """Take an optional stage out of prep.toml, with its settings, and its result out of project.toml. No other file is touched."""
-        uses = self.tiler_uses(stage)
+        uses = self.tiler_uses(stage) if stage in STAGE_RESULTS else None
         text = tomlkit.dumps(self._doc["prep"])
         nl = "\r\n" if "\r\n" in text else "\n"
         lines = text.replace("\r\n", "\n").split("\n")

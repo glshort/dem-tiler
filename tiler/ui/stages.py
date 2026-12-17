@@ -32,7 +32,8 @@ class Stage(NamedTuple):
     meant_to_be_edited: bool = False   # a hand-edited result is kept when the stage is out of date
 
 
-CHOICES = {"resampling": ("average", "bilinear", "cubic", "cubic_spline", "lanczos", "nearest", "med", "mode", "min", "max")}
+CHOICES = {"resampling": ("average", "bilinear", "cubic", "cubic_spline", "lanczos", "nearest", "med", "mode", "min", "max"),
+           "dem_kind": ("automatic", "bare ground", "surface")}
 
 
 def _layer(prefix):
@@ -124,15 +125,24 @@ STAGES = (
                    "x the step", "off", 10),
            Setting("UNMAPPED_EASE_MAX_M", "Biggest step to ease", "number", "Bigger steps are reported and left alone", "m", default=1000),
            _edits("UNMAPPED", "The land mask still wins."))),
+    Stage("dem_collect", "Collect source DEMs", "Finds height rasters just fine enough for the print, for the land on the map, and downloads them: "
+          "cells at most half the DEM's. Bare ground (the ground itself) first where trees would show on the print, a surface model (tops of trees "
+          "and buildings) where they wouldn't; Copernicus fills what the others leave. Not used while the DEM stage has height rasters of its own.",
+          "dem_plan.json", "",
+          (Setting("DEM_KIND", "Kind", "dem_kind", "Automatic: bare ground where 30 m of trees would be more than 0.08 mm on the print at the default "
+                   "exaggeration (x 2), i.e. at scales finer than 1 : 750,000; a surface model at coarser ones. Bare ground and surface: always that kind "
+                   "first"),),
+          after=("ocean_border", "land_mask", "unmapped")),
     Stage("dem", "DEM", "The terrain: the height rasters on one grid, 0 m at sea, holes on land filled.",
           "dem.tif", "dem_debug.gpkg",
           (Setting("DEM_SOURCES", "Height rasters", "rasters",
-                   "Files, or folders of tiles (subfolders and packed downloads in them count too). The first one with data wins; the next ones fill its gaps"),
+                   "Files, or folders of tiles (subfolders and packed downloads in them count too). The first one with data wins; the next ones fill its gaps. "
+                   "Empty: those of the stage Collect source DEMs"),
            Setting("DEM_RES_M", "Cell size", "number", "Normally worked out from the print size and the nozzle", "m", "from the print size"),
            Setting("DEM_RESAMPLING", "Resampling", "resampling", "Average is best when the source is finer than the print"),
            Setting("DEM_FILL_MAX_DIST_KM", "Fill holes up to", "number", "Holes are filled up to this far from the nearest data", "km"),
            Setting("DEM_FILL_SMOOTHING", "Smoothing passes", "whole", "Over the filled cells only; none leaves streaks in big holes", "", "none", maximum=100)),
-          after=("ocean_border", "land_mask", "unmapped"), optional=False),
+          after=("ocean_border", "land_mask", "unmapped", "dem_collect"), optional=False),
     Stage("all_veg", "All vegetation", "Everything green, as smooth patches from a land cover raster. Forest is painted over it; it is painted over cropland.",
           "all_veg_mask.gpkg", "all_veg_mask_debug.gpkg", _cover("ALL_VEG")),
     Stage("crops", "Cropland", "Fields as smooth patches from a land cover raster, painted under the other vegetation: leave the crop classes out of All vegetation.",

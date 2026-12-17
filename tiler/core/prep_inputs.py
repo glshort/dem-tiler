@@ -55,6 +55,7 @@ from tiler.core.config import load_config as load_tiler_config, template_file
 from tiler.core.layout import (EDGE_TOL_MM, Bowtie, bowtie_pockets, check_grid, exclude_tag, grid_clip_box, load_bowties, load_outline,
                                parse_template_settings, place_bowties, plate_check, read_template_raw, template_bed_size, tower_box)
 from tiler.core.mount_holes import place_holes
+from tiler.core import dem_catalog
 from tiler.core import fetch
 from tiler.core import print_sizes
 from tiler.core import sources
@@ -75,6 +76,7 @@ _OPTIONAL_STAGES = {"ocean_border": ("OCEAN_MARGIN_MM", "OCEAN_CLOSE_GAPS_MM", "
                     "mount_points": ("MOUNT_EDGE_MM", "MOUNT_OVERHANG_MM"),
                     "layout_border": ("LAYOUT_SETBACK_MM",),
                     "unmapped": ("UNMAPPED_SOURCE", "UNMAPPED_MIN_ISLAND_KM2"),      # required only if the section is there
+                    "dem_collect": ("DEM_KIND",),
                     "all_veg": tuple(f"ALL_VEG_{k}" for k in _COVER_NEEDED),
                     "crops": tuple(f"CROPS_{k}" for k in _COVER_NEEDED),
                     "forest": tuple(f"FOREST_{k}" for k in _COVER_NEEDED),
@@ -139,6 +141,9 @@ def load_config(path, **changes):
         if not isinstance(C[k], list):
             raise SystemExit(f"config: {k} must be a list, e.g. {k} = [\"a.tif\"]")
         C[k] = [str((path.parent / p).resolve()) for p in C[k]]
+    if C["DEM_KIND"] is not None and C["DEM_KIND"] not in dem_catalog.KINDS:
+        raise SystemExit(f"config: DEM_KIND must be one of {', '.join(repr(k) for k in dem_catalog.KINDS)}")
+    C["DEM_FROM_PLAN"] = C["DEM_KIND"] is not None and not C["DEM_SOURCES"]      # the DEM stage uses what Collect source DEMs picked
     if C["WATER_SOURCE"]:                                 # one file, or a list of them (one per state, for instance)
         one = isinstance(C["WATER_SOURCE"], str)
         found = [str((path.parent / p).resolve()) for p in ([C["WATER_SOURCE"]] if one else C["WATER_SOURCE"])]
@@ -409,7 +414,12 @@ def need_source(C, key):
     when the stage runs; --status only says how many there are."""
     if not C[key]:
         raise SystemExit(f"{key} is not set in the prep config")
-    gone = list({f.path: (ds, f) for p in (C[key] if isinstance(C[key], list) else [C[key]]) for ds, f in fetch.wanted(C["_PROJECT"], p)}.values())
+    need_files(C, key, C[key] if isinstance(C[key], list) else [C[key]])
+
+
+def need_files(C, key, paths):
+    """need_source for these paths; key: what to call them in messages."""
+    gone = list({f.path: (ds, f) for p in paths for ds, f in fetch.wanted(C["_PROJECT"], p)}.values())
     if not gone:
         return
     by_hand = [f for _, f in gone if f.by_hand]
@@ -419,10 +429,10 @@ def need_source(C, key):
         raise ByHand(f"waiting: file needed, {Path(f.path).name}{more} ({f.by_hand})", [f.path for f in by_hand])
     if not DOWNLOAD:
         raise Download(f"{len(gone)} file{'s' if len(gone) > 1 else ''} to download")
-    download(C, key, gone)
+    download(C, key, gone, paths)
 
 
-def download(C, key, pairs):
+def download(C, key, pairs, paths):
     """Get these (dataset, file) pairs into the shared sources folder, with progress for the app."""
     root = sources.shared_folder(C["_PROJECT"])
     tty = sys.stdout.isatty() and not EVENTS
@@ -447,7 +457,7 @@ def download(C, key, pairs):
     if errors:
         first = next(iter(errors.values()))
         raise SystemExit(f"{key}: the download failed: {first}" + (f" (and {len(errors) - 1} more)" if len(errors) > 1 else ""))
-    left = [f for p in (C[key] if isinstance(C[key], list) else [C[key]]) for f in fetch.not_there(C["_PROJECT"], p)]
+    left = [f for p in paths for f in fetch.not_there(C["_PROJECT"], p)]
     if left:
         raise SystemExit(f"{key}: {left[0]} is still not there after the download")
 
@@ -1053,6 +1063,84 @@ def stage_unmapped(C, force):
     stage_done(C, "unmapped", plan)
 
 
+# ---------------------------------------------------------------- stage 2b: collect source DEMs
+COLLECT_VERSION = "collect-v1"
+
+
+def collect_off(C):
+    """Why the stage is not used although its section is there; "" if it is."""
+    return "not used: the DEM stage has height rasters of its own (DEM_SOURCES); empty that list to use the ones found here" if C["DEM_SOURCES"] else ""
+
+
+def dem_plan_path(C):
+    return Path(C["INTERIM_FOLDER"]) / fetch.DEM_PLAN
+
+
+def dem_kind(C):
+    """(bare ground or surface, why)."""
+    if C["DEM_KIND"] != "automatic":
+        return C["DEM_KIND"], "DEM_KIND"
+    kind = dem_catalog.automatic_kind(C["SCALE"])
+    return kind, (f"automatic: {dem_catalog.CANOPY_M:g} m of trees would be {dem_catalog.CANOPY_M * dem_catalog.DEFAULT_EXAG * 1000.0 / C['SCALE']:.2f} mm "
+                  f"on the print at x {dem_catalog.DEFAULT_EXAG:g}")
+
+
+def plan_collect(C, create=False):
+    need_ocean(C, "Collect source DEMs")
+    masks = dem_masks(C)
+    for p, stage in zip(masks, ("land_mask", "unmapped")):
+        need_result(p, "Collect source DEMs", stage)
+    own, made = ocean_input(C)
+    kind, _ = dem_kind(C)
+    target = C["DEM_RES_M"] / dem_catalog.FINER
+    params = {"DEM_KIND": C["DEM_KIND"], "kind": kind, "target_m": round(target, 3), "margin_m": round(C["DEM_RES_M"] * dem_catalog.MARGIN_CELLS, 3),
+              "catalogue": dem_catalog.VERSION, "CRS_WKT": C["CRS_WKT"]}
+    return Plan(stage_signature("dem_collect", COLLECT_VERSION, params, own, masks + made), dem_plan_path(C), [])
+
+
+def stage_collect(C, force):
+    if C["DEM_KIND"] is None:
+        return
+    if off := collect_off(C):
+        info(f"Collect source DEMs: {off}")
+        return
+    plan = plan_collect(C, create=True)
+    if not stage_is_current(C, "dem_collect", "Collect source DEMs", plan, force):
+        kind, why = dem_kind(C)
+        target, margin = C["DEM_RES_M"] / dem_catalog.FINER, C["DEM_RES_M"] * dem_catalog.MARGIN_CELLS
+        info(f"Collect source DEMs: {kind} ({why}), cells of {target:g} m or less (half the DEM's {C['DEM_RES_M']:g} m)")
+        with step("Finding the land"):
+            parts = [g for p in dem_masks(C) for g in gpd.read_file(p).to_crs(C["CRS"]).geometry.values if g is not None]
+            spacing = min(s.spacing_m for s in dem_catalog.sources())
+            lon, lat = dem_catalog.area_points(parts, C["CRS"], spacing, margin, ocean_border(C).buffer(margin))
+        if not len(lon):
+            raise SystemExit("Collect source DEMs: there is no land inside the ocean border")
+        found = dem_catalog.plan(lon, lat, target, kind, info)
+        for w in found["warnings"]:
+            warn(w)
+        if not found["tiles"]:
+            raise SystemExit("Collect source DEMs: no source has heights for this map")
+        tmp = plan.out.with_name(plan.out.name + ".part")
+        dem_catalog.write_plan(tmp, found)
+        put_result(C, "dem_collect", tmp, plan.out)
+        stage_done(C, "dem_collect", plan)
+        for s in found["sources"]:
+            tiles = [t for t in found["tiles"] if t["source"] == s["name"]]
+            size = sum(t["size"] or 0 for t in tiles)
+            info(f"  {s['label']} ({s['cell_m']:g} m, {s['kind']}): {len(tiles):,} tiles, {fetch.size_text(size)}")
+    need_files(C, "Collect source DEMs", plan_folders(C))
+
+
+def plan_folders(C):
+    """The folders of the plan's sources in the shared folder, in their order (first = wins where they overlap)."""
+    try:
+        found = json.loads(dem_plan_path(C).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise Waiting("DEM needs dem_plan.json: run the Collect source DEMs stage first", "dem_collect")
+    root = sources.shared_folder(C["_PROJECT"])
+    return [str(root / s["folder"]) for s in found["sources"]]
+
+
 # ---------------------------------------------------------------- stage 3: DEM
 DEM_VERSION = "dem-v4"
 CHUNK = 2048                       # cells per side of a processing window
@@ -1112,8 +1200,17 @@ def dem_masks(C):
     return [str(p) for p in (Path(C["INTERIM_FOLDER"]) / "land_mask.gpkg", unmapped_path(C)) if p]
 
 
+def dem_sources(C):
+    """The height rasters in priority order: DEM_SOURCES, or the folders of the DEM plan."""
+    return plan_folders(C) if C["DEM_FROM_PLAN"] else C["DEM_SOURCES"]
+
+
 def plan_dem(C, create=False):
-    need_source(C, "DEM_SOURCES")
+    if C["DEM_FROM_PLAN"]:
+        need_result(dem_plan_path(C), "DEM", "dem_collect")
+        need_files(C, "DEM", dem_sources(C))
+    else:
+        need_source(C, "DEM_SOURCES")
     need_ocean(C, "DEM")
     own, made = ocean_input(C)
     masks = dem_masks(C)
@@ -1122,7 +1219,7 @@ def plan_dem(C, create=False):
     params = {k: C[k] for k in ("DEM_RES_M", "DEM_RESAMPLING", "DEM_FILL_MAX_DIST_KM", "DEM_FILL_SMOOTHING", "CRS_WKT", "NODATA")}
     folder = Path(C["INTERIM_FOLDER"])
     return Plan(stage_signature("dem", DEM_VERSION, params,       # the sources in priority order: that order matters too
-                                raster_files(C, C["DEM_SOURCES"]) + own, masks + made),
+                                raster_files(C, dem_sources(C)) + own, masks + made),
                 folder / "dem.tif", [folder / "dem_mosaic.tif", folder / "dem_debug.gpkg"])
 
 
@@ -1136,9 +1233,9 @@ def stage_dem(C, force):
     transform, W, H = dem_grid(C)
     res = float(C["DEM_RES_M"])
     info(f"DEM: {W:,} x {H:,} cells at {res:g} m ({res * 1000.0 / C['SCALE']:.3f} mm on the print, {C['RES_FROM']}) "
-         f"from {len(C['DEM_SOURCES'])} source(s)")
+         f"from {len(dem_sources(C))} source(s)")
 
-    layers = dem_layers(C["DEM_SOURCES"], ocean_border(C).bounds, rcrs, float(nd), info, lambda f: sources.unpack(f, unpacked(C), info),
+    layers = dem_layers(dem_sources(C), ocean_border(C).bounds, rcrs, float(nd), info, lambda f: sources.unpack(f, unpacked(C), info),
                         listed=lambda folder: listed(C, folder))
     # ---- 1) mosaic: every source warped onto the grid; the first source with data wins per cell
     windows = list(_windows(W, H))
@@ -2013,7 +2110,8 @@ class Stage(NamedTuple):
 STAGES = [Stage("ocean_border", "Ocean border", stage_ocean, plan_ocean, "OCEAN_MARGIN_MM", ()),
           Stage("land_mask", "Land mask", stage_land_mask, plan_land_mask, "LAND_SOURCE", ("ocean_border",)),
           Stage("unmapped", "Unmapped land", stage_unmapped, plan_unmapped, "UNMAPPED_SOURCE", ("ocean_border", "land_mask")),
-          Stage("dem", "DEM", stage_dem, plan_dem, "DEM_SOURCES", ("ocean_border", "land_mask", "unmapped")),
+          Stage("dem_collect", "Collect source DEMs", stage_collect, plan_collect, "DEM_KIND", ("ocean_border", "land_mask", "unmapped")),
+          Stage("dem", "DEM", stage_dem, plan_dem, "DEM_SOURCES", ("ocean_border", "land_mask", "unmapped", "dem_collect")),
           Stage("all_veg", "All vegetation", stage_all_veg, plan_all_veg, "ALL_VEG_SOURCE", ("ocean_border", "land_mask")),
           Stage("crops", "Cropland", stage_crops, plan_crops, "CROPS_SOURCE", ("ocean_border", "land_mask")),
           Stage("forest", "Forest", stage_forest, plan_forest, "FOREST_SOURCE", ("ocean_border", "land_mask")),
@@ -2038,8 +2136,9 @@ def stage_status(C):
     try:
         for s in STAGES:
             edited, sig, after, by_hand = False, None, [x.label for x in STAGES if x.name in stale and x.name in s.after], []
-            if C[s.source] is None:
-                out.append({"stage": s.name, "state": "off", "edited": False, "text": "not used", "sig": None})
+            if C[s.source] is None or (s.name == "dem_collect" and collect_off(C)):
+                out.append({"stage": s.name, "state": "off", "edited": False, "text": collect_off(C) if C[s.source] is not None else "not used",
+                            "sig": None})
                 continue
             try:
                 plan = s.plan(C)

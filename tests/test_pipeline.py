@@ -482,7 +482,7 @@ def test_status_changes_nothing_and_agrees_with_a_run(tmp_path):
     prep.write_text(text + '[ice]\nICE_SOURCE = ""\nICE_MIN_AREA_KM2 = 0.0\n', encoding="utf-8")
     files = sorted(tmp_path.rglob("*"))
     waiting, new, off, problem, current = (("waiting", False), ("new", False), ("off", False), ("problem", False), ("current", False))
-    assert states(prep) == {"land_mask": new, "unmapped": waiting, "dem": waiting, "all_veg": off, "crops": off, "forest": off, "ice": problem, "water": off,
+    assert states(prep) == {"land_mask": new, "unmapped": waiting, "dem_collect": off, "dem": waiting, "all_veg": off, "crops": off, "forest": off, "ice": problem, "water": off,
                             "ocean_border": off, "tile_grid": off, "bowties": new, "mount_points": off, "layout_border": off}
     out = run("tiler.core.prep_inputs", prep, "--status")
     assert "Land mask: not run yet" in out and "DEM: waiting for Land mask" in out and "Glaciers: ICE_SOURCE is not set" in out
@@ -496,7 +496,7 @@ def test_status_changes_nothing_and_agrees_with_a_run(tmp_path):
     mask = tmp_path / "interim" / "land_mask.gpkg"
     land = gpd.read_file(mask)
     land.assign(geometry=land.buffer(-100)).to_file(mask, layer="land_mask", driver="GPKG")
-    assert states(prep) | {"ice": None} == {"land_mask": ("current", True), "unmapped": ("outdated", False), "dem": ("outdated", False),
+    assert states(prep) | {"ice": None} == {"land_mask": ("current", True), "unmapped": ("outdated", False), "dem_collect": off, "dem": ("outdated", False),
                                             "all_veg": off, "crops": off, "forest": off, "ice": None, "water": off,
                                             "ocean_border": off, "tile_grid": off, "bowties": new, "mount_points": off, "layout_border": off}
     prep.write_text(prep.read_text(encoding="utf-8").replace("LAND_CLIP_PAD_KM = 20.0", "LAND_CLIP_PAD_KM = 10.0"), encoding="utf-8")

@@ -133,18 +133,71 @@ def read(project):
         raise Problem(f"{Path(project) / LIST} can't be read: {e}")
 
 
+DEM_PLAN = "dem_plan.json"         # in the interim folder: what the stage "Collect source DEMs" picked (see dem_catalog)
+
+
+def plan_file(project):
+    """The project's DEM plan, if the stage that makes it is on and the DEM stage uses it: (path, its sources and tiles); else None."""
+    try:
+        import tomllib
+    except ModuleNotFoundError:    # Python < 3.11
+        import tomli as tomllib
+    try:
+        with open(Path(project) / "prep.toml", "rb") as fh:
+            prep = tomllib.load(fh)
+    except (OSError, ValueError):
+        return None
+    if "dem_collect" not in prep or (prep.get("dem") or {}).get("DEM_SOURCES"):
+        return None
+    path = Path(project) / (prep.get("general") or {}).get("INTERIM_FOLDER", "interim") / DEM_PLAN
+    try:
+        return path, json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def planned(project):
+    """The datasets of the project's DEM plan: one per source, a file per tile."""
+    found = plan_file(project)
+    out = []
+    for s in found[1].get("sources", []) if found else []:
+        info = {k: v for k, v in s.get("info", {}).items() if isinstance(v, str)}
+        ds = Dataset(s["folder"], info)
+        ds.files = [File(t["path"], {"url": t["url"], **({"about": str(t["size"])} if t.get("size") else {})}, info)
+                    for t in found[1].get("tiles", []) if t.get("source") == s["name"]]
+        out.append(ds)
+    return out
+
+
 def listed_datasets(project):
-    """Everything a project lists as its sources; None if it has no list at all."""
-    return read(project)
+    """Everything a project lists as its sources (its SOURCES.md and its DEM plan); None if it has neither."""
+    listed, plan = read(project), planned(project)
+    if listed is None and not plan:
+        return None
+    out = {ds.path: ds for ds in listed or []}
+    for ds in plan:
+        if ds.path not in out:
+            out[ds.path] = ds
+            continue
+        have = out[ds.path]
+        known = {f.path for f in have.files}
+        out[ds.path] = Dataset(ds.path, {**ds.info, **have.info}, have.files + [f for f in ds.files if f.path not in known])
+    return list(out.values())
 
 
 def record(project, path, size, sha256):
     """Write down what a file was like when it came for the first time, so a later download can be checked."""
     file = Path(project) / LIST
-    text = file.read_bytes().decode("utf-8")
+    try:
+        text = file.read_bytes().decode("utf-8")
+    except FileNotFoundError:
+        return                                             # a tile of the DEM plan: the plan says what it is
     nl = "\r\n" if "\r\n" in text else "\n"
     lines = text.split(nl)
-    start = next(i for i, ln in enumerate(lines) if ln.startswith("## ") and ln[3:].strip() == path) + 1
+    start = next((i for i, ln in enumerate(lines) if ln.startswith("## ") and ln[3:].strip() == path), None)
+    if start is None:
+        return
+    start += 1
     end = next((i for i in range(start, len(lines)) if lines[i].startswith("## ")), len(lines))
     entry = [ln for ln in lines[start:end] if not re.match(r"- (about|size|sha256|downloaded):", ln)]
     last = max((i for i, ln in enumerate(entry) if ln.strip()), default=-1) + 1
@@ -277,7 +330,7 @@ def only_listed(project, folder):
     mine = _in_shared(project, folder)
     if mine is None:
         return None
-    datasets = read(project) or []
+    datasets = listed_datasets(project) or []
     if any(not ds.files and (ds.path.startswith(mine + "/") or (mine + "/").startswith(ds.path)) for ds in datasets):
         return None
     return {Path(folder) / f.path[len(mine) + 1:] for ds in datasets for f in ds.files if f.path.startswith(mine + "/")} or None
@@ -289,7 +342,7 @@ def wanted(project, source):
     if mine is None:
         return []
     try:
-        datasets = read(project) or []
+        datasets = listed_datasets(project) or []
     except Problem:
         return []                                          # says so where it matters, when downloading
     stem = mine[:-4] + "." if mine.lower().endswith(".shp") else None

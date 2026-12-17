@@ -30,6 +30,18 @@ def server():
         def log_message(self, *a):
             pass
 
+        def do_HEAD(self):
+            s, path = self.server, self.path
+            s.asked.append((path, "HEAD"))
+            how, body = s.how.get(path), s.files.get(path)
+            if isinstance(how, int) or body is None:
+                self.send_response(how or 404)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+
         def do_GET(self):
             s, path = self.server, self.path
             s.asked.append((path, self.headers.get("Range")))
