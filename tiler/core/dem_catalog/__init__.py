@@ -46,6 +46,7 @@ class Tile:
     path: str                      # below the shared sources folder
     url: str
     size: int = None
+    cell: tuple = None             # (south, west) of a 1 x 1 degree tile
 
 
 @dataclass
@@ -82,8 +83,8 @@ def automatic_kind(scale):
 
 def sources():
     """All sources, finest last within each kind."""
-    from tiler.core.dem_catalog import copernicus
-    return [*copernicus.SOURCES]
+    from tiler.core.dem_catalog import copernicus, usgs
+    return [*copernicus.SOURCES, *usgs.SOURCES]
 
 
 def choose(target_m, kind, catalogue=None):
@@ -123,10 +124,23 @@ def plan(lon, lat, target_m, kind, say=print, catalogue=None):
         if not tiles:
             continue
         if not s.world:
-            left &= ~mine
+            left &= ~(mine & covered(tiles, lon, lat))
         out["sources"].append(s.about())
         out["tiles"] += [{"path": t.path, "url": t.url, "size": t.size, "source": s.name} for t in tiles]
     return out
+
+
+PARTIAL = 0.25                     # a tile this much smaller than the source's usual one may be mostly empty: the next source is fetched there too
+
+
+def covered(tiles, lon, lat):
+    """The points a source's tiles have data for, as far as can be told without reading them: those in a 1 x 1 degree tile of normal size
+    (one over a border or a coast is smaller), or all of them for other tiles."""
+    if any(t.cell is None for t in tiles):
+        return np.ones(len(lon), bool)
+    usual = np.median([t.size or 0 for t in tiles])
+    full = {t.cell for t in tiles if (t.size or 0) >= PARTIAL * usual}
+    return np.array([c in full for c in zip(np.floor(lat).astype(int).tolist(), (((np.floor(lon).astype(int) + 180) % 360) - 180).tolist())], bool)
 
 
 def write_plan(path, plan_):

@@ -1217,10 +1217,84 @@ def plan_dem(C, create=False):
     for p, stage in zip(masks, ("land_mask", "unmapped")):
         need_result(p, "DEM", stage)
     params = {k: C[k] for k in ("DEM_RES_M", "DEM_RESAMPLING", "DEM_FILL_MAX_DIST_KM", "DEM_FILL_SMOOTHING", "CRS_WKT", "NODATA")}
+    if len(dem_sources(C)) > 1:                           # only then: one source gives the same result as before seams were blended
+        params["seams"] = (SEAM_CELLS, SEAM_MIN_SAMPLES)
     folder = Path(C["INTERIM_FOLDER"])
     return Plan(stage_signature("dem", DEM_VERSION, params,       # the sources in priority order: that order matters too
                                 raster_files(C, dem_sources(C)) + own, masks + made),
                 folder / "dem.tif", [folder / "dem_mosaic.tif", folder / "dem_debug.gpkg"])
+
+
+SEAM_CELLS = 8                     # where one source gives way to the next, the two are blended over this many cells
+SEAM_MIN_SAMPLES = 100             # cells where both have data, at least, for a shift
+
+
+class _Nothing:
+    def __enter__(self):
+        return None
+
+    def __exit__(self, *_):
+        return False
+
+
+def source_shifts(pairs, n, names):
+    """Metres to add to each source so that it meets the first one: their vertical datums differ (NAVD88, EGM2008, ...). A source is compared
+    with the earlier one it shares the most cells with, which is itself shifted already. pairs: {(earlier, later): [arrays of earlier - later]}."""
+    shift = [0.0] * n
+    for k in range(1, n):
+        best = max(((j, np.concatenate(d)) for (j, o), d in pairs.items() if o == k and j < k), key=lambda jd: len(jd[1]), default=None)
+        if best is None or len(best[1]) < SEAM_MIN_SAMPLES:
+            info(f"  {names[k]}: shares too few cells with the sources before it to be compared; used as it is")
+            continue
+        j, d = best
+        shift[k] = shift[j] + float(np.median(d))
+        info(f"  {names[k]}: {shift[k]:+.1f} m to meet {names[0]} (median difference over {len(d):,} cells where "
+             f"{'both' if j == 0 else 'it and ' + names[j]} have data)")
+    return np.array(shift)
+
+
+def _dilate(m):
+    """Cells next to a True cell, the diagonals too, become True."""
+    out = m.copy()
+    out[1:, :] |= m[:-1, :]
+    out[:-1, :] |= m[1:, :]
+    grown = out.copy()
+    grown[:, 1:] |= out[:, :-1]
+    grown[:, :-1] |= out[:, 1:]
+    return grown
+
+
+def blend_seams(tmp, extra, out, owner_of, shift, transform, W, H, nd, rcrs):
+    """Shift every cell by its source's shift; then, near where a source gives way to a later one, fade from the later one's values (shifted
+    too) to its own over SEAM_CELLS cells, so there is no step."""
+    b = SEAM_CELLS
+    windows = list(_windows(W, H))
+    with rasterio.open(tmp) as src, rasterio.open(extra) as aux, rasterio.open(out, "w", **_profile(transform, W, H, float(nd), rcrs)) as dst:
+        for i, win in enumerate(windows, 1):
+            r0, c0 = max(0, win.row_off - b), max(0, win.col_off - b)
+            r1, c1 = min(H, win.row_off + win.height + b), min(W, win.col_off + win.width + b)
+            big = Window(c0, r0, c1 - c0, r1 - r0)
+            z = src.read(1, window=big)
+            won, under, below = aux.read(window=big)
+            ow, ob = owner_of[won.astype(np.uint8)], owner_of[below.astype(np.uint8)]
+            has, low = z != nd, under != nd
+            z[has] += shift[ow[has]]
+            under[low] += shift[ob[low]]
+            for j in np.unique(ow[has]):
+                lower = ow > j                             # cells where a later source won
+                if not lower.any():
+                    continue
+                dist = np.full(z.shape, b, np.int16)
+                grown = lower
+                for step in range(1, b):
+                    grown = _dilate(grown)
+                    dist[grown & (dist == b)] = step
+                near = (ow == j) & (dist < b) & low & (ob > j)
+                w = dist[near].astype(np.float32) / b
+                z[near] = w * z[near] + (1 - w) * under[near]
+            ir, ic = win.row_off - r0, win.col_off - c0
+            dst.write(z[ir:ir + win.height, ic:ic + win.width], 1, window=win)
+            chunk_progress(i, len(windows), "Blending the seams")
 
 
 def stage_dem(C, force):
@@ -1235,8 +1309,13 @@ def stage_dem(C, force):
     info(f"DEM: {W:,} x {H:,} cells at {res:g} m ({res * 1000.0 / C['SCALE']:.3f} mm on the print, {C['RES_FROM']}) "
          f"from {len(dem_sources(C))} source(s)")
 
+    owners = []
     layers = dem_layers(dem_sources(C), ocean_border(C).bounds, rcrs, float(nd), info, lambda f: sources.unpack(f, unpacked(C), info),
-                        listed=lambda folder: listed(C, folder))
+                        listed=lambda folder: listed(C, folder), owners=owners)
+    seams = len(set(owners)) > 1                          # several sources: each is shifted to meet the first, and blended in at the seams
+    owner_of = np.full(256, -1, np.int16)                 # source by layer number; 255 = no layer
+    owner_of[:len(owners)] = owners
+    pairs = {}                                            # {(owner that won, owner below): [samples of their difference]}
     # ---- 1) mosaic: every source warped onto the grid; the first source with data wins per cell
     windows = list(_windows(W, H))
     counts = [0] * len(layers)
@@ -1261,30 +1340,56 @@ def stage_dem(C, force):
     readers = [PerThread(lambda p=p: warped(p)) for _, p, _ in layers]
 
     def read(win):
-        z, used = np.full((win.height, win.width), nd, dtype=np.float32), [0] * len(readers)
+        """Heights, cells per layer and, with seams: the winning layer, and the value and layer of the next source below it."""
+        shape = (win.height, win.width)
+        z, used = np.full(shape, nd, dtype=np.float32), [0] * len(readers)
+        won, under, below, found = np.full(shape, 255, np.uint8), np.full(shape, nd, np.float32), np.full(shape, 255, np.uint8), {}
         for k, r in enumerate(readers):
             hole = (z == nd)
-            if not hole.any():
+            if not hole.any() and not seams:
                 break
             a = r.get().read(1, window=win).astype(np.float32)
-            take = hole & (a != nd) & np.isfinite(a)
+            ok = (a != nd) & np.isfinite(a)
+            take = hole & ok
+            if seams:
+                both = ok & ~hole & (owner_of[won] != owners[k])
+                for j in np.unique(owner_of[won][both]):
+                    d = (z - a)[both & (owner_of[won] == j)]
+                    found.setdefault((int(j), owners[k]), []).append(d[np.linspace(0, len(d) - 1, min(len(d), 5000)).astype(int)])
+                new = both & (below == 255)
+                under[new], below[new] = a[new], k
+                won[take] = k
             z[take] = a[take]
             used[k] = int(take.sum())
-        return z, used
+        return z, used, (won, under, below, found)
 
     tmp = str(mosaic_path) + ".part.tif"
+    extra = str(mosaic_path) + ".seams.part.tif"           # winning layer, value below, its layer
     try:
-        with rasterio.open(tmp, "w", **_profile(transform, W, H, float(nd), rcrs)) as dst:
-            for i, (win, (z, used)) in enumerate(zip(windows, in_threads(read, windows)), 1):
+        with rasterio.open(tmp, "w", **_profile(transform, W, H, float(nd), rcrs)) as dst, \
+                (rasterio.open(extra, "w", **{**_profile(transform, W, H, float(nd), rcrs), "count": 3}) if seams else _Nothing()) as aux:
+            for i, (win, (z, used, (won, under, below, found))) in enumerate(zip(windows, in_threads(read, windows)), 1):
                 counts = [a + b for a, b in zip(counts, used)]
                 dst.write(z, 1, window=win)
+                if seams:
+                    aux.write(np.stack([won.astype(np.float32), under, below.astype(np.float32)]), window=win)
+                    for key, d in found.items():
+                        pairs.setdefault(key, []).extend(d)
                 chunk_progress(i, len(windows), "Mosaicking")
     finally:
         for f in [v for r in readers for v in r.all] + opened:
             f.close()
-    replace_file(tmp, mosaic_path)
     for (name, _, _), n in zip(layers, counts):
         info(f"  {name}: {n:,} cells ({n * res * res / 1e6:,.0f} km2)")
+    if seams:
+        shift = source_shifts(pairs, max(owners) + 1, [str(Path(s).name) for s in dem_sources(C)])
+        blended = str(mosaic_path) + ".blended.part.tif"
+        blend_seams(tmp, extra, blended, owner_of, shift, transform, W, H, nd, rcrs)
+        os.remove(tmp)
+        os.remove(extra)
+        replace_file(blended, mosaic_path)
+    else:
+        replace_file(tmp, mosaic_path)
 
     # ---- 2) clip to the ocean border, set everything that is not land to 0 m, then fill the holes that are left (all on land)
     def cells_in(geoms):

@@ -13,7 +13,7 @@ from test_fetch import server  # noqa: F401  (a fixture)
 from test_pipeline import run
 from test_sources import dem, set_line
 from tiler.core import dem_catalog
-from tiler.core.dem_catalog import BARE, SURFACE, Source, copernicus
+from tiler.core.dem_catalog import BARE, SURFACE, Source, copernicus, usgs
 
 
 def source(name, cell, kind, world=False):
@@ -40,12 +40,65 @@ def test_the_rule():
     assert dem_catalog.automatic_kind(700_000) == BARE and dem_catalog.automatic_kind(800_000) == SURFACE
 
 
+class Fake(Source):
+    """Tiles of 1 x 1 degree where `has` says, of the given sizes; remembers what it was asked about."""
+    def __init__(self, name, cell, kind, world=False, has=None):
+        super().__init__(name, name, cell, kind, "", world=world)
+        self.has, self.asked = has or {}, set()
+
+    def tiles(self, lon, lat, say=print):
+        cells = dem_catalog.degree_cells(lon, lat)
+        self.asked |= cells
+        return [dem_catalog.Tile(f"{self.folder}{c}.tif", "", self.has[c], c) for c in sorted(cells) if c in self.has]
+
+
+def test_each_source_covers_what_it_can():
+    """Points in a bare-ground tile are done; the world source gets the rest, and cells whose tile is much smaller than usual (a border, a coast)."""
+    lon, lat = np.repeat([-95.5, -94.5, -93.5, -92.5], 10), np.repeat([41.5, 41.5, 41.5, 49.5], 10)
+    ned = Fake("ned", 30, BARE, has={(41, -96): 50, (41, -95): 48, (41, -94): 5})
+    glo = Fake("glo", 30, SURFACE, world=True, has={c: 40 for c in [(41, -96), (41, -95), (41, -94), (49, -93)]})
+    plan = dem_catalog.plan(lon, lat, 50, BARE, catalogue=[ned, glo], say=lambda *a: None)
+    assert [s["name"] for s in plan["sources"]] == ["ned", "glo"] and glo.asked == {(41, -94), (49, -93)}
+    assert [t["path"] for t in plan["tiles"]] == ["elevation/ned/(41, -96).tif", "elevation/ned/(41, -95).tif", "elevation/ned/(41, -94).tif",
+                                                  "elevation/glo/(41, -94).tif", "elevation/glo/(49, -93).tif"]
+    glo.asked = set()
+    assert [s["name"] for s in dem_catalog.plan(lon, lat, 50, SURFACE, catalogue=[ned, glo], say=lambda *a: None)["sources"]] == ["glo"]
+
+
 def test_copernicus_names():
     glo90, glo30 = copernicus.SOURCES
     assert glo90.tile_name(59, -134) == "Copernicus_DSM_COG_30_N59_00_W134_00_DEM"
     assert glo30.tile_name(-1, 5) == "Copernicus_DSM_COG_10_S01_00_E005_00_DEM"
+    one, third = usgs.SOURCES
+    assert one.tile_name(41, -92) == "n42w092" and third.code == "13" and one.folder == "elevation/usgs_3dep_1arcsec/"
+    assert list(one.covers(np.array([-93.0, 10.0, 179.0]), np.array([42.0, 50.0, 52.0]))) == [True, False, True]
     lon, lat = np.array([179.5, -179.5, -0.2]), np.array([51.2, 51.7, -0.5])
     assert dem_catalog.degree_cells(lon, lat) == {(51, 179), (51, -180), (-1, -1)}
+
+
+def test_seams_between_sources(tmp_path):
+    """A second source, about 50 m higher (another datum) and tilted by 1 m a km, fills the east half: it is shifted down to meet the first, and
+    near the seam the two are blended, so there is no step there."""
+    _, prep = make_project(tmp_path)
+    run("tiler.core.prep_inputs", prep)
+    before = dem(tmp_path)
+    with rasterio.open(tmp_path / "dem_source.tif") as src:
+        a, profile = src.read(1), src.profile
+        x = src.xy(0, np.arange(src.width))[0]
+    west, high = a.copy(), np.where(a != src.nodata, a + 50 + np.array(x, dtype="float32") / 1000, a)
+    west[:, a.shape[1] // 2:] = src.nodata                 # the seam at x = 20 km
+    for name, data in (("west.tif", west), ("high.tif", high)):
+        with rasterio.open(tmp_path / name, "w", **profile) as dst:
+            dst.write(data, 1)
+    set_line(prep, "DEM_SOURCES", '["west.tif", "high.tif"]')
+    out = run("tiler.core.prep_inputs", prep, "--only", "dem")
+    shift = float(out.split("high.tif: ")[-1].split(" m to meet west.tif")[0])
+    assert -59 > shift > -61, out                          # 50 m + the median tilt of the west half (x = 0 to 20 km), where both have data
+    change, land = dem(tmp_path) - before, before > 0
+    both = land[:, 1:] & land[:, :-1]
+    steps = np.abs(np.diff(change, axis=1))[both]
+    # 10 m too high at the seam, 20 m at the island's east coast (x = 31 km): the 10 m are spread over 8 cells, not a step
+    assert 19 < change[land].max() < 22 and steps.max() < 2.5, (change[land].max(), steps.max())
 
 
 def tile_from(folder, south, west, cells=600):

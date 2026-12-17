@@ -139,22 +139,27 @@ def _folder_layers(folder, bounds, crs, nodata, info, unpack, heights, only):
     return layers
 
 
-def dem_layers(sources, bounds, crs, nodata, info, unpack, heights=True, listed=lambda folder: None):
+def dem_layers(sources, bounds, crs, nodata, info, unpack, heights=True, listed=lambda folder: None, owners=None):
     """What to read, the first with data wins. bounds: of the map, in crs. unpack(packed file) -> the folder it was unpacked into.
-    listed(folder) -> `only` of files_in."""
+    listed(folder) -> `only` of files_in. owners: a list that gets, for each layer, the number of the source it comes from."""
     layers = []
-    for s in sources:
-        packed, inner = split(s)
-        if packed is not None and inner:
-            path = str(unpack(packed) / inner)
-            if not os.path.isdir(path):
-                layers.append(Layer(f"{packed.name}/{inner}", path))
-                continue
-            s = path
-        if os.path.isdir(s) or packed is not None:
-            layers += _folder_layers(s, bounds, crs, nodata, info, unpack, heights, listed(s) if packed is None else None)
-        else:
-            layers.append(Layer(os.path.basename(s), s))
+    for i, s in enumerate(sources):
+        mine = _source_layers(s, bounds, crs, nodata, info, unpack, heights, listed)
+        layers += mine
+        if owners is not None:
+            owners += [i] * len(mine)
     if not layers:
         raise SystemExit("none of the height rasters in DEM_SOURCES is on this map")
     return layers
+
+
+def _source_layers(s, bounds, crs, nodata, info, unpack, heights, listed):
+    packed, inner = split(s)
+    if packed is not None and inner:
+        path = str(unpack(packed) / inner)
+        if not os.path.isdir(path):
+            return [Layer(f"{packed.name}/{inner}", path)]
+        s = path
+    if os.path.isdir(s) or packed is not None:
+        return _folder_layers(s, bounds, crs, nodata, info, unpack, heights, listed(s) if packed is None else None)
+    return [Layer(os.path.basename(s), s)]

@@ -20,11 +20,11 @@ class Copernicus(Source):
         return f"Copernicus_DSM_COG_{self.code}_{ns}{abs(south):02d}_00_{ew}{abs(west):03d}_00_DEM"
 
     def tiles(self, lon, lat, say=print):
-        names = {self.tile_name(s, w) for s, w in degree_cells(lon, lat)}
-        urls = {at(f"https://{self.bucket}.s3.amazonaws.com/{n}/{n}.tif"): n for n in sorted(names)}
+        cells = {self.tile_name(s, w): (s, w) for s, w in degree_cells(lon, lat)}
+        urls = {at(f"https://{self.bucket}.s3.amazonaws.com/{n}/{n}.tif"): n for n in sorted(cells)}
         say(f"  {self.label}: asking about {len(urls):,} tiles")
         there = sizes(list(urls), say)
-        return [Tile(f"{self.folder}{urls[u]}.tif", u, size) for u, size in sorted(there.items())]
+        return [Tile(f"{self.folder}{urls[u]}.tif", u, size, cells[urls[u]]) for u, size in sorted(there.items())]
 
 
 SOURCES = [Copernicus(90, 3), Copernicus(30, 1)]
