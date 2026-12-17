@@ -134,10 +134,11 @@ def read(project):
 
 
 DEM_PLAN = "dem_plan.json"         # in the interim folder: what the stage "Collect source DEMs" picked (see dem_catalog)
+COVER_PLAN = "cover_plan.json"     # and what "Collect land cover" picked (see cover_catalog)
 
 
-def plan_file(project):
-    """The project's DEM plan, if the stage that makes it is on and the DEM stage uses it: (path, its sources and tiles); else None."""
+def plan_files(project):
+    """The project's plans that are in use: [(path, its sources and tiles)]. A plan counts if the stage that makes it is on and a stage uses it."""
     try:
         import tomllib
     except ModuleNotFoundError:    # Python < 3.11
@@ -146,26 +147,38 @@ def plan_file(project):
         with open(Path(project) / "prep.toml", "rb") as fh:
             prep = tomllib.load(fh)
     except (OSError, ValueError):
-        return None
-    if "dem_collect" not in prep or (prep.get("dem") or {}).get("DEM_SOURCES"):
-        return None
-    path = Path(project) / (prep.get("general") or {}).get("INTERIM_FOLDER", "interim") / DEM_PLAN
-    try:
-        return path, json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
+        return []
+    interim = Path(project) / (prep.get("general") or {}).get("INTERIM_FOLDER", "interim")
+    used = []
+    if "dem_collect" in prep and not (prep.get("dem") or {}).get("DEM_SOURCES"):
+        used.append(interim / DEM_PLAN)
+    if "cover_collect" in prep and any(section in prep and (prep[section].get(f"{pre}_SOURCE") == "")
+                                       for section, pre in (("all_veg", "ALL_VEG"), ("crops", "CROPS"), ("forest", "FOREST"))):
+        used.append(interim / COVER_PLAN)
+    out = []
+    for path in used:
+        try:
+            out.append((path, json.loads(path.read_text(encoding="utf-8"))))
+        except (OSError, ValueError):
+            pass
+    return out
+
+
+def plan_file(project):
+    """The project's DEM plan, if it is in use: (path, its sources and tiles); else None."""
+    return next((p for p in plan_files(project) if p[0].name == DEM_PLAN), None)
 
 
 def planned(project):
-    """The datasets of the project's DEM plan: one per source, a file per tile."""
-    found = plan_file(project)
+    """The datasets of the project's plans: one per source, a file per tile."""
     out = []
-    for s in found[1].get("sources", []) if found else []:
-        info = {k: v for k, v in s.get("info", {}).items() if isinstance(v, str)}
-        ds = Dataset(s["folder"], info)
-        ds.files = [File(t["path"], {"url": t["url"], **({"about": str(t["size"])} if t.get("size") else {})}, info)
-                    for t in found[1].get("tiles", []) if t.get("source") == s["name"]]
-        out.append(ds)
+    for _, found in plan_files(project):
+        for s in found.get("sources", []):
+            info = {k: v for k, v in s.get("info", {}).items() if isinstance(v, str)}
+            ds = Dataset(s["folder"], info)
+            ds.files = [File(t["path"], {"url": t["url"], **({"about": str(t["size"])} if t.get("size") else {})}, info)
+                        for t in found.get("tiles", []) if t.get("source") == s["name"]]
+            out.append(ds)
     return out
 
 

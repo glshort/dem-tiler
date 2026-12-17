@@ -32,7 +32,7 @@ def test_every_state(tmp_path):
     for code, name in us_states.names().items():
         datasets = fetch.parse(us_states.sources_list("x", [code]))
         files = [f for ds in datasets for f in ds.files]
-        assert len(files) >= 4 and not any(f.by_hand for f in files), name
+        assert len(files) >= 3 and not any(f.by_hand for f in files), name
         assert sum(f.about_size for f in files) == us_states.download_bytes([code]), name
         west, south, east, north = us_states.data()["states"][code]["bounds"]
         dem = us_states.data()["states"][code]["dem"]
@@ -41,10 +41,11 @@ def test_every_state(tmp_path):
     read_toml(project.folder / "project.toml")
     C = load_config(project.folder / "prep.toml")
     listed = [ds.path for ds in fetch.read(project.folder)]
-    for key in ("LAND_SOURCE", "ALL_VEG_SOURCE", "CROPS_SOURCE", "FOREST_SOURCE", "WATER_SOURCE", "WATER_LINES_SOURCE"):
+    for key in ("LAND_SOURCE", "WATER_SOURCE", "WATER_LINES_SOURCE"):
         assert Path(C[key]).relative_to(tmp_path / "sources").as_posix() in {p.rstrip("/") for p in listed}, key
         assert fetch.not_there(project.folder, C[key]), key                           # so the stages say what to do
     assert C["DEM_SOURCES"] == [] and C["DEM_KIND"] == "automatic" and not project.modified     # heights from the stage Collect source DEMs
+    assert C["COVER_PROVIDER"] == "automatic" and all(C[f"{pre}_SOURCE"] == "" and C[f"{pre}_CLASSES"] == [] for pre in ("ALL_VEG", "CROPS", "FOREST"))
 
 
 def test_iowa_as_made_by_hand():

@@ -426,12 +426,12 @@ def test_queue_runs_side_by_side_in_the_right_order(queue):
     tab.end("layout_border")
     tab.window_.app_tab.stages.setValue(3)
     tab.end("land_mask")
-    assert tab.going() == {"tile_grid", "unmapped", "all_veg"} and tab.progress_text.text() == "3 running, 8 waiting"
+    assert tab.going() == {"tile_grid", "unmapped", "ice"} and tab.progress_text.text() == "3 running, 9 waiting"
     tab.window_.app_tab.stages.setValue(4)                                          # takes effect at once
-    assert tab.going() == {"tile_grid", "unmapped", "all_veg", "crops"}
+    assert tab.going() == {"tile_grid", "unmapped", "ice", "water"}
     tab.end("unmapped")
-    assert "dem_collect" in tab.going()
-    for name in ("tile_grid", "all_veg", "crops", "forest", "dem_collect", "dem", "ice", "water", "bowties", "mount_points"):
+    assert {"dem_collect", "cover_collect"} & tab.going()
+    for name in ("tile_grid", "ice", "water", "dem_collect", "cover_collect", "all_veg", "crops", "forest", "dem", "bowties", "mount_points"):
         assert tab.running
         tab.end(name)
     tab.wait(tab.idle)
@@ -445,7 +445,8 @@ def test_an_error_only_stops_what_depends_on_it(queue):
     for name in ("ocean_border", "land_mask"):
         tab.end(name)
     tab.end("unmapped", ok=False)
-    assert "dem" not in tab._queue and tab.going() == {"tile_grid", "all_veg", "crops", "forest", "ice", "water", "layout_border"} and "DEM is left out" in tab.log.toPlainText()
+    assert "dem" not in tab._queue and tab.going() == {"tile_grid", "ice", "water", "layout_border"} and "DEM is left out" in tab.log.toPlainText()
+    assert "Forest is left out" in tab.log.toPlainText()                    # land cover is collected for the unmapped land too
     assert tab.items["unmapped"].text(1) == "Error: see below" and tab.items["dem"].text(1) == "Blocked: Unmapped land"
     tab.run("unmapped")                                              # it can be tried again
     tab.run("dem")
@@ -519,7 +520,7 @@ def test_a_stage_others_are_reading(queue):
     tab.run("land_mask")
     assert stopped.stopped and tab.going() == {"land_mask"} and set(tab._queue) == {"water"}
     tab.run()                                                        # the rest that is out of date joins the queue
-    assert set(tab._queue) == {"unmapped", "dem_collect", "dem", "all_veg", "crops", "forest", "ice", "water"}
+    assert set(tab._queue) == {"unmapped", "dem_collect", "dem", "cover_collect", "all_veg", "crops", "forest", "ice", "water"}
     tab.run("water")
     assert "Surface water is in the queue already" in tab.log.toPlainText()
 
@@ -530,7 +531,7 @@ def test_a_question_holds_the_queue(queue):
     FakeCore.states = dict.fromkeys(FakeCore.states, "current") | {"unmapped": "outdated"}
     tab.run()
     tab.wait(lambda: tab.running)
-    assert tab.going() == {"unmapped"} and set(tab._queue) == {"dem_collect", "dem"}
+    assert tab.going() == {"unmapped"} and set(tab._queue) == {"dem_collect", "dem", "cover_collect", "all_veg", "crops", "forest"}
 
     def choose(*a):
         tab.end("unmapped")
@@ -538,7 +539,7 @@ def test_a_question_holds_the_queue(queue):
         return 0
     window.choose = choose
     tab.run("land_mask")
-    assert tab.going() == {"land_mask"} and set(tab._queue) == {"unmapped", "dem_collect", "dem"}
+    assert tab.going() == {"land_mask"} and set(tab._queue) == {"unmapped", "dem_collect", "dem", "cover_collect", "all_veg", "crops", "forest"}
     window.ask = lambda *a: True                                     # running itself: all over
     old = tab._runs["land_mask"]
     tab.run("land_mask")

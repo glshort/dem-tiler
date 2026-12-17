@@ -16,10 +16,7 @@ from tiler.ui.project import ROOT, ProjectError
 OUTLINES = "outlines/us_states/cb_2023_us_state_500k.zip"
 RIVERS = "water/hydrorivers/HydroRIVERS_v10_na_shp.zip"
 COUNTRIES = "outlines/natural_earth/ne_10m_admin_0_countries_lakes.zip"
-LAND_COVER = "land_cover/nlcd_2021"
 RIVER_MM2 = 630                    # rivers drawn as lines: those that drain at least this much on the print (judged on Iowa: 2,000 km2 at 1 : 1.78 million)
-NLCD = ("https://www.mrlc.gov/geoserver/mrlc_download/wcs?service=WCS&version=2.0.1&request=GetCoverage&coverageId=mrlc_download__NLCD_2021_Land_Cover_L48"
-        "&format=image/geotiff&subset=X({},{})&subset=Y({},{})")
 USGS = "https://prd-tnm.s3.amazonaws.com/StagedProducts"
 FIXED_BYTES = 3_249_332 + 66_335_898                  # outlines and rivers, the same for every state
 
@@ -56,14 +53,8 @@ common), followed by `- key: value` lines:
 - size: 66335898
 - sha256: 47c2e30041b1a6e07ba3c1d82f07c70f2bfdd376a263153699902cf96ea006ea
 
-## land_cover/nlcd_2021/
-- page: https://www.mrlc.gov/data (NLCD 2021 Land Cover, CONUS)
-- what: NLCD 2021 land cover, 30 m, EPSG:5070, in squares of 150 km (classes: 41-43 forest, 52 shrub, 71 grassland, 81 pasture/hay, 82 crops, 95 wetland, ...)
-- used by: ALL_VEG_SOURCE, FOREST_SOURCE, CROPS_SOURCE
-- licence: public domain (US government)
-- varies: made by the service on request: the same request may not give the same bytes
-
-Heights are not listed here: the stage "Collect source DEMs" picks them to suit the print's scale (`interim/dem_plan.json` says which).
+Heights and land cover are not listed here: the stages "Collect source DEMs" and "Collect land cover" find them for the map (`interim/dem_plan.json`
+and `interim/cover_plan.json` say which).
 """
 
 COUNTRIES_BYTES = 5_103_737
@@ -98,21 +89,9 @@ def in_words(states):
     return " and ".join([", ".join(words[:-1]), words[-1]] if len(words) > 1 else words)
 
 
-def _pieces(states):
-    """(height tiles, land cover squares), each once: neighbours share some."""
-    picked = [data()["states"][s] for s in states]
-    return sorted({t for s in picked for t in s["dem"]}), sorted({tuple(c) for s in picked for c in s["nlcd"]})
-
-
-def _square_bytes():
-    return (data()["nlcd_cell"] // 30) ** 2               # a byte per cell of 30 m
-
-
 def download_bytes(states, sea=False):
-    """Without the heights: the stage Collect source DEMs picks those from the scale."""
-    _, nlcd = _pieces(states)
-    return (FIXED_BYTES + (COUNTRIES_BYTES if sea else 0) + len(nlcd) * _square_bytes()
-            + sum(data()["states"][s]["water_bytes"] for s in states))
+    """Without heights and land cover: the stages that collect them find those for the map."""
+    return FIXED_BYTES + (COUNTRIES_BYTES if sea else 0) + sum(data()["states"][s]["water_bytes"] for s in states)
 
 
 def bytes_here(states, sea=False):
@@ -150,12 +129,7 @@ def smallest_river_km2(scale):
 
 def sources_list(name, states, sea=False):
     """The text of SOURCES.md. sea: with what a strip of sea needs."""
-    _, nlcd = _pieces(states)
-    cell, offset = data()["nlcd_cell"], data()["nlcd_offset"]
     out = [HEAD.format(name=name, states=in_words(states))] + ([COUNTRIES_ENTRY] if sea else [])
-    for i, j in nlcd:
-        x, y = i * cell + offset, j * cell + offset
-        out.append(f"## {LAND_COVER}/nlcd_2021_{i}_{j}.tif\n- url: {NLCD.format(x, x + cell, y, y + cell)}\n- about: {_square_bytes()}\n")
     for s in states:
         state = data()["states"][s]
         out.append(f"## {_water(s)}\n- url: {USGS}/Hydrography/NHD/State/GPKG/NHD_H_{state['water']}_State_GPKG.zip\n"
@@ -190,9 +164,6 @@ def fill(project, states, print_mm, sea_mm=0):
     if sea_mm:
         prep("ocean_border", OCEAN_SEA_MM=float(sea_mm), OCEAN_NEIGHBOURS=source(COUNTRIES), OCEAN_NEIGHBOURS_WHERE="ADM0_A3 <> 'USA'")
     prep("land_mask", LAND_SOURCE=source(OUTLINES), LAND_WHERE=f"STUSPS IN ({codes})")
-    prep("all_veg", ALL_VEG_SOURCE=source(LAND_COVER), ALL_VEG_CLASSES=[52, 71, 95])
-    prep("forest", FOREST_SOURCE=source(LAND_COVER))
-    prep("crops", CROPS_SOURCE=source(LAND_COVER))
     water = [source(_water(s)) for s in states]
     prep("water", WATER_SOURCE=water[0] if len(water) == 1 else water, WATER_SOURCE_LAYER=["NHDWaterbody", "NHDArea"],
          WATER_WHERE="FType IN (390, 436, 460)", WATER_LINES_SOURCE=source(RIVERS),

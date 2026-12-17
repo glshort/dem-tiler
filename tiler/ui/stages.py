@@ -33,7 +33,7 @@ class Stage(NamedTuple):
 
 
 CHOICES = {"resampling": ("average", "bilinear", "cubic", "cubic_spline", "lanczos", "nearest", "med", "mode", "min", "max"),
-           "dem_kind": ("automatic", "bare ground", "surface")}
+           "dem_kind": ("automatic", "bare ground", "surface"), "cover_provider": ("automatic", "nlcd", "worldcover")}
 
 
 def _layer(prefix):
@@ -68,8 +68,9 @@ def shown(stage, project):
 
 
 def _cover(prefix):
-    return (Setting(f"{prefix}_SOURCE", "Land cover", "raster", "Raster with a class number in every cell, or a folder of its tiles"),
-            Setting(f"{prefix}_CLASSES", "Classes", "classes", "Numbers of the classes that count, separated by commas"),
+    return (Setting(f"{prefix}_SOURCE", "Land cover", "raster", "Raster with a class number in every cell, or a folder of its tiles; empty = what the stage "
+                    "Collect land cover found"),
+            Setting(f"{prefix}_CLASSES", "Classes", "classes", "Numbers of the classes that count, separated by commas; empty = those of Collect land cover"),
             *_size(f"{prefix}_RES_M", "Cell size", "The land cover is averaged to cells of this size", "", 250),
             Setting(f"{prefix}_MIN_COVER", "Share of a cell", "number", "A cell counts when at least this share of it is covered (0.5 = half)",
                     default=0.5, maximum=1),
@@ -143,12 +144,18 @@ STAGES = (
            Setting("DEM_FILL_MAX_DIST_KM", "Fill holes up to", "number", "Holes are filled up to this far from the nearest data", "km"),
            Setting("DEM_FILL_SMOOTHING", "Smoothing passes", "whole", "Over the filled cells only; none leaves streaks in big holes", "", "none", maximum=100)),
           after=("ocean_border", "land_mask", "unmapped", "dem_collect"), optional=False),
+    Stage("cover_collect", "Collect land cover", "Finds land cover for the land on the map and downloads it, with the classes each layer needs: NLCD 2021 "
+          "(30 m) where the whole map lies in the lower 48, ESA WorldCover (10 m) anywhere else. Used by All vegetation, Forest and Cropland when their "
+          "land cover is left empty.",
+          "cover_plan.json", "",
+          (Setting("COVER_PROVIDER", "Provider", "cover_provider", "Automatic: NLCD where the whole map lies in the lower 48, else ESA WorldCover"),),
+          after=("ocean_border", "land_mask", "unmapped")),
     Stage("all_veg", "All vegetation", "Everything green, as smooth patches from a land cover raster. Forest is painted over it; it is painted over cropland.",
-          "all_veg_mask.gpkg", "all_veg_mask_debug.gpkg", _cover("ALL_VEG")),
+          "all_veg_mask.gpkg", "all_veg_mask_debug.gpkg", _cover("ALL_VEG"), after=("ocean_border", "land_mask", "cover_collect")),
     Stage("crops", "Cropland", "Fields as smooth patches from a land cover raster, painted under the other vegetation: leave the crop classes out of All vegetation.",
-          "crops_mask.gpkg", "crops_mask_debug.gpkg", _cover("CROPS")),
+          "crops_mask.gpkg", "crops_mask_debug.gpkg", _cover("CROPS"), after=("ocean_border", "land_mask", "cover_collect")),
     Stage("forest", "Forest", "Forest as smooth patches from a land cover raster, painted over the other vegetation.",
-          "forest_mask.gpkg", "forest_mask_debug.gpkg", _cover("FOREST")),
+          "forest_mask.gpkg", "forest_mask_debug.gpkg", _cover("FOREST"), after=("ocean_border", "land_mask", "cover_collect")),
     Stage("ice", "Glaciers", "Glacier outlines, clipped to the land mask.",
           "ice_mask.gpkg", "ice_mask_debug.gpkg",
           (Setting("ICE_SOURCE", "Glacier polygons", "vector"),

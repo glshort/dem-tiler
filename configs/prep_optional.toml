@@ -59,6 +59,15 @@ UNMAPPED_EDITS = "unmapped_edits.gpkg"   # your own changes, like LAND_EDITS. Th
 DEM_KIND = "automatic"             # "automatic", "bare ground" or "surface"
 
 
+# ---------------------------------------------------------------- stage 3b: collect land cover
+# Finds land cover for the land inside the ocean border and downloads it, with the classes each layer needs: NLCD 2021 (30 m) where the whole
+# map lies in the lower 48, ESA WorldCover 2021 (10 m) anywhere else. Used by the land cover layers below whose SOURCE is empty (""); with
+# empty CLASSES ([]) they take the provider's: forest, all vegetation (green, not forest or cropland), cropland.
+# Output: interim/cover_plan.json (the files and classes picked).
+[cover_collect]
+COVER_PROVIDER = "automatic"       # "automatic", "nlcd" or "worldcover"
+
+
 # ---------------------------------------------------------------- stage 4: all vegetation
 # Made the same way as the forest layer, which the tiler paints over it.
 # 1. Land cover raster -> share of every RES_MM cell that is one of CLASSES. Output: interim/<layer>_cover.tif (0 to 1); it is kept, so
@@ -71,8 +80,8 @@ DEM_KIND = "automatic"             # "automatic", "bare ground" or "surface"
 # NLCD classes: 41 deciduous, 42 evergreen, 43 mixed forest, 90 woody wetlands; 51 dwarf scrub, 52 shrub, 71 grassland, 72 sedge, 74 moss,
 # 95 herbaceous wetlands; 81 pasture, 82 crops, 21 developed open space. Not vegetation: 11 water, 12 ice, 22-24 developed, 31 barren.
 [all_veg]
-ALL_VEG_SOURCE = ""                # land cover raster, or a folder of its tiles
-ALL_VEG_CLASSES = [21, 41, 42, 43, 51, 52, 71, 72, 74, 81, 82, 90, 95]
+ALL_VEG_SOURCE = ""                # land cover raster, or a folder of its tiles; "" = from Collect land cover
+ALL_VEG_CLASSES = []      # [] = those of Collect land cover
 ALL_VEG_RES_MM = ""                # cell size the land cover is averaged to (mm; 0.13)
 ALL_VEG_MIN_COVER = 0.5            # a cell counts when at least this share of it is covered
 ALL_VEG_MIN_PATCH_MM2 = ""         # drop patches and gaps smaller than this (mm2; 0.18) before closing up; 0 = keep all
@@ -89,8 +98,8 @@ ALL_VEG_EDITS = "all_veg_edits.gpkg"   # your own changes, like LAND_EDITS. Noth
 # Output: interim/forest_mask.gpkg, interim/forest_mask_debug.gpkg. Leave out this section if the map doesn't need this layer.
 # NLCD classes: 41 deciduous, 42 evergreen, 43 mixed forest, 90 woody wetlands.
 [forest]
-FOREST_SOURCE = ""                 # land cover raster, or a folder of its tiles
-FOREST_CLASSES = [41, 42, 43, 90]
+FOREST_SOURCE = ""                 # land cover raster, or a folder of its tiles; "" = from Collect land cover
+FOREST_CLASSES = []      # [] = those of Collect land cover
 FOREST_RES_MM = ""                 # cell size the land cover is averaged to (mm; 0.08)
 FOREST_MIN_COVER = 0.5             # a cell counts when at least this share of it is covered
 FOREST_MIN_PATCH_MM2 = ""          # drop patches and gaps smaller than this (mm2; 0.065) before closing up; 0 = keep all
@@ -108,8 +117,8 @@ FOREST_EDITS = "forest_edits.gpkg" # your own changes, like LAND_EDITS. Nothing 
 # Output: interim/crops_mask.gpkg, interim/crops_mask_debug.gpkg. Leave out this section if the map doesn't need this layer.
 # NLCD classes: 81 pasture and hay, 82 cultivated crops. ESA WorldCover: 40 cropland.
 [crops]
-CROPS_SOURCE = ""                  # land cover raster, or a folder of its tiles
-CROPS_CLASSES = [81, 82]
+CROPS_SOURCE = ""                  # land cover raster, or a folder of its tiles; "" = from Collect land cover
+CROPS_CLASSES = []      # [] = those of Collect land cover
 CROPS_RES_MM = ""                  # cell size the land cover is averaged to (mm; 0.13)
 CROPS_MIN_COVER = 0.5             # a cell counts when at least this share of it is covered
 CROPS_MIN_PATCH_MM2 = ""           # drop patches and gaps smaller than this (mm2; 0.18) before closing up; 0 = keep all

@@ -55,6 +55,7 @@ from tiler.core.config import load_config as load_tiler_config, template_file
 from tiler.core.layout import (EDGE_TOL_MM, Bowtie, bowtie_pockets, check_grid, exclude_tag, grid_clip_box, load_bowties, load_outline,
                                parse_template_settings, place_bowties, plate_check, read_template_raw, template_bed_size, tower_box)
 from tiler.core.mount_holes import place_holes
+from tiler.core import cover_catalog
 from tiler.core import dem_catalog
 from tiler.core import fetch
 from tiler.core import print_sizes
@@ -77,6 +78,7 @@ _OPTIONAL_STAGES = {"ocean_border": ("OCEAN_MARGIN_MM", "OCEAN_CLOSE_GAPS_MM", "
                     "layout_border": ("LAYOUT_SETBACK_MM",),
                     "unmapped": ("UNMAPPED_SOURCE", "UNMAPPED_MIN_ISLAND_KM2"),      # required only if the section is there
                     "dem_collect": ("DEM_KIND",),
+                    "cover_collect": ("COVER_PROVIDER",),
                     "all_veg": tuple(f"ALL_VEG_{k}" for k in _COVER_NEEDED),
                     "crops": tuple(f"CROPS_{k}" for k in _COVER_NEEDED),
                     "forest": tuple(f"FOREST_{k}" for k in _COVER_NEEDED),
@@ -144,6 +146,8 @@ def load_config(path, **changes):
     if C["DEM_KIND"] is not None and C["DEM_KIND"] not in dem_catalog.KINDS:
         raise SystemExit(f"config: DEM_KIND must be one of {', '.join(repr(k) for k in dem_catalog.KINDS)}")
     C["DEM_FROM_PLAN"] = C["DEM_KIND"] is not None and not C["DEM_SOURCES"]      # the DEM stage uses what Collect source DEMs picked
+    if C["COVER_PROVIDER"] is not None and C["COVER_PROVIDER"] not in cover_catalog.PROVIDERS:
+        raise SystemExit(f"config: COVER_PROVIDER must be one of {', '.join(repr(k) for k in cover_catalog.PROVIDERS)}")
     if C["WATER_SOURCE"]:                                 # one file, or a list of them (one per state, for instance)
         one = isinstance(C["WATER_SOURCE"], str)
         found = [str((path.parent / p).resolve()) for p in ([C["WATER_SOURCE"]] if one else C["WATER_SOURCE"])]
@@ -240,8 +244,9 @@ def _check_cover_settings(C, pre):
         v = C[f"{pre}_{k}"]
         return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
     cls = C[f"{pre}_CLASSES"]
-    if not isinstance(cls, list) or not cls or not all(type(c) is int for c in cls):
-        raise SystemExit(f"config: {pre}_CLASSES must be a list of class numbers, e.g. [41, 42, 43]")
+    if not isinstance(cls, list) or not (cls or cover_from_plan(C, pre)) or not all(type(c) is int for c in cls):
+        raise SystemExit(f"config: {pre}_CLASSES must be a list of class numbers, e.g. [41, 42, 43]"
+                         + (f" (or [] with an empty {pre}_SOURCE: those of the stage Collect land cover)" if C["COVER_PROVIDER"] is not None else ""))
     if not number("MIN_COVER") or not 0 < C[f"{pre}_MIN_COVER"] <= 1:
         raise SystemExit(f"config: {pre}_MIN_COVER must be above 0 and at most 1 (0.5 = half the cell)")
     n = C[f"{pre}_SMOOTH_PASSES"]
@@ -1570,6 +1575,81 @@ def join_touching(polygons):
     return MultiPolygon([*v[~touching], *(_pieces(shapely.union_all(v[touching])) if touching.any() else [])])
 
 
+# ---------------------------------------------------------------- collect land cover
+COVER_COLLECT_VERSION = "cover-collect-v1"
+COVER_PRES = {"ALL_VEG": "all_veg", "CROPS": "crops", "FOREST": "forest"}      # setting prefix -> role in cover_catalog
+
+
+def cover_from_plan(C, pre):
+    """Does this land cover layer use what Collect land cover picked? Yes when its source is empty and that stage is there."""
+    return C["COVER_PROVIDER"] is not None and C[f"{pre}_SOURCE"] == ""
+
+
+def cover_collect_off(C):
+    if any(cover_from_plan(C, pre) for pre in COVER_PRES):
+        return ""
+    return "not used: no land cover layer takes its source from here (all vegetation, forest and cropland have sources of their own, or are not used)"
+
+
+def cover_plan_path(C):
+    return Path(C["INTERIM_FOLDER"]) / fetch.COVER_PLAN
+
+
+def cover_view(C):
+    """C with the plan's folder and classes for every land cover layer that uses the plan (classes of its own win, if it has any)."""
+    pres = [pre for pre in COVER_PRES if cover_from_plan(C, pre)]
+    if not pres:
+        return C
+    try:
+        found = json.loads(cover_plan_path(C).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise Waiting("land cover needs cover_plan.json: run the Collect land cover stage first", "cover_collect")
+    folder = str(sources.shared_folder(C["_PROJECT"]) / found["sources"][0]["folder"])
+    out = dict(C)
+    for pre in pres:
+        out[f"{pre}_SOURCE"] = folder
+        out[f"{pre}_CLASSES"] = C[f"{pre}_CLASSES"] or found["roles"][COVER_PRES[pre]]
+    return out
+
+
+def plan_cover_collect(C, create=False):
+    need_ocean(C, "Collect land cover")
+    masks = dem_masks(C)
+    for p, stage in zip(masks, ("land_mask", "unmapped")):
+        need_result(p, "Collect land cover", stage)
+    own, made = ocean_input(C)
+    params = {"COVER_PROVIDER": C["COVER_PROVIDER"], "crops": C["CROPS_SOURCE"] is not None, "catalogue": cover_catalog.VERSION, "CRS_WKT": C["CRS_WKT"]}
+    return Plan(stage_signature("cover_collect", COVER_COLLECT_VERSION, params, own, masks + made), cover_plan_path(C), [])
+
+
+def stage_cover_collect(C, force):
+    if C["COVER_PROVIDER"] is None:
+        return
+    if off := cover_collect_off(C):
+        info(f"Collect land cover: {off}")
+        return
+    plan = plan_cover_collect(C, create=True)
+    if not stage_is_current(C, "cover_collect", "Collect land cover", plan, force):
+        info(f"Collect land cover: {C['COVER_PROVIDER']}")
+        margin = C["DEM_RES_M"] * dem_catalog.MARGIN_CELLS
+        with step("Reading the land"):
+            parts = [g for p in dem_masks(C) for g in gpd.read_file(p).to_crs(C["CRS"]).geometry.values if g is not None]
+            lon, lat = dem_catalog.area_points(parts, C["CRS"], 3000.0, margin, ocean_border(C).buffer(margin))
+        if not len(lon):
+            raise SystemExit("Collect land cover: there is no land inside the ocean border")
+        found = cover_catalog.plan((lon, lat), C["COVER_PROVIDER"], C["CROPS_SOURCE"] is not None, info)
+        if not found["tiles"]:
+            raise SystemExit("Collect land cover: no land cover found for this map")
+        tmp = plan.out.with_name(plan.out.name + ".part")
+        dem_catalog.write_plan(tmp, found)
+        put_result(C, "cover_collect", tmp, plan.out)
+        stage_done(C, "cover_collect", plan)
+        size = sum(t["size"] or 0 for t in found["tiles"])
+        info(f"  {found['sources'][0]['label']}: {len(found['tiles']):,} files, {fetch.size_text(size)}; classes "
+             + "; ".join(f"{role} {', '.join(map(str, c))}" for role, c in found["roles"].items()))
+    need_files(C, "Collect land cover", [cover_view(C)[f"{pre}_SOURCE"] for pre in COVER_PRES if cover_from_plan(C, pre)][:1])
+
+
 def cover_raster(C, pre, path, force):
     """Write `path`: the share (0..1) of every RES_M cell that is covered by the wanted classes. Reused when the source, classes and grid
     are unchanged (it is the slow part), so the settings after it are quick to try. Returns (cover, transform)."""
@@ -1649,6 +1729,9 @@ def _cover_params(C, pre):
 
 
 def _plan_cover(C, create, name, pre, label):
+    if cover_from_plan(C, pre):
+        need_result(cover_plan_path(C), label, "cover_collect")
+    C = cover_view(C)
     need_source(C, f"{pre}_SOURCE")
     folder = Path(C["INTERIM_FOLDER"])
     land_path = folder / "land_mask.gpkg"
@@ -1669,6 +1752,7 @@ def _stage_cover(C, force, name, pre, label):
     plan = _plan_cover(C, True, name, pre, label)
     if stage_is_current(C, name, label, plan, force):
         return
+    C = cover_view(C)
     out, (dbg, cover_path), params, crs = plan.out, plan.others, _cover_params(C, pre), C["CRS"]
     land_path = out.with_name("land_mask.gpkg")
     res, close, grow = float(params["RES_M"]), params["CLOSE_GAPS_M"], params["GROW_M"]
@@ -2220,9 +2304,10 @@ STAGES = [Stage("ocean_border", "Ocean border", stage_ocean, plan_ocean, "OCEAN_
           Stage("unmapped", "Unmapped land", stage_unmapped, plan_unmapped, "UNMAPPED_SOURCE", ("ocean_border", "land_mask")),
           Stage("dem_collect", "Collect source DEMs", stage_collect, plan_collect, "DEM_KIND", ("ocean_border", "land_mask", "unmapped")),
           Stage("dem", "DEM", stage_dem, plan_dem, "DEM_SOURCES", ("ocean_border", "land_mask", "unmapped", "dem_collect")),
-          Stage("all_veg", "All vegetation", stage_all_veg, plan_all_veg, "ALL_VEG_SOURCE", ("ocean_border", "land_mask")),
-          Stage("crops", "Cropland", stage_crops, plan_crops, "CROPS_SOURCE", ("ocean_border", "land_mask")),
-          Stage("forest", "Forest", stage_forest, plan_forest, "FOREST_SOURCE", ("ocean_border", "land_mask")),
+          Stage("cover_collect", "Collect land cover", stage_cover_collect, plan_cover_collect, "COVER_PROVIDER", ("ocean_border", "land_mask", "unmapped")),
+          Stage("all_veg", "All vegetation", stage_all_veg, plan_all_veg, "ALL_VEG_SOURCE", ("ocean_border", "land_mask", "cover_collect")),
+          Stage("crops", "Cropland", stage_crops, plan_crops, "CROPS_SOURCE", ("ocean_border", "land_mask", "cover_collect")),
+          Stage("forest", "Forest", stage_forest, plan_forest, "FOREST_SOURCE", ("ocean_border", "land_mask", "cover_collect")),
           Stage("ice", "Glaciers", stage_ice, plan_ice, "ICE_SOURCE", ("ocean_border", "land_mask")),
           Stage("water", "Surface water", stage_water, plan_water, "WATER_SOURCE", ("ocean_border", "land_mask")),
           Stage("tile_grid", "Tile grid", stage_grid, plan_grid, "GRID_TILE_MARGIN_MM", ("ocean_border",)),
@@ -2244,8 +2329,9 @@ def stage_status(C):
     try:
         for s in STAGES:
             edited, sig, after, by_hand = False, None, [x.label for x in STAGES if x.name in stale and x.name in s.after], []
-            if C[s.source] is None or (s.name == "dem_collect" and collect_off(C)):
-                out.append({"stage": s.name, "state": "off", "edited": False, "text": collect_off(C) if C[s.source] is not None else "not used",
+            off = C[s.source] is not None and {"dem_collect": collect_off, "cover_collect": cover_collect_off}.get(s.name, lambda C: "")(C)
+            if C[s.source] is None or off:
+                out.append({"stage": s.name, "state": "off", "edited": False, "text": off or "not used",
                             "sig": None})
                 continue
             try:
