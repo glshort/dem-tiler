@@ -135,7 +135,7 @@ def test_new_state_project_in_the_window(app, tmp_path):
     w = MainWindow(tmp_path / "projects", QSettings(str(tmp_path / "app.ini"), QSettings.Format.IniFormat))
     w.error = lambda title, text: pytest.fail(text)
     w.new_project("Delaware", ["DE"], 250.0)
-    assert w.tabs.currentWidget() is w.sources_tab and w.sources_tab.all_button.isEnabled() and not w.isWindowModified()
+    assert w.tabs.currentWidget() is w.prep_tab and not w.isWindowModified()
     assert w.project.get("PRINT_SIZE_MM") == 250 and "Albers" in w.project_tab.crs_note.text()
     tab = w.prep_tab                                                  # one water file or several
     tab.list.setCurrentItem(tab.items["water"])

@@ -133,6 +133,11 @@ def read(project):
         raise Problem(f"{Path(project) / LIST} can't be read: {e}")
 
 
+def listed_datasets(project):
+    """Everything a project lists as its sources; None if it has no list at all."""
+    return read(project)
+
+
 def record(project, path, size, sha256):
     """Write down what a file was like when it came for the first time, so a later download can be checked."""
     file = Path(project) / LIST

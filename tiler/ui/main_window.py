@@ -49,10 +49,8 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.tabs.addTab(self.start, "Projects")                    # this one or those of a project are there, see _show_tabs
         self.tabs.addTab(self.project_tab, "Project")
-        self.sources_tab = SourcesTab(self)
-        self.tabs.addTab(self.sources_tab, "Sources")
+        self.sources_tab = SourcesTab(self)                         # for all projects: last, with or without one
         self.prep_tab = PrepTab(self)
-        self.sources_tab.arrived.connect(self.prep_tab.refresh)
         self.prep_tab.changed.connect(self._update)
         self.tabs.addTab(self.prep_tab, "Prep")
         self.generate_tab = GenerateTab(self)
@@ -60,6 +58,7 @@ class MainWindow(QMainWindow):
         self.prep_tab.ran.connect(self.generate_tab.refresh)
         self.tabs.addTab(self.generate_tab, "Generate")
         self.tabs.addTab(self.app_tab, "App settings")
+        self.tabs.addTab(self.sources_tab, "Sources")
         self.setCentralWidget(self.tabs)
 
         menu = self.menuBar().addMenu("&File")
@@ -87,8 +86,9 @@ class MainWindow(QMainWindow):
     def _storage_changed(self):
         """Another place for projects and sources. An open project stays open; it uses the new sources only if it lies outside all such places."""
         self._list_projects()
-        if self.project:
+        if self.sources_tab.isVisible():
             self.sources_tab.refresh()
+        if self.project:
             self.prep_tab.refresh()
 
     def _list_projects(self):
@@ -115,7 +115,7 @@ class MainWindow(QMainWindow):
                 us_states.fill(project, states, print_mm, sea_mm)
             self._show_project(project)
             if states:
-                self.tabs.setCurrentWidget(self.sources_tab)        # what to do next
+                self.tabs.setCurrentWidget(self.prep_tab)           # what to do next: its stages download what they need
         except (ProjectError, OSError) as e:
             self.error("The project can't be created", str(e))
 
@@ -161,7 +161,6 @@ class MainWindow(QMainWindow):
     # ---------------------------------------------------------------- what is on screen
     def _show_start(self):
         self.project = None
-        self.sources_tab.show_project(None)
         self.prep_tab.show_project(None)
         self.generate_tab.show_project(None)
         self._list_projects()
@@ -172,13 +171,12 @@ class MainWindow(QMainWindow):
         """Those of a project, or the list of projects, with this one in front. It comes first: hiding the tab in front would open its neighbour."""
         self.tabs.setTabVisible(self.tabs.indexOf(first), True)
         self.tabs.setCurrentWidget(first)
-        for tab in (self.start, self.project_tab, self.sources_tab, self.prep_tab, self.generate_tab):
+        for tab in (self.start, self.project_tab, self.prep_tab, self.generate_tab):
             self.tabs.setTabVisible(self.tabs.indexOf(tab), (tab is self.start) == (first is self.start))
 
     def _show_project(self, project):
         self.project = project
         self.project_tab.show_project(project)
-        self.sources_tab.show_project(project)
         self.prep_tab.show_project(project)
         self.generate_tab.show_project(project)
         self._show_tabs(self.project_tab)
@@ -196,7 +194,7 @@ class MainWindow(QMainWindow):
     # ---------------------------------------------------------------- one after the other
     @property
     def running(self):
-        return self.sources_tab.running or self.prep_tab.running or self.generate_tab.running
+        return self.prep_tab.running or self.generate_tab.running
 
     # The tiler reads the layers the prep stages make, all the time it runs, and on Windows a file that is being read can't be replaced.
     def may_prep(self):
@@ -226,10 +224,6 @@ class MainWindow(QMainWindow):
         if self.generate_tab.running:
             if not self.ask("Tiles are still being built.", "Stop? Finished tiles are kept; those being built now have to start all over.", "Stop"):
                 return False
-        if self.sources_tab.running:
-            if not self.ask("Source data is still being downloaded.", "Stop? What is here already is kept: the next download goes on from there.", "Stop"):
-                return False
-        self.sources_tab.stop()
         self.prep_tab.stop()
         self.generate_tab.stop()
         return True

@@ -70,15 +70,15 @@ def test_a_project_finds_the_sources_next_to_it(tmp_path, monkeypatch):
 def test_settings_tab_without_and_with_a_project(make_window, tmp_path):
     w = make_window()
     names = lambda: [w.tabs.tabText(i) for i in range(w.tabs.count()) if w.tabs.isTabVisible(i)]
-    assert names() == ["Projects", "App settings"] and w.tabs.currentWidget() is w.start
+    assert names() == ["Projects", "App settings", "Sources"] and w.tabs.currentWidget() is w.start
     assert not (tmp_path / "home").exists()                         # nothing is made before it is needed
     w.new_project("Delaware", ["DE"], 250.0)
     home = tmp_path / "home" / "DEM-Tiler"
     assert w.errors == [] and w.project.folder == home / "Projects" / "Delaware" and w.sources_tab.root == home / "Sources"
-    assert names() == ["Project", "Sources", "Prep", "Generate", "App settings"] and w.tabs.currentWidget() is w.sources_tab
+    assert names() == ["Project", "Prep", "Generate", "App settings", "Sources"] and w.tabs.currentWidget() is w.prep_tab
     assert w.project.get("DEM_SOURCES", which="prep") == ["../../Sources/elevation/usgs_3dep_1arcsec"]          # the folder can be moved as a whole
     w.close_project()
-    assert names() == ["Projects", "App settings"] and w.tabs.currentWidget() is w.start and w.list.count() == 1
+    assert names() == ["Projects", "App settings", "Sources"] and w.tabs.currentWidget() is w.start and w.list.count() == 1
 
 
 def test_another_folder(make_window, tmp_path, monkeypatch):
@@ -87,7 +87,8 @@ def test_another_folder(make_window, tmp_path, monkeypatch):
     w.new_project("a")
     w.app_tab.set_folder(tmp_path / "new")
     new = tmp_path / "new" / "DEM-Tiler"
-    assert w.project.folder == home / "Projects" / "a" and w.sources_tab.root == home / "Sources" and not new.exists()
+    assert w.project.folder == home / "Projects" / "a" and sources.shared_folder(w.project.folder) == home / "Sources" and not new.exists()
+    assert w.sources_tab.root == new / "Sources"                      # the tab shows the app's folder
     assert os.environ["DEM_TILER_STORAGE"] == str(new) and str(new / "Sources") in w.app_tab.places.text()
     w.close_project()
     assert w.list.count() == 0 and str(new / "Projects") in w.list_title.text()

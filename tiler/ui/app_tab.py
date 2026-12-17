@@ -43,8 +43,8 @@ class AppTab(QWidget):
         about = QLabel("Files are never moved: what is in the old place stays there. Projects elsewhere can still be opened with File > Open folder.")
         about.setWordWrap(True)
 
-        self.downloads = self._number(DOWNLOADS_KEY, fetch.AT_ONCE, DOWNLOADS_MOST, "How many files a download brings side by side. Downloads you start while "
-                                      "others are running come on top.\nCounts from the next download you start.")
+        self.downloads = self._number(DOWNLOADS_KEY, fetch.AT_ONCE, DOWNLOADS_MOST, "How many files a prep stage downloads side by side, when it needs some. "
+                                      "Stages running at the same time each download that many.\nCounts from the next stage you start.")
         self.stages = self._number(STAGES_KEY, STAGES_AT_ONCE, len(STAGES), "How many prep stages may run side by side. Lower it if the computer runs out of memory.")
         self.tiles = self._number(TILES_KEY, TILES_AT_ONCE, max(16, os.cpu_count() or 1), "How many tiles are built side by side, and how many previews are worked out "
                                   "side by side.\nBig tiles take a lot of memory, up to 20 GB each for a map the size of Alaska, their previews up to 4 GB: lower it if "
@@ -55,7 +55,7 @@ class AppTab(QWidget):
         form.addRow("Folder for projects and sources", line)
         form.addRow("", self.places)
         form.addRow("", about)
-        for label, field in (("Sources: files downloaded at a time", self.downloads), ("Prep: stages run at a time", self.stages),
+        for label, field in (("Downloads: files at a time", self.downloads), ("Prep: stages run at a time", self.stages),
                              ("Generate: tiles and previews at a time", self.tiles)):
             line = QHBoxLayout()                                    # else the field is as wide as the window
             line.addWidget(field)
@@ -91,7 +91,7 @@ class AppTab(QWidget):
 
     def set_folder(self, folder):
         if self.window_.running:
-            self.window_.error("The folder can't be changed now", "Something is still running in the Sources, Prep or Generate tab. Wait until that is done, or stop it")
+            self.window_.error("The folder can't be changed now", "Something is still running in the Prep or Generate tab. Wait until that is done, or stop it")
             return
         if Path(folder) == default_folder():
             self.window_.settings.remove(FOLDER_KEY)
