@@ -54,6 +54,26 @@ def test_inventory(tmp_path, shared_sources):
     assert archive.status(shared_sources, dem)["state"] == "new" and "stray.zip" not in [p for e in entries.values() for p in e.unlisted if p.endswith(".part")]
 
 
+def test_file_states_and_speed(tmp_path, shared_sources):
+    projects = two_projects(tmp_path, shared_sources)
+    dem = {e.path: e for e in archive.inventory(shared_sources, projects)}["dem/"]
+    assert dem.file_users == {"dem/1.tif": ["a"], "dem/2.tif": ["a", "b"], "dem/3.tif": ["b"]}
+    assert archive.parts(shared_sources, dem) == ["dem/1.tif", "dem/2.tif", "dem/3.tif", "dem/readme.txt"]
+    (shared_sources / "dem" / "3.tif.part").write_bytes(DATA[:1000])
+    s = archive.file_status(shared_sources, dem, "dem/3.tif")
+    assert s["state"] == "running" and s["done"] == 1000 and s["total"] == len(DATA)
+    assert archive.progress_text(s, 2048) == f"Downloading, 1000 bytes of {fetch.size_text(len(DATA))} (0%), 2.0 KB/s"
+    assert archive.file_status(shared_sources, dem, "dem/1.tif")["state"] == "current"
+
+    rates = archive.Rates()
+    assert rates.rate("x", 0, now=100) is None                        # one look says nothing yet
+    assert rates.rate("x", 1000, now=102) == 500
+    assert rates.rate("x", 5000, now=120) == 4000 / 18 and len(rates.seen["x"]) == 2      # older looks drop out
+    assert rates.rate("x", 10, now=121) is None                       # started again
+    rates.forget([])
+    assert not rates.seen
+
+
 def test_tab_with_and_without_a_project(tmp_path, shared_sources):
     app = QApplication.instance() or QApplication([])
     projects = two_projects(tmp_path, shared_sources)
@@ -71,9 +91,24 @@ def test_tab_with_and_without_a_project(tmp_path, shared_sources):
     tab.list.setCurrentItem(tab.items["old/"])
     assert "old/arcticdem.tif" in tab.details.toPlainText()
 
-    (shared_sources / "dem" / "3.tif.part").write_bytes(DATA[:1000])
+    dem = tab.items["dem/"]                                           # a folder opens up into its files, closed at first
+    assert not dem.isExpanded() and [dem.child(i).text(0) for i in range(dem.childCount())] == ["1.tif", "2.tif", "3.tif", "readme.txt"]
+    assert tab.items["water.zip"].childCount() == 0 and tab.items["old/"].child(0).text(0) == "arcticdem.tif"
+    dem.setExpanded(True)
+    rows = tab.rows["dem/"]
+    assert [rows["dem/1.tif"].text(c) for c in (2, 3)] == ["a", "Ready"] and rows["dem/2.tif"].text(2) == ""      # 2.tif: both, like the dataset
+    assert rows["dem/3.tif"].text(3) == "Needs download" and rows["dem/readme.txt"].text(3) == "No project lists it"
+    tab.list.setCurrentItem(rows["dem/3.tif"])
+    assert "dem/3.tif: Needs download" in tab.details.toPlainText() and "https://example.org/3" in tab.details.toPlainText()
+
+    part = shared_sources / "dem" / "3.tif.part"
+    part.write_bytes(DATA[:1000])
     tab.refresh()
-    assert tab.items["dem/"].text(3).startswith("Downloading, ")
+    assert dem.text(3).startswith("Downloading, ") and rows["dem/3.tif"].text(3).startswith("Downloading, 1000 bytes of ")
+    assert tab.current_file == "dem/3.tif" and dem.isExpanded()           # still where it was
+    (shared_sources / "dem" / "4.tif").write_bytes(b"w")              # a new file: the rows are made again, open stays open
+    tab.refresh()
+    assert tab.items["dem/"].isExpanded() and "dem/4.tif" in tab.rows["dem/"] and tab.current_file == "dem/3.tif"
     w.new_project("d")                                                # the tab stays, last, for all projects
     assert w.tabs.isTabVisible(w.tabs.indexOf(tab)) and w.tabs.indexOf(tab) == w.tabs.count() - 1
     w.deleteLater()
