@@ -38,7 +38,7 @@ try:
     import manifold3d as m3d
 except Exception:
     m3d = None
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import NamedTuple
 
@@ -321,6 +321,10 @@ class Job:
     crops_by_tile: dict = field(default_factory=dict)
     mount_points: list = field(default_factory=list)       # shapely Points
     dovetail_pockets: dict = field(default_factory=dict)   # tile index -> list of pocket polygons
+
+    def layers_of(self, *tiles):
+        """The *_by_tile layers with only these tiles in them, for dataclasses.replace: by far the biggest part of a job."""
+        return {n: {i: g for i, g in getattr(self, n).items() if i in tiles} for n in self.__dataclass_fields__ if n.endswith("_by_tile")}
 
 
 # ---------------------------------------------------------------- helpers
@@ -810,7 +814,7 @@ def _to_manifold(verts, faces):
 
 def boolean_chain(verts, faces, prism, cutters, pre_cuts=(), flat_fill=None):
     """((terrain ∩ prism) − pre_cuts + flat_fill) − (all cutters), converting to/from manifold only once.
-    pre_cuts: the coast band (cut down to sea level), which gives an exact vertical wall on the land-mask coast; flat_fill (may be None):
+    pre_cuts: the sea (cut down to sea level), which gives an exact vertical wall on the land-mask coast; flat_fill (may be None):
     a solid added before the cutters (currently unused). Falls back to trimesh's own boolean wrappers if the direct call fails."""
     if m3d is not None:
         try:
@@ -998,13 +1002,12 @@ def _modifier_box(cfg, V):
     return Vb, Fb
 
 
-def _triangle_lines(Fl, ml=None, a=0, b=None):
-    """<triangle> elements for Fl[a:b] (list of (v1, v2, v3)); ml = per-triangle paint_color string ('' = unpainted) or None."""
-    b = len(Fl) if b is None else b
+def _triangle_lines(Fl, ml=None):
+    """<triangle> elements for Fl (list of (v1, v2, v3)); ml = per-triangle paint_color string ('' = unpainted) or None."""
     if ml is None:
-        return "\n".join(f'<triangle v1="{p}" v2="{q}" v3="{r}"/>' for p, q, r in Fl[a:b])
+        return "\n".join(f'<triangle v1="{p}" v2="{q}" v3="{r}"/>' for p, q, r in Fl)
     out = []
-    for (p, q, r), m in zip(Fl[a:b], ml[a:b]):
+    for (p, q, r), m in zip(Fl, ml):
         if m:
             out.append(f'<triangle v1="{p}" v2="{q}" v3="{r}" paint_color="{m}"/>')
         else:
@@ -1320,12 +1323,10 @@ def write_bambu_project(cfg, path, plates, bed_w, bed_d, template=None, profile=
                     for a in range(0, len(V), CH):
                         w("\n".join(f'<vertex x="{x:.6f}" y="{y:.6f}" z="{zz:.6f}"/>' for x, y, zz in V[a:a + CH].tolist()) + "\n")
                     w("</vertices>\n<triangles>\n")
-                    Fl = F.tolist()
-                    ml = list(paint) if paint is not None else None
-                    if ml is not None:
+                    if paint is not None:
                         used_paint.update(cfg.PAINT_SLOTS)
-                    for a in range(0, len(Fl), CH):
-                        w(_triangle_lines(Fl, ml, a, a + CH) + "\n")
+                    for a in range(0, len(F), CH):                 # as Python numbers a mesh takes about eight times the room
+                        w(_triangle_lines(F[a:a + CH].tolist(), None if paint is None else paint[a:a + CH]) + "\n")
                     w("</triangles>\n</mesh></object>\n")
                     with_mod = cfg.LAND_MODIFIER_ENABLED and tile_obj and has_land(cfg, V)
                     inlay_id = mod_id = None
@@ -1391,7 +1392,7 @@ def write_bambu_project(cfg, path, plates, bed_w, bed_d, template=None, profile=
                     inst.append(f'  <model_instance>\n   <metadata key="object_id" value="{oid}"/>\n'
                                 f'   <metadata key="instance_id" value="0"/>\n'
                                 f'   <metadata key="identify_id" value="{1000 + oid}"/>\n  </model_instance>')
-                    del V, F, Fl, inlay
+                    del V, F, inlay
                 if tower_on:
                     tx, ty, sdx, sdy = find_prime_tower_spot(cfg, fp, bed_w, bed_d, plate["name"], tower_w, tower_d,
                                                              tower_brim + cfg.PRIME_TOWER_GAP_MM, quiet=not has_tile,
@@ -1761,12 +1762,16 @@ def _polygon_field(P, F, poly, min_edge):
     return fld
 
 
-def paint_trees(cfg, P, F, layers, base=None, chunk=200000):
+PAINT_FACES = 200_000     # faces painted at a time ...
+PAINT_NODES = 200_000     # ... and pieces of them looked at at a time: one big face can have thousands
+
+
+def paint_trees(cfg, P, F, layers, base=None):
     """Paint every triangle as a TriangleSelector tree (see paint_tree_code), so colour borders run THROUGH triangles instead of
     stepping from one whole triangle to the next. layers = [(polygon, filament, eligible-per-face)] in paint order (later wins). A triangle (or sub-triangle) is split 4 ways while a colour border
     crosses it, down to PAINT_LEAF_MM (at most PAINT_MAX_DEPTH levels); each leaf takes the colour at its centre, or the face's
     base colour (base = filament slot per face, 0 = unpainted; None = all 0) where no layer covers it.
-    Faces are handled `chunk` at a time to bound memory. Returns (codes, n_trees, n_leaves): codes = paint_color string per face."""
+    Returns (codes, n_trees, n_leaves): codes = paint_color string per face."""
     lay = []
     for g, slot, elig in layers:
         if g is None or g.is_empty or not elig.any():
@@ -1775,128 +1780,81 @@ def paint_trees(cfg, P, F, layers, base=None, chunk=200000):
         lay.append((g, slot, elig, _boundary_dist_fn(g)))
     if base is None:
         base = np.zeros(len(F), dtype=np.int32)
-    codes = np.empty(len(F), dtype=object)
-    n_trees = n_leaves = 0
-    for a in range(0, len(F), chunk):
-        sub = slice(a, a + chunk)
-        c, t, l = _paint_trees_chunk(cfg, P, F[sub], [(g, slot, e[sub], d) for g, slot, e, d in lay], base[sub])
-        codes[sub] = c
-        n_trees += t
-        n_leaves += l
-    return codes, n_trees, n_leaves
 
-
-def _paint_trees_chunk(cfg, P, F, lay, base):
-    nf = len(F)
-    tri = P[F]                                                    # (nf, 3, 3)
-    edge = np.max(np.linalg.norm(tri - np.roll(tri, -1, axis=1), axis=2), axis=1)
-    maxd = np.clip(np.ceil(np.log2(np.maximum(edge, 1e-9) / cfg.PAINT_LEAF_MM)), 0, cfg.PAINT_MAX_DEPTH).astype(np.int32)
-    del tri, edge
-
-    ids = np.arange(nf)
-    root = np.arange(nf)
-    bc = np.broadcast_to(np.eye(3), (nf, 3, 3)).copy()            # node corners as barycentric weights of the root triangle
-    depth, total = 0, nf
-    state_all = np.zeros(nf, dtype=np.int32)
-    child_all = np.full(nf, -1, dtype=np.int64)
-    while len(ids):
-        X = np.einsum("nkw,nwd->nkd", bc, P[F[root]])             # corner positions (n, 3, 3)
-        cx = X.mean(axis=1)
+    def node_state(X, cx, root):
         st = np.asarray(base, dtype=np.int32)[root]                # the face's base colour unless a layer covers the centre
-        clear = np.ones(len(ids), dtype=bool)                     # no layer outline crosses the node
+        clear = np.ones(len(cx), dtype=bool)                      # no layer outline crosses the node
         if lay:
             R = np.max(np.linalg.norm(X[:, :, :2] - cx[:, None, :2], axis=2), axis=1)
             for g, slot, elig, dist in lay:
-                e = elig[root]
-                if not e.any():
-                    continue
-                k = np.nonzero(e)[0]
-                inside = np.zeros(len(ids), dtype=bool)
-                inside[k] = shapely.contains_xy(g, cx[k, 0], cx[k, 1])
-                st[inside] = slot
-                far = np.ones(len(ids), dtype=bool)
-                far[k] = dist(cx[k, 0], cx[k, 1]) > R[k]
-                clear &= far
-        leaf = clear | (depth >= maxd[root])
-        state_all[ids[leaf]] = st[leaf]
-        sp = np.nonzero(~leaf)[0]
-        state_all[ids[sp]] = -1
-        if not len(sp):
-            break
-        new = total + 4 * np.arange(len(sp))
-        child_all[ids[sp]] = new
-        total += 4 * len(sp)
-        a_, b_, c_ = bc[sp, 0], bc[sp, 1], bc[sp, 2]
-        mab, mbc, mca = (a_ + b_) / 2, (b_ + c_) / 2, (c_ + a_) / 2
-        kids = np.stack([np.stack(t, axis=1) for t in ((a_, mab, mca), (mab, b_, mbc), (mbc, c_, mca), (mab, mbc, mca))], axis=1)
-        bc = kids.reshape(-1, 3, 3)
-        root = np.repeat(root[sp], 4)
-        ids = (new[:, None] + np.arange(4)).ravel()
-        state_all = np.concatenate([state_all, np.zeros(len(ids), dtype=np.int32)])
-        child_all = np.concatenate([child_all, np.full(len(ids), -1, dtype=np.int64)])
-        depth += 1
+                k = np.nonzero(elig[root])[0]
+                if len(k):
+                    st[k[shapely.contains_xy(g, cx[k, 0], cx[k, 1])]] = slot
+                    clear[k] &= dist(cx[k, 0], cx[k, 1]) > R[k]
+        return st, clear
 
-    codes = np.empty(nf, dtype=object)
-    leafcode = {}
-    n_trees = 0
-    for i in range(nf):
-        s = state_all[i]
-        if s >= 0:
-            if s not in leafcode:
-                leafcode[s] = paint_code(int(s)) if s else ""
-            codes[i] = leafcode[s]
-        else:
-            codes[i] = paint_tree_code(state_all, child_all, i)
-            n_trees += 1
-    return codes, n_trees, int((state_all >= 0).sum())
+    return _tree_paint(cfg, P, F, node_state)
 
 
 def _tree_paint(cfg, P, F, node_state):
-    """Generic TriangleSelector painting: node_state(X, cx, R, root) -> (state per node, clear per node), where X = node corners (n, 3, 3),
-    cx = node centres (n, 3), R = node radius (n,), root = face index of each node. A node is split 4 ways unless `clear` (its colour cannot
-    change inside it) or it is PAINT_LEAF_MM small / PAINT_MAX_DEPTH deep. Returns (codes per face, n_trees, n_leaves)."""
+    """Generic TriangleSelector painting: node_state(X, cx, root) -> (state per node, clear per node), where X = node corners (n, 3, 3),
+    cx = node centres (n, 3), root = face index of each node. A node is split 4 ways unless `clear` (its colour cannot
+    change inside it) or it is PAINT_LEAF_MM small / PAINT_MAX_DEPTH deep. Returns (codes per face, n_trees, n_leaves).
+    Every face is painted by itself, so PAINT_FACES and PAINT_NODES only decide how much memory it takes."""
+    codes = np.empty(len(F), dtype=object)
+    plain = {}                                                    # state -> code of a face that isn't split
+    n_trees = n_leaves = 0
+    for first in range(0, len(F), PAINT_FACES):
+        state, child = _paint_nodes(cfg, P, F[first:first + PAINT_FACES], lambda X, cx, root: node_state(X, cx, root + first))
+        for i in range(min(PAINT_FACES, len(F) - first)):
+            s = int(state[i])
+            if s < 0:
+                codes[first + i] = paint_tree_code(state, child, i)
+                n_trees += 1
+            else:
+                if s not in plain:
+                    plain[s] = paint_code(s) if s else ""
+                codes[first + i] = plain[s]
+        n_leaves += int((state >= 0).sum())
+    return codes, n_trees, n_leaves
+
+
+def _paint_nodes(cfg, P, F, node_state):
+    """The trees of the faces F -> (state, first child) per node, for paint_tree_code; the first len(F) nodes are the faces."""
     nf = len(F)
     tri = P[F]
     edge = np.max(np.linalg.norm(tri - np.roll(tri, -1, axis=1), axis=2), axis=1)
     maxd = np.clip(np.ceil(np.log2(np.maximum(edge, 1e-9) / cfg.PAINT_LEAF_MM)), 0, cfg.PAINT_MAX_DEPTH).astype(np.int32)
     del tri, edge
-    ids, root = np.arange(nf), np.arange(nf)
-    bc = np.broadcast_to(np.eye(3), (nf, 3, 3)).copy()
-    depth, total = 0, nf
-    state_all = np.zeros(nf, dtype=np.int32)
-    child_all = np.full(nf, -1, dtype=np.int64)
-    while len(ids):
-        X = np.einsum("nkw,nwd->nkd", bc, P[F[root]])
-        cx = X.mean(axis=1)
-        Rn = np.max(np.linalg.norm(X - cx[:, None, :], axis=2), axis=1)
-        st, clear = node_state(X, cx, Rn, root)
+    state, child, total = np.zeros(nf, dtype=np.int32), np.full(nf, -1, dtype=np.int64), nf
+    # still to be looked at: (node ids, face of each, corners as barycentric weights of that face, depth). The newest (deepest) first, so few wait
+    todo = [(np.arange(nf), np.arange(nf), np.broadcast_to(np.eye(3), (nf, 3, 3)), 0)]
+    while todo:
+        ids, root, bc, depth = todo.pop()
+        if len(ids) > PAINT_NODES:
+            todo.append((ids[PAINT_NODES:], root[PAINT_NODES:], bc[PAINT_NODES:], depth))
+            ids, root, bc = ids[:PAINT_NODES], root[:PAINT_NODES], bc[:PAINT_NODES]
+        X = np.einsum("nkw,nwd->nkd", bc, P[F[root]])             # corner positions (n, 3, 3)
+        st, clear = node_state(X, X.mean(axis=1), root)
+        del X
         leaf = clear | (depth >= maxd[root])
-        state_all[ids[leaf]] = st[leaf]
+        state[ids[leaf]] = st[leaf]
         sp = np.nonzero(~leaf)[0]
-        state_all[ids[sp]] = -1
+        state[ids[sp]] = -1
         if not len(sp):
-            break
+            continue
         new = total + 4 * np.arange(len(sp))
-        child_all[ids[sp]] = new
+        child[ids[sp]] = new
         total += 4 * len(sp)
+        if total > len(state):                                    # room for half as many again, so it doesn't grow with every block
+            more = max(total, len(state) * 3 // 2) - len(state)
+            state = np.concatenate([state, np.zeros(more, dtype=np.int32)])
+            child = np.concatenate([child, np.full(more, -1, dtype=np.int64)])
         a_, b_, c_ = bc[sp, 0], bc[sp, 1], bc[sp, 2]
         mab, mbc, mca = (a_ + b_) / 2, (b_ + c_) / 2, (c_ + a_) / 2
-        bc = np.stack([np.stack(t, axis=1) for t in ((a_, mab, mca), (mab, b_, mbc), (mbc, c_, mca), (mab, mbc, mca))], axis=1).reshape(-1, 3, 3)
-        root = np.repeat(root[sp], 4)
-        ids = (new[:, None] + np.arange(4)).ravel()
-        state_all = np.concatenate([state_all, np.zeros(len(ids), dtype=np.int32)])
-        child_all = np.concatenate([child_all, np.full(len(ids), -1, dtype=np.int64)])
-        depth += 1
-    codes = np.empty(nf, dtype=object)
-    n_trees = 0
-    for i in range(nf):
-        s_ = int(state_all[i])
-        if s_ >= 0:
-            codes[i] = paint_code(s_) if s_ else ""
-        else:
-            codes[i] = paint_tree_code(state_all, child_all, i)
-            n_trees += 1
-    return codes, n_trees, int((state_all >= 0).sum())
+        kids = np.stack([np.stack(t, axis=1) for t in ((a_, mab, mca), (mab, b_, mbc), (mbc, c_, mca), (mab, mbc, mca))], axis=1)
+        todo.append(((new[:, None] + np.arange(4)).ravel(), np.repeat(root[sp], 4), kids.reshape(-1, 3, 3), depth + 1))
+    return state[:total], child[:total]
 
 
 WALL_SAMPLE_IN_MM = 0.05  # wall colours are read this far inside the solid (seen from above), off the cell outline the paint polygons share
@@ -1952,8 +1910,9 @@ def paint_walls(cfg, P, F, walls, up, layers, unmapped):
         out[qi] = np.where(d <= WALL_TOP_TOL_MM, z, np.nan)
         return out
 
-    def node_state(X, cx, Rn, root):
+    def node_state(X, cx, root):
         n = len(cx)
+        Rn = np.max(np.linalg.norm(X - cx[:, None, :], axis=2), axis=1)
         col = np.full(n, cfg.LAND_BASE_FILAMENT, dtype=np.int32)      # the colour on top at this point (seen from above)
         clear = np.ones(n, dtype=bool)
         R2 = np.max(np.linalg.norm(X[:, :, :2] - cx[:, None, :2], axis=2), axis=1)
@@ -2188,15 +2147,12 @@ def _process_tile(cfg, job, idx):
             warns.append(_bare(mark_note))
 
     coast_cut = None
-    band_m = (FLAT_BAND_RINGS + 3) * cell_m                   # covers the continued cells plus the ramp down to the sea
-    dens = 0.5 * cfg.MM_TO_M
-    if land_win is not None and not land_win.is_empty:
-        # coast: in a band just outside the land mask (which includes the unmapped land), cut everything down to sea level
-        edge = land_win.boundary.intersection(tile_area.buffer(2 * band_m, join_style=2))
-        sea_band = edge.buffer(band_m, join_style=2).difference(land_win)
-        sea_band = polys_only(shapely.segmentize(polys_only(sea_band.intersection(tile_area)), dens))
-        if not sea_band.is_empty:
-            coast_cut = extrude_any_poly(cfg, sea_band, minx, miny, height=cfg.CUT_TOP_MM - cfg.SEA_Z, z_offset=cfg.SEA_Z)
+    if land_win is not None and land_win.intersects(tile_area.buffer((FLAT_BAND_RINGS + 3) * cell_m, join_style=2)):
+        # coast: everything outside the land mask (which includes the unmapped land) is cut down to sea level. Only the continued cells and the
+        # ramp behind them reach above it. A band along the coast would do, but growing one took 43 GB on a tile full of fjords.
+        sea = polys_only(shapely.segmentize(polys_only(tile_area.difference(land_win)), 0.5 * cfg.MM_TO_M))
+        if not sea.is_empty:
+            coast_cut = extrude_any_poly(cfg, sea, minx, miny, height=cfg.CUT_TOP_MM - cfg.SEA_Z, z_offset=cfg.SEA_Z)
 
     at("Trimming mesh")
     clean_tile, note = boolean_chain(verts, faces, prism, cutters, [c for c in (coast_cut,) if c is not None])
@@ -2456,16 +2412,16 @@ def run_jobs(cfg, job, fn, indices, label, verb, report):
     if cfg.N_WORKERS > 1 and len(indices) > 1:
         for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
             os.environ.setdefault(_v, "2")             # children inherit this; stops each worker from grabbing every core
-        ctx = multiprocessing.get_context("spawn")     # the same on every system; each gets cfg and job once, via _init_worker
+        ctx = multiprocessing.get_context("spawn")     # the same on every system; each gets cfg and job once, via _init_worker, and a tile's layers with the tile
         queue = ctx.SimpleQueue() if _TELL else None       # what the workers tell the app
         listener = threading.Thread(target=_pass_on, args=(queue,), daemon=True)
         if queue:
             listener.start()
         try:
             with Progress(len(indices), label) as bar, ProcessPoolExecutor(
-                    max_workers=cfg.N_WORKERS, mp_context=ctx, initializer=_init_worker, initargs=(cfg, job, queue)) as ex:
+                    max_workers=cfg.N_WORKERS, mp_context=ctx, initializer=_init_worker, initargs=(cfg, replace(job, **job.layers_of()), queue)) as ex:
                 bar.set(f"starting {min(cfg.N_WORKERS, len(indices))} workers")
-                futures = [ex.submit(_in_worker, fn, i) for i in indices]
+                futures = [ex.submit(_in_worker, fn, i, job.layers_of(i)) for i in indices]
                 for fut in as_completed(futures):
                     bar.update(1, f"last: {report(fut.result())}")
             if queue:
@@ -2485,7 +2441,7 @@ def run_jobs(cfg, job, fn, indices, label, verb, report):
 
 # ---------------------------------------------------------------- dovetails
 # ---------------------------------------------------------------- worker state (workers are spawned: they share no memory with the main process)
-_WORKER = None                                   # (cfg, job) of a worker process, so they are not sent again with every tile
+_WORKER = None                                   # (cfg, job without layers) of a worker process, so they are not sent again with every tile
 
 
 def _end_with_parent():
@@ -2504,8 +2460,9 @@ def _init_worker(cfg, job, queue=None):
         tell(event="worker", pid=os.getpid())
 
 
-def _in_worker(fn, idx):
-    return fn(*_WORKER, idx)
+def _in_worker(fn, idx, layers):
+    cfg, job = _WORKER
+    return fn(cfg, replace(job, **layers), idx)
 
 
 def report_min_bounding_rect(cfg, label, geom):
