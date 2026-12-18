@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from http.client import HTTPException
 from pathlib import Path, PurePosixPath
 
+from tiler.core import accounts
 from tiler.core.common import utf8_output
 from tiler.core.sources import only_one, shared_folder, try_lock
 
@@ -77,9 +78,17 @@ class File:
         return self.info.get("sha256", "").lower() if not self.get("varies") else ""
 
     @property
+    def account(self):
+        """The account (accounts.py) its `login:` names; None if it needs none, or one this program can't sign in to."""
+        return accounts.of(self.get("login")) if self.get("login") else None
+
+    @property
     def by_hand(self):
         """Why a program can't download it; "" if it can."""
         if login := self.get("login"):
+            account = self.account
+            if account and self.info.get("url"):
+                return "" if accounts.stored(account) else f"a {account.name} login is needed: store yours in App settings, Logins"
             return f"an account is needed ({login})"
         return self.get("manual") or ("" if self.info.get("url") or self.info.get("service") else "there is no direct download")
 
@@ -323,6 +332,8 @@ def instructions(root, ds, failed=False):
                      + (f" (and {len(links) - 1} more, listed in {LIST})" if len(links) > 1 else ""))
     if first.get("login"):
         steps.append(f"Sign in there: {first.get('login')}")
+        if first.account and first.info.get("url") and not accounts.stored(first.account):
+            steps.append(f"Or store your {first.account.name} login in App settings (Logins): then the stage downloads it itself")
     if first.get("what"):
         steps.append(f"Download: {first.get('what')}")
     if files:
@@ -423,6 +434,7 @@ class Fetch:
         self.elsewhere = set()                             # files another run is downloading
         self.stopping = threading.Event()
         self.context = _context()
+        self.openers, self._openers_lock = {}, threading.Lock()         # {account key: opener}: one sign-in, and its cookies, for the whole run
         self._past = deque([(time.monotonic(), dict(self.have))])
 
     def check_space(self):
@@ -652,6 +664,23 @@ class Fetch:
         os.replace(part, target)
         return ""
 
+    def _opener(self, f):
+        """The opener that signs in to the file's account; None if it needs none."""
+        if not f.account:
+            return None
+        with self._openers_lock:
+            if f.account.key not in self.openers:
+                self.openers[f.account.key] = accounts.opener(f.account, self.context)
+            if self.openers[f.account.key] is None:
+                raise Failed(f"a {f.account.name} login is needed: store yours in App settings, Logins")
+            return self.openers[f.account.key]
+
+    @staticmethod
+    def _turned_down(f, how):
+        a = f.account
+        return (f"{a.name} did not let the download through ({how}). Check the login in App settings (Logins); some data centres also ask once, "
+                f"in a browser, to be allowed to use it: open the file's address there and sign in")
+
     def _renewed(self, f):
         return f"Try again; if the publisher has a new version and you want it, delete the size and sha256 lines of {f.path} in {LIST}"
 
@@ -677,6 +706,8 @@ class Fetch:
                 e.close()
                 if e.code == 416:                          # nothing after what is here: it was another version
                     part.unlink(missing_ok=True)
+                elif e.code in (401, 403) and f.account:
+                    raise Failed(self._turned_down(f, f"error {e.code}"))
                 elif e.code in (401, 403):
                     raise Failed(f"the server turns programs away (error {e.code}): get it by hand")
                 elif e.code != 429 and e.code < 500:
@@ -713,7 +744,11 @@ class Fetch:
                 have = 0                                   # no telling whether the rest would fit
             if have:
                 request.add_header("Range", f"bytes={have}-")
-        with urllib.request.urlopen(request, timeout=TIMEOUT_S, context=self.context if url.startswith("https") else None) as answer:
+        signs_in = self._opener(f)
+        with (signs_in.open(request, timeout=TIMEOUT_S) if signs_in else
+              urllib.request.urlopen(request, timeout=TIMEOUT_S, context=self.context if url.startswith("https") else None)) as answer:
+            if f.account and accounts.goes_to_sign_in(f.account, answer.geturl()):
+                raise Failed(self._turned_down(f, "it stopped at the sign-in page"))
             start = re.match(r"bytes (\d+)-", answer.headers.get("Content-Range", "")) if answer.status == 206 else None
             if have and not (start and int(start[1]) == have):
                 if answer.status == 206:

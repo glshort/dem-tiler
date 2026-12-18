@@ -12,6 +12,42 @@ def shared_sources(tmp_path, monkeypatch):
     return tmp_path / "sources"
 
 
+@pytest.fixture(autouse=True)
+def no_real_logins(tmp_path, monkeypatch):
+    """No test reads or writes the user's keychain or .netrc: a keychain in memory here, none at all in the processes a test starts."""
+    import keyring
+    from keyring.backend import KeyringBackend
+    from keyring.errors import PasswordDeleteError
+
+    from tiler.core import accounts
+
+    class Memory(KeyringBackend):
+        priority = 1
+
+        def __init__(self):
+            super().__init__()
+            self.kept = {}
+
+        def get_password(self, service, user):
+            return self.kept.get((service, user))
+
+        def set_password(self, service, user, password):
+            self.kept[(service, user)] = password
+
+        def delete_password(self, service, user):
+            if self.kept.pop((service, user), None) is None:
+                raise PasswordDeleteError(user)
+
+    monkeypatch.setenv("PYTHON_KEYRING_BACKEND", "keyring.backends.null.Keyring")
+    monkeypatch.setenv("NETRC", str(tmp_path / "no.netrc"))
+    before = keyring.get_keyring()
+    keyring.set_keyring(Memory())
+    accounts.forget_remembered()
+    yield
+    keyring.set_keyring(before)
+    accounts.forget_remembered()
+
+
 def pytest_terminal_summary(terminalreporter):
     if os.environ.get("GITHUB_ACTIONS") != "true":
         return

@@ -1,11 +1,14 @@
 """The App settings tab: what goes for all projects on this computer. Kept in the app's own settings (QSettings), not in the projects."""
+import html
 import os
+import threading
 from pathlib import Path
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox, QVBoxLayout,
+                               QWidget)
 
-from tiler.core import fetch
+from tiler.core import accounts, fetch
 from tiler.core.sources import home_folder, projects_in, shared_folder
 from tiler.ui.stages import STAGES
 
@@ -21,8 +24,93 @@ def default_folder():
     return Path.home()
 
 
+class LoginRow(QWidget):
+    """One account: user name, password, Save, Check, Remove. The password is never shown again once stored, nor written anywhere but the keychain."""
+    changed = Signal()                                              # stored or removed: what can be downloaded is not the same
+    checked = Signal(object, str)                                   # from the checking thread: (True / False / None, text)
+
+    def __init__(self, account, window):
+        super().__init__()
+        self.account, self.window_ = account, window
+        self.user = QLineEdit(placeholderText="user name")
+        self.password = QLineEdit(placeholderText="password", echoMode=QLineEdit.EchoMode.Password)
+        self.save_button, self.check_button, self.remove_button = QPushButton("Save"), QPushButton("Check"), QPushButton("Remove")
+        self.save_button.clicked.connect(self.save)
+        self.check_button.clicked.connect(self.check)
+        self.remove_button.clicked.connect(self.remove)
+        self.password.returnPressed.connect(self.save)
+        for field in (self.user, self.password):
+            field.textChanged.connect(lambda: self.check_button.setEnabled(
+                not self._busy and bool((self.user.text() and self.password.text()) or accounts.stored(self.account))))
+        self.state = QLabel()
+        self.state.setWordWrap(True)
+        title = QLabel(f"<b>{html.escape(account.name)}</b> &nbsp;<a href='{account.signup}'>Make an account</a>")
+        title.setOpenExternalLinks(True)
+        note = QLabel(account.note)
+        note.setWordWrap(True)
+        fields = QHBoxLayout()
+        for w in (self.user, self.password):
+            fields.addWidget(w, 1)
+        for w in (self.save_button, self.check_button, self.remove_button):
+            fields.addWidget(w)
+        rows = QVBoxLayout(self)
+        rows.setContentsMargins(0, 6, 0, 0)
+        for w in (title, note):
+            rows.addWidget(w)
+        rows.addLayout(fields)
+        rows.addWidget(self.state)
+        self.checked.connect(self._show_check)
+        self._busy = False
+        self.show_state()
+
+    def show_state(self, text=None):
+        found = accounts.stored(self.account)
+        where = accounts.where(self.account) if found else None
+        if found and not self.user.hasFocus() and not self.password.text():
+            self.user.setText(found[0])
+        self.remove_button.setEnabled(where == "keychain")
+        self.check_button.setEnabled(not self._busy and bool(found or (self.user.text() and self.password.text())))
+        self.state.setText(text or ({"keychain": "Stored in this computer's keychain.", "netrc": "Taken from your .netrc file."}.get(where)
+                                    or "Not stored: files that need it have to be downloaded by hand."))
+
+    def save(self):
+        user, password = self.user.text().strip(), self.password.text()
+        if not user or not password:
+            self.window_.error("Nothing stored", "Fill in both the user name and the password")
+            return
+        try:
+            accounts.store(self.account, user, password)
+        except accounts.NoKeychain as e:
+            self.window_.error("The login can't be stored", str(e))
+            return
+        self.password.clear()
+        self.changed.emit()
+        self.check()
+
+    def remove(self):
+        accounts.remove(self.account)
+        self.user.clear()
+        self.password.clear()
+        self.changed.emit()
+        self.show_state()
+
+    def check(self):
+        """Asks the account itself, in a thread: it may take a few seconds. What is typed in counts before what is stored."""
+        login = (self.user.text().strip(), self.password.text()) if self.password.text() else accounts.stored(self.account)
+        if not login or self._busy:
+            return
+        self._busy = True
+        self.show_state("Checking...")
+        threading.Thread(target=lambda: self.checked.emit(*accounts.check(self.account, *login)), daemon=True).start()
+
+    def _show_check(self, ok, text):
+        self._busy = False
+        self.show_state(("Works: " if ok else "Not working: " if ok is False else "") + text + ".")
+
+
 class AppTab(QWidget):
     moved = Signal()                                                # projects and sources have another place
+    logins_changed = Signal()                                       # a login was stored or removed
 
     def __init__(self, window):
         """window: the main window, for its settings and messages."""
@@ -63,6 +151,18 @@ class AppTab(QWidget):
             form.addRow(label, line)
         page = QVBoxLayout(self)
         page.addLayout(form)
+        logins = QGroupBox("Logins")
+        rows = QVBoxLayout(logins)
+        about = QLabel("Some sources need an account. With your login stored here, the stages download their files like any other. It is kept in "
+                       "this computer's own keychain, never in a project, and only ever sent to the account's own sign-in page.")
+        about.setWordWrap(True)
+        rows.addWidget(about)
+        self.logins = {}
+        for account in accounts.ACCOUNTS.values():
+            self.logins[account.key] = row = LoginRow(account, window)
+            row.changed.connect(self.logins_changed)
+            rows.addWidget(row)
+        page.addWidget(logins)
         page.addStretch(1)
         self._show_folder()
 

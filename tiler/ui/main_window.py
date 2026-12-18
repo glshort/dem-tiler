@@ -43,6 +43,7 @@ class MainWindow(QMainWindow):
 
         self.app_tab = AppTab(self)
         self.app_tab.moved.connect(self._storage_changed)
+        self.app_tab.logins_changed.connect(self._logins_changed)
         self.tabs = QTabWidget()
         self.tabs.addTab(self.start, "Projects")                    # this one or those of a project are there, see _show_tabs
         self.sources_tab = SourcesTab(self)                         # for all projects: last, with or without one
@@ -82,6 +83,13 @@ class MainWindow(QMainWindow):
     def _storage_changed(self):
         """Another place for projects and sources. An open project stays open; it uses the new sources only if it lies outside all such places."""
         self._list_projects()
+        if self.sources_tab.isVisible():
+            self.sources_tab.refresh()
+        if self.project:
+            self.prep_tab.refresh()
+
+    def _logins_changed(self):
+        """Files that needed a login may now download by themselves, or no longer."""
         if self.sources_tab.isVisible():
             self.sources_tab.refresh()
         if self.project:

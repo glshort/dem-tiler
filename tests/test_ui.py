@@ -1482,3 +1482,26 @@ def test_saving_while_the_file_is_being_read(tmp_path):
     threading.Timer(0.3, reader.close).start()
     project.save()
     assert read_toml(project.folder / "project.toml")["VERT_EXAG"] == 7 and not project.modified
+
+
+def test_logins_in_app_settings(window, monkeypatch):
+    """Stored in the keychain (one in memory, see conftest), the password field emptied, the state said; removed again."""
+    from tiler.core import accounts
+    row = window.app_tab.logins["earthdata"]
+    assert "Not stored" in row.state.text() and not row.remove_button.isEnabled()
+    monkeypatch.setattr(accounts, "check", lambda account, user, password, context=None: (True, f"{account.name} takes this login"))
+    row.user.setText("someone")
+    row.password.setText("secret")
+    row.save()
+    assert accounts.stored(accounts.ACCOUNTS["earthdata"]) == ("someone", "secret") and row.password.text() == ""
+    for _ in range(100):
+        app = QApplication.instance()
+        app.processEvents()
+        if "Works" in row.state.text():
+            break
+        time.sleep(0.02)
+    assert "Works" in row.state.text() and row.remove_button.isEnabled()
+    row.remove()
+    assert accounts.stored(accounts.ACCOUNTS["earthdata"]) is None and "Not stored" in row.state.text() and row.user.text() == ""
+    row.save()                                                       # nothing typed in
+    assert window.errors and accounts.stored(accounts.ACCOUNTS["earthdata"]) is None

@@ -48,6 +48,7 @@ Format, for people and for the tiler: each `## ` heading is a path in the `sourc
 common), followed by `- key: value` lines:
 - `url`: direct download. `page`: where to find it by hand, what to look for there in brackets.
 - `login`: an account is needed, or `manual`: another reason why a program can't download it. The tiler then says how to get it by hand.
+  A file with a `url` whose `login` names an account the app knows (NASA Earthdata) downloads by itself once that login is stored in App settings.
 - `size` (bytes) and `sha256`: to check a download. `about`: bytes to expect as long as these aren't known; the first download fills them in.
 - `varies`: why they may differ the next time; then they aren't checked. `downloaded`: date.
 - `what`, `used by`, `licence`, `cite`, `note`: for people.

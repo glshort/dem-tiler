@@ -33,6 +33,14 @@ PySide6-Essentials==6.12.1
 shiboken6==6.12.1
 tomlkit==0.15.3
 
+# logins for sources, in the system's keychain (tiler/core/accounts.py; without it only ~/.netrc is read)
+keyring==25.7.0
+jaraco.classes==3.4.0
+jaraco.context==6.1.2
+jaraco.functools==4.6.0
+more-itertools==11.2.1
+pywin32-ctypes==0.2.3; sys_platform == "win32"
+
 # tests
 pytest==9.2.0
 pytest-xdist==3.9.0            # tests side by side
