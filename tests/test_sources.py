@@ -293,17 +293,17 @@ def test_packed_file_with_several_choices(tmp_path):
 
 
 def test_area_of_a_bigger_file_is_the_border(tmp_path):
-    """A map without a coast: one area picked out of a file of several (LAND_WHERE) is the border itself (OCEAN_MARGIN_MM = 0)."""
+    """A map without a coast: one area picked out of a file of several (LAND_WHERE) is the border itself (BORDER_MARGIN_MM = 0)."""
     from test_pipeline import load_config
-    cfg, prep = make_project(tmp_path, overrides={"paths": {"OCEAN_PATH": "interim/ocean_border.gpkg", "OVERHANG_PATH": "interim/ocean_border.gpkg"}})
+    cfg, prep = make_project(tmp_path, overrides={"paths": {"BORDER_PATH": "interim/outer_border.gpkg", "OVERHANG_PATH": "interim/outer_border.gpkg"}})
     cx, cy = CENTRE
     area, other = Point(cx, cy).buffer(11_000), box(cx + 11_000, cy - 5_000, cx + 30_000, cy + 5_000)
     gpd.GeoDataFrame({"code": ["IA", "NE"]}, geometry=[area, other], crs=CRS).to_crs(4326).to_file(tmp_path / "land_source.gpkg")
     set_line(prep, "LAND_SOURCE", '"land_source.gpkg"\nLAND_WHERE = "code = \'IA\'"')
-    prep.write_text(prep.read_text(encoding="utf-8") + "\n[ocean_border]\nOCEAN_MARGIN_MM = 0\nOCEAN_CLOSE_GAPS_MM = 55.0\nOCEAN_SMOOTH_MM = 5.0\n"
-                    "OCEAN_SMOOTH_PASSES = 4\nOCEAN_STRAIGHT_MIN_MM = 60.0\nOCEAN_MIN_PART_PERCENT = 5.0\n", encoding="utf-8")
+    prep.write_text(prep.read_text(encoding="utf-8") + "\n[outer_border]\nBORDER_MARGIN_MM = 0\nBORDER_CLOSE_GAPS_MM = 55.0\nBORDER_SMOOTH_MM = 5.0\n"
+                    "BORDER_SMOOTH_PASSES = 4\nBORDER_STRAIGHT_MIN_MM = 60.0\nBORDER_MIN_PART_PERCENT = 5.0\n", encoding="utf-8")
     out = run("tiler.core.prep_inputs", prep)
-    border = gpd.read_file(tmp_path / "interim" / "ocean_border.gpkg").union_all()
+    border = gpd.read_file(tmp_path / "interim" / "outer_border.gpkg").union_all()
     land = gpd.read_file(tmp_path / "interim" / "land_mask.gpkg").union_all()
     assert "the land's own outline" in out and border.symmetric_difference(area).area < 1e-3 * area.area
     assert land.symmetric_difference(border).area < 1

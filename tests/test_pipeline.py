@@ -58,7 +58,7 @@ def test_prep_outputs(tmp_path):
         assert after.res == (134.0, 134.0)               # 0.67 x 0.4 mm nozzle at 1 : 500,000
         raw, z = before.read(1), after.read(1)
         assert (raw == NODATA).any()
-        border = gpd.read_file(tmp_path / "ocean_border.gpkg").geometry
+        border = gpd.read_file(tmp_path / "outer_border.gpkg").geometry
         in_border = rasterio.features.geometry_mask(border, z.shape, after.transform, invert=True)
         assert np.isfinite(z).all() and ((z != NODATA) == in_border).all()       # clipped by cell centre, no holes left
         on_land = rasterio.features.geometry_mask(land.geometry, z.shape, after.transform, invert=True)
@@ -382,14 +382,14 @@ def test_holes_at_the_edge_of_the_layout(tmp_path, capsys):
     """A warning for those too close to it and for those outside, only if there are holes."""
     cfg, _ = project(tmp_path, overrides={"paths": {"OVERHANG_PATH": "inner.gpkg"}})
     c = load_config(cfg)
-    ocean, mm = gpd.read_file(c.OCEAN_PATH), c.MM_TO_M
-    inner = ocean.buffer(-5 * mm)
+    border, mm = gpd.read_file(c.BORDER_PATH), c.MM_TO_M
+    inner = border.buffer(-5 * mm)
     inner.to_file(tmp_path / "inner.gpkg")
     build(c, tiles=[LAYOUT])
     assert "mounting hole" not in capsys.readouterr().out
     x, _, _, _ = inner.total_bounds
     y = inner.union_all().centroid.y + 8 * mm
-    places = gpd.GeoSeries([Point(x + d * mm, y + k * 2 * mm) for k, d in enumerate((20, 6, 4, -1))], crs=ocean.crs)
+    places = gpd.GeoSeries([Point(x + d * mm, y + k * 2 * mm) for k, d in enumerate((20, 6, 4, -1))], crs=border.crs)
     r = c.TEMPLATES_MOUNT_HOLE_DIAMETER_MM / 2
     places.to_file(tmp_path / "holes.gpkg")
     cfg.write_text(cfg.read_text(encoding="utf-8").replace("[paths]", '[paths]\nMOUNT_POINTS_PATH = "holes.gpkg"'), encoding="utf-8")
@@ -406,8 +406,8 @@ def test_layout_border_and_tiles(tmp_path, capsys):
     prep.write_text(prep.read_text(encoding="utf-8") + "\n[layout_border]\nLAYOUT_SETBACK_MM = 4.0\n", encoding="utf-8")
     assert "Layout border 4 mm inside" in run("tiler.core.prep_inputs", prep)
     c = load_config(cfg)
-    inner, ocean = (gpd.read_file(p).union_all() for p in (c.OVERHANG_PATH, c.OCEAN_PATH))
-    assert inner.within(ocean) and inner.boundary.distance(ocean.boundary) == pytest.approx(4 * c.MM_TO_M, rel=1e-3)
+    inner, border = (gpd.read_file(p).union_all() for p in (c.OVERHANG_PATH, c.BORDER_PATH))
+    assert inner.within(border) and inner.boundary.distance(border.boundary) == pytest.approx(4 * c.MM_TO_M, rel=1e-3)
     build(c, tiles=["1", LAYOUT])
     out = capsys.readouterr().out
     assert "1 built" in out and "Building the layout" in out and "FAILED" not in out, out
@@ -483,7 +483,7 @@ def test_status_changes_nothing_and_agrees_with_a_run(tmp_path):
     files = sorted(tmp_path.rglob("*"))
     waiting, new, off, problem, current = (("waiting", False), ("new", False), ("off", False), ("problem", False), ("current", False))
     assert states(prep) == {"print": new, "land_mask": new, "unmapped": waiting, "dem_collect": off, "dem": waiting, "cover_collect": off, "all_veg": off, "crops": off, "forest": off, "ice": problem, "water": off,
-                            "ocean_border": off, "tile_grid": off, "bowties": new, "mount_points": off, "layout_border": off}
+                            "outer_border": off, "tile_grid": off, "bowties": new, "mount_points": off, "layout_border": off}
     out = run("tiler.core.prep_inputs", prep, "--status")
     assert "Land mask: not run yet" in out and "DEM: waiting for Land mask" in out and "Glaciers: ICE_SOURCE is not set" in out
     assert sorted(tmp_path.rglob("*")) == files                       # no edits file, no interim folder
@@ -498,7 +498,7 @@ def test_status_changes_nothing_and_agrees_with_a_run(tmp_path):
     land.assign(geometry=land.buffer(-100)).to_file(mask, layer="land_mask", driver="GPKG")
     assert states(prep) | {"ice": None} == {"print": new, "land_mask": ("current", True), "unmapped": ("outdated", False), "dem_collect": off, "dem": ("outdated", False),
                                             "cover_collect": off, "all_veg": off, "crops": off, "forest": off, "ice": None, "water": off,
-                                            "ocean_border": off, "tile_grid": off, "bowties": new, "mount_points": off, "layout_border": off}
+                                            "outer_border": off, "tile_grid": off, "bowties": new, "mount_points": off, "layout_border": off}
     prep.write_text(prep.read_text(encoding="utf-8").replace("LAND_CLIP_PAD_KM = 20.0", "LAND_CLIP_PAD_KM = 10.0"), encoding="utf-8")
     assert states(prep)["land_mask"] == ("outdated", True)
     run("tiler.core.prep_inputs", prep, "--only", "land_mask", "--overwrite-edits-of", "land_mask")

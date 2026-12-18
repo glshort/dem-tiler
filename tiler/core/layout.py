@@ -398,15 +398,15 @@ class Connector(NamedTuple):
     rows: tuple                    # the two rows of the grid it joins
 
 
-def place_bowties(mm, b, grid, ocean, each=iter):
+def place_bowties(mm, b, grid, border, each=iter):
     """A connector, or two, for every edge that two cells of the grid share, inside the outermost border. mm: how long that is on the map;
     b: Bowtie; each = progress bar. Returns ([Connector], pairs of rows where none fits, number of shared edges)."""
     sizes = [("full", 1.0)] + [(f"{f:g}x", float(f)) for f in b.smaller]
     keys = {name: bowtie_points_mm(b, f) for name, f in sizes}
     pockets = {name: list(orient(_grown(orient(Polygon(p), 1.0), b.clearance), 1.0).exterior.coords)[:-1] for name, p in keys.items()}
-    fit_zone = ocean.buffer(-b.wall * mm, join_style=1)
+    fit_zone = border.buffer(-b.wall * mm, join_style=1)
     shapely.prepare(fit_zone)
-    solid_zone = ocean.buffer(0.02 * mm)                   # where a shared edge ends, for centring: not eroded, this is its true end
+    solid_zone = border.buffer(0.02 * mm)                   # where a shared edge ends, for centring: not eroded, this is its true end
     shapely.prepare(solid_zone)
 
     geoms, labels = list(grid.geometry), list(grid.index)
@@ -543,7 +543,7 @@ def _share(cfg, overlap, a, b):
     return shapely.union_all(mine)
 
 
-def tile_areas(cfg, grid, ocean):
+def tile_areas(cfg, grid, border):
     """{row of the grid: the area its tile may fill}: the cell itself and, where it ends too close to the outermost border for the rounded edge
     (bullnose), the room for that edge. Edges shared with another tile stay where they are. Cells that reach far enough are returned as they are."""
     areas = dict(grid.geometry.items())
@@ -551,18 +551,18 @@ def tile_areas(cfg, grid, ocean):
         return areas
     mm = cfg.MM_TO_M
     reach, tol = bullnose_levels(cfg)[1] * mm, EDGE_TOL_MM * mm
-    sea = {i: c.intersection(ocean) for i, c in areas.items() if c is not None and not c.is_empty}
+    sea = {i: c.intersection(border) for i, c in areas.items() if c is not None and not c.is_empty}
     sea = {i: g for i, g in sea.items() if g.area > 0}                  # the others have no tile
     if not sea:
         return areas
     cells = shapely.union_all([areas[i] for i in sea])
-    unprinted = ocean.difference(cells).buffer(-tol, join_style=2).buffer(tol, join_style=2)      # the map goes on there, so a tile ends straight at its cell
-    inside = shapely.union_all([ocean.buffer(-tol), cells])
-    lost = _thick(ocean.buffer(reach, join_style=1).difference(inside).difference(unprinted.buffer(reach + tol)), 2 * tol)
+    unprinted = border.difference(cells).buffer(-tol, join_style=2).buffer(tol, join_style=2)      # the map goes on there, so a tile ends straight at its cell
+    inside = shapely.union_all([border.buffer(-tol), cells])
+    lost = _thick(border.buffer(reach, join_style=1).difference(inside).difference(unprinted.buffer(reach + tol)), 2 * tol)
     if lost.is_empty:
         return areas
     far = reach + EDGE_EXTRA_MM * mm
-    room = ocean.buffer(far, join_style=1).difference(inside).difference(unprinted)
+    room = border.buffer(far, join_style=1).difference(inside).difference(unprinted)
     beside = unprinted.buffer(far + tol, join_style=1)
     more = {}
     for i, g in sea.items():
@@ -588,11 +588,11 @@ def tile_areas(cfg, grid, ocean):
     return areas
 
 
-def unprinted_parts_mm2(cfg, grid, ocean):
+def unprinted_parts_mm2(cfg, grid, border):
     """Size of each part of the outermost border that lies in no cell, the largest first."""
     tol = EDGE_TOL_MM * cfg.MM_TO_M
     cells = shapely.union_all([c for c in grid.geometry if c is not None and not c.is_empty])
-    parts = [p for p in shapely.get_parts(ocean.difference(cells)) if not p.buffer(-tol).is_empty]
+    parts = [p for p in shapely.get_parts(border.difference(cells)) if not p.buffer(-tol).is_empty]
     return sorted((p.area / cfg.MM_TO_M ** 2 for p in parts), reverse=True)
 
 
@@ -602,22 +602,22 @@ class GridCheck(NamedTuple):
     why: dict                      # {row: what is wrong} of those that don't fit
 
 
-def check_grid(cfg, grid, ocean_path):
+def check_grid(cfg, grid, border_path):
     """What the tiler will make of this grid (in the map projection)."""
-    return GridCheck(*_check_fit(cfg, grid, load_outline(cfg, ocean_path, grid_clip_box(cfg, grid.total_bounds))))
+    return GridCheck(*_check_fit(cfg, grid, load_outline(cfg, border_path, grid_clip_box(cfg, grid.total_bounds))))
 
 
-def plate_check(cfg, ocean):
+def plate_check(cfg, border):
     """A function: area of a tile -> what keeps it from being printed, empty if nothing does, None if there is no tile in it. A rounded edge
-    (bullnose) is part of the tiles, like on the print. ocean: from load_outline."""
-    outline = ocean.buffer(bullnose_levels(cfg)[1] * cfg.MM_TO_M, join_style=1) if cfg.BULLNOSE_ENABLED else ocean
+    (bullnose) is part of the tiles, like on the print. border: from load_outline."""
+    outline = border.buffer(bullnose_levels(cfg)[1] * cfg.MM_TO_M, join_style=1) if cfg.BULLNOSE_ENABLED else border
     tpl = parse_template_settings(read_template_raw(cfg.BAMBU_TEMPLATE_3MF))
     bed_w, bed_d = template_bed_size(tpl, cfg.BED_W_MM, cfg.BED_D_MM)
     tower = tower_box(cfg, tpl)
     no_go = template_exclude(tpl)
 
     def problem(area):
-        empty = area is None or area.is_empty or ocean.intersection(area).is_empty
+        empty = area is None or area.is_empty or border.intersection(area).is_empty
         tile = None if empty else shapely.convex_hull(outline.intersection(area))
         if tile is None or tile.geom_type != "Polygon":
             return None
@@ -625,11 +625,11 @@ def plate_check(cfg, ocean):
     return problem
 
 
-def _check_fit(cfg, grid, ocean):
+def _check_fit(cfg, grid, border):
     """(fits, why) of GridCheck."""
-    problem = plate_check(cfg, ocean)
+    problem = plate_check(cfg, border)
     fits, why = {}, {}
-    for i, area in tile_areas(cfg, grid, ocean).items():
+    for i, area in tile_areas(cfg, grid, border).items():
         why_not = problem(area)
         fits[i] = None if why_not is None else not why_not
         if why_not:

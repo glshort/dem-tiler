@@ -89,8 +89,8 @@ def test_strip_of_sea_for_coastal_states(tmp_path):
     us_states.fill(plain, ["WA"], 300)
     us_states.fill(project, ["WA"], 300, 10)
     C = load_config(project.folder / "prep.toml")
-    assert C["OCEAN_SEA_MM"] == 10 and C["OCEAN_MARGIN_MM"] == 0 and load_config(plain.folder / "prep.toml")["OCEAN_SEA_MM"] is None
-    assert fetch.not_there(project.folder, C["OCEAN_NEIGHBOURS"])
+    assert C["BORDER_SEA_MM"] == 10 and C["BORDER_MARGIN_MM"] == 0 and load_config(plain.folder / "prep.toml")["BORDER_SEA_MM"] is None
+    assert fetch.not_there(project.folder, C["BORDER_NEIGHBOURS"])
     paths = [{f.path for ds in fetch.read(p.folder) for f in ds.files} for p in (plain, project)]
     assert paths[1] - paths[0] == {us_states.COUNTRIES} and us_states.download_bytes(["WA"], True) - us_states.download_bytes(["WA"]) == 5_103_737
 
@@ -194,30 +194,30 @@ def test_strip_of_sea():
 
 def test_strip_of_sea_in_the_stage(tmp_path):
     """From the settings to the border: the width on the print, the print size with the sea in it, neighbours from both files."""
-    _, prep = make_project(tmp_path, overrides={"paths": {"OCEAN_PATH": "interim/ocean_border.gpkg"}})
-    (tmp_path / "ocean_border.gpkg").unlink()
+    _, prep = make_project(tmp_path, overrides={"paths": {"BORDER_PATH": "interim/outer_border.gpkg"}})
+    (tmp_path / "outer_border.gpkg").unlink()
     cx, cy = CENTRE
     mine, theirs, abroad = box(cx - 20_000, cy - 10_000, cx, cy + 10_000), box(cx, cy - 10_000, cx + 20_000, cy + 10_000), box(cx - 60_000, cy - 40_000, cx + 60_000, cy - 10_000)
     gpd.GeoDataFrame({"name": ["mine", "theirs"]}, geometry=[mine, theirs], crs=CRS).to_file(tmp_path / "land_source.gpkg", driver="GPKG")
     world = gpd.GeoDataFrame({"name": ["home", "abroad"]}, geometry=[mine.union(theirs), abroad.segmentize(1_000)], crs=CRS).to_crs(4326)
     world.to_file(tmp_path / "world.gpkg", driver="GPKG")
     plain = """
-[ocean_border]
-OCEAN_MARGIN_MM = 0
-OCEAN_CLOSE_GAPS_MM = 2.0
-OCEAN_SMOOTH_MM = 0.5
-OCEAN_SMOOTH_PASSES = 3
-OCEAN_STRAIGHT_MIN_MM = 60.0
-OCEAN_MIN_PART_PERCENT = 0
+[outer_border]
+BORDER_MARGIN_MM = 0
+BORDER_CLOSE_GAPS_MM = 2.0
+BORDER_SMOOTH_MM = 0.5
+BORDER_SMOOTH_PASSES = 3
+BORDER_STRAIGHT_MIN_MM = 60.0
+BORDER_MIN_PART_PERCENT = 0
 """
     text = prep.read_text(encoding="utf-8").replace("[land_mask]", "[land_mask]\nLAND_WHERE = \"name = 'mine'\"") + plain
     prep.write_text(text, encoding="utf-8")
 
     def border():
-        run("tiler.core.prep_inputs", prep, "--only", "ocean_border")
-        return gpd.read_file(tmp_path / "interim" / "ocean_border.gpkg").union_all()
+        run("tiler.core.prep_inputs", prep, "--only", "outer_border")
+        return gpd.read_file(tmp_path / "interim" / "outer_border.gpkg").union_all()
     assert border().symmetric_difference(mine).area < 1
-    sea = "OCEAN_SEA_MM = 5.0\nOCEAN_NEIGHBOURS = \"world.gpkg\"\nOCEAN_NEIGHBOURS_WHERE = \"name <> 'home'\"\n"
+    sea = "BORDER_SEA_MM = 5.0\nBORDER_NEIGHBOURS = \"world.gpkg\"\nBORDER_NEIGHBOURS_WHERE = \"name <> 'home'\"\n"
     prep.write_text(text + sea, encoding="utf-8")
     g = border()
     mm = load_config(prep)["SCALE"] / 1000
@@ -225,7 +225,7 @@ OCEAN_MIN_PART_PERCENT = 0
     assert max(x1 - x0, y1 - y0) / mm == pytest.approx(80) and (cx - 20_000 - x0) / mm == pytest.approx(5, abs=0.05)
     assert (y1 - cy - 10_000) / mm == pytest.approx(5, abs=0.05) and max(x1 - cx, cy - 10_000 - y0) < 0.15 * mm       # half a step of the line half way
     assert g.intersection(theirs.union(abroad)).area < 0.01 * mm ** 2
-    assert "Outermost border: up to date" in run("tiler.core.prep_inputs", prep, "--only", "ocean_border")
+    assert "Outermost border: up to date" in run("tiler.core.prep_inputs", prep, "--only", "outer_border")
     (tmp_path / "world.gpkg").unlink()
     assert "world.gpkg" in run("tiler.core.prep_inputs", prep, "--status").split("\n")[1]
 

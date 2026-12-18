@@ -21,19 +21,19 @@ OPTIONAL_STAGES = ROOT / "configs" / "prep_optional.toml"
 _HEADING = r"(?m)^(?=# -{10,} stage)"        # the comment line each stage starts with
 
 # optional prep stages: the setting in project.toml that points the tiler at the result, and the result's name
-STAGE_RESULTS = {"ocean_border": ("OCEAN_PATH", "ocean_border.gpkg"), "tile_grid": ("GRID_PATH", "tile_grid.gpkg"),
+STAGE_RESULTS = {"outer_border": ("BORDER_PATH", "outer_border.gpkg"), "tile_grid": ("GRID_PATH", "tile_grid.gpkg"),
                  "unmapped": ("UNMAPPED_PATH", "unmapped_mask.gpkg"), "all_veg": ("ALL_VEG_PATH", "all_veg_mask.gpkg"),
                  "crops": ("CROPS_PATH", "crops_mask.gpkg"),
                  "forest": ("FOREST_PATH", "forest_mask.gpkg"), "ice": ("SURFACE_ICE_PATH", "ice_mask.gpkg"),
                  "water": ("SURFACE_WATER_PATH", "water_mask.gpkg"), "bowties": ("BOWTIES_PATH", "bowties.gpkg"),
                  "mount_points": ("MOUNT_POINTS_PATH", "mount_points.gpkg"),
                  "layout_border": ("OVERHANG_PATH", "layout_border.gpkg")}
-STAGE_ORDER = ("ocean_border", "land_mask", "unmapped", "dem_collect", "dem", "cover_collect", "all_veg", "forest", "crops", "ice", "water", "tile_grid", "bowties", "mount_points",
+STAGE_ORDER = ("outer_border", "land_mask", "unmapped", "dem_collect", "dem", "cover_collect", "all_veg", "forest", "crops", "ice", "water", "tile_grid", "bowties", "mount_points",
                "layout_border")
 
 # what a new project starts with besides the defaults: the prep stages write these files, so their names are known
 NEW_PROJECT_VALUES = {"DEM_PATH": "interim/dem.tif", "LAND_MASK_PATH": "interim/land_mask.gpkg"}
-MADE_UNLESS_GIVEN = ("ocean_border", "tile_grid")     # stages a project starts with as long as it has no file of its own
+MADE_UNLESS_GIVEN = ("outer_border", "tile_grid")     # stages a project starts with as long as it has no file of its own
 NEW_PROJECT_STAGES = ("dem_collect", "cover_collect")      # and these, in new projects: heights and land cover found for the map
 
 _RESERVED = {"con", "prn", "aux", "nul", *(f"{p}{i}" for p in ("com", "lpt") for i in range(1, 10))}

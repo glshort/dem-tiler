@@ -164,10 +164,10 @@ def _nearest(edge, p):
     return a + t[:, None] * ab
 
 
-def _rim(tile, ocean, mm):
+def _rim(tile, border, mm):
     """(points, squares) of the rounded edge, the part of the tile outside the outermost border: squares whose corners are moved onto its outlines where
     they lie past them. Points: x, y, distance from the border, direction away from it."""
-    ring = tile.difference(ocean)
+    ring = tile.difference(border)
     if ring.is_empty or ring.area < (0.01 * mm) ** 2:
         return np.empty((0, 5)), np.empty((0, 4), dtype=np.uint32)
     s, (x0, y0, x1, y1) = RIM_MM * mm, tile.bounds
@@ -179,9 +179,9 @@ def _rim(tile, ocean, mm):
     p = np.stack([left + used % (shape[1] + 1) * s, top - used // (shape[1] + 1) * s], axis=1)
     outside = ~shapely.intersects_xy(tile, p)
     p[outside] = _nearest(_edge(tile, np.inf), p[outside])
-    at_border = _nearest(_edge(ocean, np.inf), p)
+    at_border = _nearest(_edge(border, np.inf), p)
     away = p - at_border
-    inland = shapely.contains_xy(ocean, p)
+    inland = shapely.contains_xy(border, p)
     p[inland], away[inland] = at_border[inland], -away[inland]
     far = np.hypot(*away.T)
     return np.column_stack([p, np.where(inland, 0, far), away / np.maximum(far, 1e-9)[:, None]]), squares.reshape(-1, 4).astype(np.uint32)
@@ -217,9 +217,9 @@ def _underside(tile, flat, cuts, base_mm, mm):
     return sides[at_edge(sides)], np.concatenate(back), np.concatenate(out) if out else np.empty((0, 2, 3))
 
 
-def _other_tiles(areas, idx, ocean, mm):
+def _other_tiles(areas, idx, border, mm):
     """(others, posts) of TilePicture, in metres. idx None: of all tiles."""
-    parts = {i: g.intersection(ocean) for i, g in areas.items() if g is not None and not g.is_empty}
+    parts = {i: g.intersection(border) for i, g in areas.items() if g is not None and not g.is_empty}
     own = parts[idx].boundary.buffer(2 * OTHERS_MM * mm) if idx is not None else shapely.Polygon()
     every = shapely.line_merge(shapely.union_all([g.boundary for g in parts.values() if not g.is_empty], grid_size=0.01 * mm))
     ends = [c[k] for c in map(shapely.get_coordinates, shapely.get_parts(every)) if len(c) for k in (0, -1)]
@@ -243,7 +243,7 @@ def read_tile(cfg, name):
     idx = tiler.pick_tiles(job, [name])[0]
     tiler._load_outline(cfg, job)
     tile = job.areas[idx].intersection(job.outline_union) if job.areas.get(idx) is not None else None
-    if tile is None or tile.is_empty or not job.areas[idx].intersects(job.ocean_union):
+    if tile is None or tile.is_empty or not job.areas[idx].intersects(job.border_union):
         raise SystemExit("There is nothing to build in this tile: it lies outside the outermost border")
     x0, y0, x1, y1 = tile.bounds
     with rasterio.open(cfg.DEM_PATH) as src:
@@ -283,7 +283,7 @@ def read_tile(cfg, name):
     else:
         land = _between(z, xs, ys, x, y) > 0
     in_tile = inside([tile])
-    flat = tiler.polys_only(tile.intersection(job.ocean_union))      # the tile without its rounded edge, where there is no land
+    flat = tiler.polys_only(tile.intersection(job.border_union))      # the tile without its rounded edge, where there is no land
     land &= inside([flat])
 
     material = np.where(land, LAND, np.where(in_tile, SEA, 0)).astype("uint8")
@@ -320,14 +320,14 @@ def read_tile(cfg, name):
     marks = _triangles(marks) * mm + (x0, y0) if marks is not None else np.empty((0, 3, 2))
     ends, past = sides.reshape(-1, 2), np.zeros(sides.shape[:2])
     if rim_mm:
-        past = np.hypot(*(ends - _nearest(_edge(job.ocean_union, np.inf), ends)).T)
-        past = np.where(shapely.contains_xy(job.ocean_union, ends), 0, np.minimum(past / mm, rim_mm)).reshape(sides.shape[:2])
+        past = np.hypot(*(ends - _nearest(_edge(job.border_union, np.inf), ends)).T)
+        past = np.where(shapely.contains_xy(job.border_union, ends), 0, np.minimum(past / mm, rim_mm)).reshape(sides.shape[:2])
         outer = (past > rim_mm - 0.01).all(axis=1)                  # the outer edge itself, which is no wall but a line
         sides, past = sides[~outer], past[~outer]
-    rim, squares = _rim(tile, job.ocean_union, mm) if rim_mm else (np.empty((0, 5)), np.empty((0, 4), dtype=np.uint32))
+    rim, squares = _rim(tile, job.border_union, mm) if rim_mm else (np.empty((0, 5)), np.empty((0, 4), dtype=np.uint32))
     sea = _triangles(flat.simplify(0.01 * mm))
 
-    others, posts = _other_tiles(job.areas, idx, job.ocean_union, mm)
+    others, posts = _other_tiles(job.areas, idx, job.border_union, mm)
 
     def on_print(a, *more):                                         # y as the pixels count it: their last row can reach a little past the tile
         return np.concatenate([(a[..., :1] - x0) / mm, shape[0] * pixel_mm - (y1 - a[..., 1:2]) / mm, a[..., 2:], *more], axis=-1).astype(np.float32)
@@ -377,7 +377,7 @@ def read_layout(cfg):
     for area, turn, corner, _note in shapes.values():               # back to where it lies on the map
         c, s = np.cos(-turn), np.sin(-turn)
         sheets.append(shapely.transform(area, lambda p: p @ np.array([[c, s], [-s, c]]) * mm + corner))
-    others, posts = _other_tiles(job.areas, None, job.ocean_union, mm)
+    others, posts = _other_tiles(job.areas, None, job.border_union, mm)
     faces, edges, around = _flat(sheets)
     every = np.concatenate([edges.reshape(-1, 2), others.reshape(-1, 2)])
     corner = every.min(axis=0)

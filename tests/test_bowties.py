@@ -15,10 +15,10 @@ from tiler.core.layout import Bowtie, bowtie_pockets, bowtie_points_mm, key_shap
 B = Bowtie(20, 15, 20, 3)
 
 
-def placed(cells, ocean=None, b=B):
+def placed(cells, border=None, b=B):
     """At 1 unit per mm."""
     grid = gpd.GeoDataFrame(geometry=cells)
-    return place_bowties(1.0, b, grid, ocean or shapely.union_all(cells))
+    return place_bowties(1.0, b, grid, border or shapely.union_all(cells))
 
 
 def test_where_they_go():

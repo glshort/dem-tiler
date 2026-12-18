@@ -113,7 +113,7 @@ def make_project(folder, n_workers=1, variant="basic", overrides=None, fine_pain
 
     island = Point(cx, cy).buffer(11_000.0)
     _save(folder / "land_source.gpkg", [island])
-    _save(folder / "ocean_border.gpkg", [box(0, 0, W_M, H_M)])
+    _save(folder / "outer_border.gpkg", [box(0, 0, W_M, H_M)])
     over = 2_500.0                  # tiles reach past the outermost border, so a bullnose has room to grow
     xs, ys = (-over, W_M / 2, W_M + over), (-over, H_M / 2, H_M + over)
     _save(folder / "tiles.gpkg", [box(xs[i], ys[j], xs[i + 1], ys[j + 1]) for j in (0, 1) for i in (0, 1)], tile_id=[1, 2, 3, 4])
@@ -143,8 +143,8 @@ def make_project(folder, n_workers=1, variant="basic", overrides=None, fine_pain
     with open(ROOT / "configs" / "defaults.toml", "rb") as fh:
         cfg = tomllib.load(fh)
     cfg["paths"].update(
-        DEM_PATH="interim/dem.tif", LAND_MASK_PATH="interim/land_mask.gpkg", OCEAN_PATH="ocean_border.gpkg",
-        OVERHANG_PATH="ocean_border.gpkg", GRID_PATH="tiles.gpkg", OUTPUT_FOLDER="tiles", ALL_VEG_PATH="all_veg.gpkg",
+        DEM_PATH="interim/dem.tif", LAND_MASK_PATH="interim/land_mask.gpkg", BORDER_PATH="outer_border.gpkg",
+        OVERHANG_PATH="outer_border.gpkg", GRID_PATH="tiles.gpkg", OUTPUT_FOLDER="tiles", ALL_VEG_PATH="all_veg.gpkg",
         FOREST_PATH="forest.gpkg", SURFACE_WATER_PATH="water.gpkg", SURFACE_ICE_PATH="ice.gpkg")
     cfg["print"].update(CRS=CRS, PRINT_SIZE_MM=80.0)
     cfg["performance"]["N_WORKERS"] = n_workers

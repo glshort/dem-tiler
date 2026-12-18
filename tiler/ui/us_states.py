@@ -38,7 +38,7 @@ common), followed by `- key: value` lines:
 - url: https://www2.census.gov/geo/tiger/GENZ2023/shp/cb_2023_us_state_500k.zip
 - page: https://www.census.gov/geographies/mapping-files/time-series/geo/cartographic-boundary.html
 - what: US Census Bureau cartographic boundary file: states, 1:500,000, 2023
-- used by: LAND_SOURCE, with LAND_WHERE; the outermost border is its outline (OCEAN_MARGIN_MM = 0)
+- used by: LAND_SOURCE, with LAND_WHERE; the outermost border is its outline (BORDER_MARGIN_MM = 0)
 - licence: public domain (US government)
 - size: 3249332
 - sha256: 4a9b4f5cf993cd23738ac49b58fbb556f1f097fcf5e404a9dc10348dd41f7432
@@ -62,7 +62,7 @@ COUNTRIES_ENTRY = f"""## {COUNTRIES}
 - url: https://naciscdn.org/naturalearth/10m/cultural/ne_10m_admin_0_countries_lakes.zip
 - page: https://www.naturalearthdata.com/downloads/10m-cultural-vectors/10m-admin-0-countries/ (without large lakes)
 - what: Natural Earth 1:10 million: countries, without the big lakes
-- used by: OCEAN_NEIGHBOURS: the strip of sea stays off Canada and Mexico
+- used by: BORDER_NEIGHBOURS: the strip of sea stays off Canada and Mexico
 - licence: public domain
 - size: {COUNTRIES_BYTES}
 - sha256: 3f1596b05b4a19bd97f3a54731497cffbb4dbed4cda494084e73dd6dd3d37264
@@ -160,9 +160,9 @@ def fill(project, states, print_mm, sea_mm=0):
     def source(path):
         return project.to_setting(shared_folder(project.folder) / path)
     codes = ", ".join(f"'{s}'" for s in states)
-    prep("ocean_border", OCEAN_MARGIN_MM=0.0, OCEAN_JOIN_ISLANDS_MM=2.0, OCEAN_MIN_PART_MM2=25.0)
+    prep("outer_border", BORDER_MARGIN_MM=0.0, BORDER_JOIN_ISLANDS_MM=2.0, BORDER_MIN_PART_MM2=25.0)
     if sea_mm:
-        prep("ocean_border", OCEAN_SEA_MM=float(sea_mm), OCEAN_NEIGHBOURS=source(COUNTRIES), OCEAN_NEIGHBOURS_WHERE="ADM0_A3 <> 'USA'")
+        prep("outer_border", BORDER_SEA_MM=float(sea_mm), BORDER_NEIGHBOURS=source(COUNTRIES), BORDER_NEIGHBOURS_WHERE="ADM0_A3 <> 'USA'")
     prep("land_mask", LAND_SOURCE=source(OUTLINES), LAND_WHERE=f"STUSPS IN ({codes})")
     water = [source(_water(s)) for s in states]
     prep("water", WATER_SOURCE=water[0] if len(water) == 1 else water, WATER_SOURCE_LAYER=["NHDWaterbody", "NHDArea"],

@@ -259,7 +259,7 @@ def layout_border(project):
     """2 mm inside the outermost border."""
     import geopandas as gpd
     cfg = load_config(project)
-    sea = gpd.read_file(cfg.OCEAN_PATH).to_crs(cfg.CRS)
+    sea = gpd.read_file(cfg.BORDER_PATH).to_crs(cfg.CRS)
     path = project.parent / "layout_border_of_test.gpkg"
     sea.geometry.buffer(-2 * cfg.MM_TO_M, join_style=2).to_file(path)
     return str(path)

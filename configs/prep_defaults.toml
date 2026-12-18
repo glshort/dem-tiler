@@ -7,7 +7,7 @@
 #   folder of tiles), or a file inside one, like "../../sources/states.zip/states.shp". They are unpacked once, into INTERIM_FOLDER/unpacked.
 #   Keep the downloads as they came in the repository's sources folder, which all projects share, and note where they came from in SOURCES.md
 #   next to this file. Of a folder of tiles in there, only those on that list are used (all of them if the list has none).
-# - The projection (CRS), print size, nozzle, OCEAN_PATH and NODATA are read from the tiler's config (BUILD_CONFIG), so they are
+# - The projection (CRS), print size, nozzle, BORDER_PATH and NODATA are read from the tiler's config (BUILD_CONFIG), so they are
 #   set in one place only. The DEM cell size follows from them: CELL_NOZZLE_RATIO x NOZZLE_MM on the print.
 # - Every stage writes its result to INTERIM_FOLDER, plus a *_debug.gpkg with what it changed, so you can inspect it in QGIS.
 #   A stage is skipped when its inputs and settings are unchanged since its last run (--force to redo all).
@@ -21,7 +21,7 @@
 
 
 [general]
-BUILD_CONFIG = "project.toml"        # the tiler's config: CRS, print size, nozzle, OCEAN_PATH, NODATA come from there
+BUILD_CONFIG = "project.toml"        # the tiler's config: CRS, print size, nozzle, BORDER_PATH, NODATA come from there
 INTERIM_FOLDER = "interim"
 VERBOSE = false
 

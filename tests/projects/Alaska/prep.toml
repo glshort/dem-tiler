@@ -1,7 +1,7 @@
 # Alaska: prep configuration (tiler/core/prep_inputs.py): rebuilds the tiler's input layers from the raw source data.
 #
 # - Relative paths are resolved against THIS file's folder.
-# - The projection (CRS), print size, nozzle, OCEAN_PATH and NODATA are read from the tiler's config (BUILD_CONFIG), so they are
+# - The projection (CRS), print size, nozzle, BORDER_PATH and NODATA are read from the tiler's config (BUILD_CONFIG), so they are
 #   set in one place only. The DEM cell size follows from them: CELL_NOZZLE_RATIO x NOZZLE_MM on the print.
 # - Every stage writes its result to INTERIM_FOLDER, plus a *_debug.gpkg with what it changed, so you can inspect it in QGIS.
 #   A stage is skipped when its inputs and settings are unchanged since its last run (--force to redo all).
@@ -15,29 +15,29 @@
 
 
 [general]
-BUILD_CONFIG = "project.toml"        # the tiler's config: CRS, print size, nozzle, OCEAN_PATH, NODATA come from there
+BUILD_CONFIG = "project.toml"        # the tiler's config: CRS, print size, nozzle, BORDER_PATH, NODATA come from there
 INTERIM_FOLDER = "interim"
 VERBOSE = false
 
 
-# ---------------------------------------------------------------- stage 0: ocean border (the outline of the whole map)
+# ---------------------------------------------------------------- stage 0: outermost border (the outline of the whole map)
 # A smooth line around the land in LAND_SOURCE: buffered out and partly back in, so bays and straits are bridged, then simplified and rounded.
 # Where the land ends in a long straight border (as Alaska does along 141 W), the line runs exactly parallel to it, with sharp corners.
 # Far-off islands are left out. All sizes are millimetres on the print, so they suit any map. LAND_EDITS are not used here.
-# Leave out this section to use a border of your own (OCEAN_PATH in project.toml).
-# Output: interim/ocean_border.gpkg, interim/ocean_border_debug.gpkg (what was left out, the straight edges).
-[ocean_border]
-OCEAN_MARGIN_MM = 20.0             # from the coast to the border
-OCEAN_CLOSE_GAPS_MM = 55.0         # bays and straits up to twice this wide are bridged; 0 = none
-OCEAN_SMOOTH_MM = 5.0              # bends smaller than this are evened out; 0 = none
-OCEAN_SMOOTH_PASSES = 4            # corner rounding passes (Chaikin); each one doubles the number of points; 0 = none
-OCEAN_STRAIGHT_MIN_MM = 60.0       # follow straight land borders at least this long exactly; 0 = don't look for them
-OCEAN_MIN_PART_PERCENT = 0.0       # leave out separate pieces of the map with less than this share of the land; 0 = keep all
-OCEAN_EDITS = "ocean_border_edits.gpkg"   # your own changes, like LAND_EDITS
+# Leave out this section to use a border of your own (BORDER_PATH in project.toml).
+# Output: interim/outer_border.gpkg, interim/outer_border_debug.gpkg (what was left out, the straight edges).
+[outer_border]
+BORDER_MARGIN_MM = 20.0             # from the coast to the border
+BORDER_CLOSE_GAPS_MM = 55.0         # bays and straits up to twice this wide are bridged; 0 = none
+BORDER_SMOOTH_MM = 5.0              # bends smaller than this are evened out; 0 = none
+BORDER_SMOOTH_PASSES = 4            # corner rounding passes (Chaikin); each one doubles the number of points; 0 = none
+BORDER_STRAIGHT_MIN_MM = 60.0       # follow straight land borders at least this long exactly; 0 = don't look for them
+BORDER_MIN_PART_PERCENT = 0.0       # leave out separate pieces of the map with less than this share of the land; 0 = keep all
+BORDER_EDITS = "outer_border_edits.gpkg"   # your own changes, like LAND_EDITS
 
 
 # ---------------------------------------------------------------- stage 1: land mask
-# Source polygons -> reprojected, repaired, dissolved, clipped to the ocean border (+ pad), small islands dropped, small holes filled.
+# Source polygons -> reprojected, repaired, dissolved, clipped to the outermost border (+ pad), small islands dropped, small holes filled.
 # Output: interim/land_mask.gpkg (one feature per polygon, with area_km2), interim/land_mask_debug.gpkg (land clipped away,
 # dropped islands, filled holes).
 [land_mask]
@@ -45,13 +45,13 @@ LAND_SOURCE = "../../sources/outlines/alaska_coast/Alaska_excluding_small_island
 # LAND_SOURCE_LAYER = ""           # layer name inside a multi-layer gpkg; omit = first layer
 LAND_MIN_ISLAND_KM2 = 0.0          # drop land polygons smaller than this (km2); 0 = keep all
 LAND_FILL_HOLES_KM2 = 0.0          # fill holes (lagoons, lakes cut out of the coastline) smaller than this (km2); 0 = keep all holes
-LAND_CLIP_PAD_KM = 20.0            # clip to the ocean border grown by this much (the tiler never looks further out)
+LAND_CLIP_PAD_KM = 20.0            # clip to the outermost border grown by this much (the tiler never looks further out)
 LAND_EDITS = "land_mask_edits.gpkg"   # your own changes, applied on every run: polygons in its "add" and "remove" layers ("remove" wins);
                                    # created empty if it doesn't exist; omit = none
 
 
 # ---------------------------------------------------------------- stage 2: unmapped land (neighbouring land, e.g. Canada)
-# Source polygons -> clipped to the ocean border, small islands dropped, the land mask cut out (it wins where the two overlap), and the
+# Source polygons -> clipped to the outermost border, small islands dropped, the land mask cut out (it wins where the two overlap), and the
 # gaps between the two filled: areas in neither that are closed in by land all around. Water open to the sea is never filled.
 # Where the shared border runs into the sea, the two coasts rarely meet: the unmapped coast is eased into the mapped one (never the other way).
 # Leave out this whole section if the map has no neighbouring land.
@@ -68,9 +68,9 @@ UNMAPPED_EDITS = "unmapped_edits.gpkg"   # your own changes, like LAND_EDITS. Th
 
 
 # ---------------------------------------------------------------- stage 3: DEM
-# 1. Source rasters -> warped onto one north-up grid in CRS (cell edges on multiples of the cell size, covering the ocean border).
+# 1. Source rasters -> warped onto one north-up grid in CRS (cell edges on multiples of the cell size, covering the outermost border).
 #    Several sources: the first one with data wins per cell, later ones fill its gaps.
-# 2. Clipped to the ocean border: no data outside it.
+# 2. Clipped to the outermost border: no data outside it.
 # 3. Everything outside the land mask and the unmapped land (stages 1 and 2) becomes 0 m (sea).
 # 4. The holes that are left (all on land) are filled by interpolation from their edges (GDAL FillNodata), out to
 #    DEM_FILL_MAX_DIST_KM. Cells farther than that from any data stay empty and are reported.
@@ -184,9 +184,9 @@ MOUNT_OVERHANG_MM = 40.0           # how far a part of a tile may stick out beyo
 
 
 # ---------------------------------------------------------------- stage 10: layout border
-# The ocean border, moved inward: the outline of the layout templates, flat sheets with the mounting holes cut through that show where the tiles go
+# The outermost border, moved inward: the outline of the layout templates, flat sheets with the mounting holes cut through that show where the tiles go
 # on the wall. They may stay there, behind the tiles, so they have to be a little smaller.
 # Leave out this section to use a file of your own (OVERHANG_PATH in project.toml), or if you don't need the layout.
 # Output: interim/layout_border.gpkg.
 [layout_border]
-LAYOUT_SETBACK_MM = 10.0            # distance from the ocean border, on the print
+LAYOUT_SETBACK_MM = 10.0            # distance from the outermost border, on the print

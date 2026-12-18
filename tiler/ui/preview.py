@@ -48,7 +48,7 @@ class Layer(NamedTuple):
 
 
 LAYERS = (                         # from the bottom up
-    Layer("ocean_border", "OCEAN_PATH", "Outermost border", "#cfe3ee", "#1f5f99", True),
+    Layer("outer_border", "BORDER_PATH", "Outermost border", "#cfe3ee", "#1f5f99", True),
     Layer("land_mask", "LAND_MASK_PATH", "Land", "#c9bfa5", shown=True, opacity=0.75),
     Layer("unmapped", "UNMAPPED_PATH", "Unmapped land", "#a3a3a3", shown=True, opacity=0.7),
     Layer("all_veg", "ALL_VEG_PATH", "All vegetation", "#a9c98a", opacity=0.7),
@@ -145,16 +145,16 @@ class Grid(NamedTuple):
     unchecked: str                 # why it isn't known what fits
 
 
-def read_grid(path, crs, id_field=None, settings=None, ocean=None):
+def read_grid(path, crs, id_field=None, settings=None, border=None):
     """The tile grid, checked by the tiler's own rules if the project's settings file and the outermost border are given."""
     good = _features(path, crs)
     column = tile_id_column([c for c in good.columns if c != good.geometry.name], id_field)
     labels = {i: tile_label(None if column is None else good.at[i, column], i) for i in good.index}
     tags, _ = tile_tags(labels)
-    check, unchecked = None, "" if ocean else "there is no outermost border yet"
-    if ocean and len(good):
+    check, unchecked = None, "" if border else "there is no outermost border yet"
+    if border and len(good):
         try:
-            check = check_grid(load_config(settings, OCEAN_PATH=str(ocean), GRID_PATH=str(path)), good, ocean)
+            check = check_grid(load_config(settings, BORDER_PATH=str(border), GRID_PATH=str(path)), good, border)
         except (Exception, SystemExit) as e:                         # the core reports bad settings with SystemExit
             unchecked = str(e) or type(e).__name__
     tiles = []
@@ -164,14 +164,14 @@ def read_grid(path, crs, id_field=None, settings=None, ocean=None):
     return Grid(tiles, unchecked)
 
 
-def read_holes(path, crs, settings=None, ocean=None):
+def read_holes(path, crs, settings=None, border=None):
     """([(x, y)], their radius on the map; 0 = not known without the project's settings and the outermost border)"""
     points = shapely.get_parts(np.asarray(_features(path, crs).geometry.values, dtype=object))
     points = points[shapely.get_type_id(points) == 0]
     radius = 0.0
-    if ocean:
+    if border:
         try:
-            cfg = load_config(settings, OCEAN_PATH=str(ocean))
+            cfg = load_config(settings, BORDER_PATH=str(border))
             radius = cfg.MOUNT_HOLE_DIAMETER_MM / 2 * cfg.MM_TO_M
         except (Exception, SystemExit):                              # the grid's check says what is wrong
             pass
@@ -534,9 +534,9 @@ class Preview(QWidget):
 
     def _to_check_with(self):
         """(settings file, outermost border, ID column, state of all files that count) to check the tile grid with. No border while it is being made."""
-        ocean = LAYERS[0]
-        border = self._file(ocean)
-        if border is None or not border.is_file() or self._state(ocean):
+        layer = LAYERS[0]
+        border = self._file(layer)
+        if border is None or not border.is_file() or self._state(layer):
             border = None
         settings = self.project.folder / FILES["project"]
         template = self.project.slicer_template
@@ -647,11 +647,11 @@ class Preview(QWidget):
                         self.loaded.emit(job, None, "")
                         return
                     if layer.name == "tile_grid":
-                        settings, ocean, id_field, _stamps = check
-                        result = read_grid(path, crs, id_field, settings, ocean and self._copy(ocean, "ocean_border", tmp))
+                        settings, border, id_field, _stamps = check
+                        result = read_grid(path, crs, id_field, settings, border and self._copy(border, "outer_border", tmp))
                     elif layer.name == "mount_points":
-                        settings, ocean, *_rest = check
-                        result = read_holes(path, crs, settings, ocean and self._copy(ocean, "ocean_border", tmp))
+                        settings, border, *_rest = check
+                        result = read_holes(path, crs, settings, border and self._copy(border, "outer_border", tmp))
                     else:
                         result = read_terrain(path, crs) if layer.name == "dem" else (read_vector(path, crs, bool(layer.line)),)
         except Exception as e:

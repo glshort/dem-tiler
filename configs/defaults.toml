@@ -13,7 +13,7 @@
 # ---------------------------------------------------------------- paths
 [paths]
 DEM_PATH = ""           # built by prep_inputs.py
-OCEAN_PATH = ""
+BORDER_PATH = ""
 SURFACE_ICE_PATH = ""   # glacier polygons painted white on the tiles (see [glacier]); omit = no glacier painting
 SURFACE_WATER_PATH = ""   # lake/river polygons painted SURFACE_WATER_FILAMENT on the tiles (see [surface_water]); omit = no water painting
 LAND_MASK_PATH = ""   # built by prep_inputs.py; land polygons (the land/sea mask): outside = 0 m (sea), inside = at least MIN_LAND_ELEV_M (see [terrain]); omit = no land mask
@@ -250,7 +250,7 @@ MARK_SCALES = [1.0, 0.8, 0.65, 0.5]   # sizes tried; the largest that fits wins
 MARK_SEARCH_STEP_MM = 1.0          # position search resolution
 
 
-# ---------------------------------------------------------------- top/bottom edge bullnose (grows out from ocean_border.gpkg)
+# ---------------------------------------------------------------- top/bottom edge bullnose (grows out from outer_border.gpkg)
 # A full bullnose runs along the whole outer edge: one circular arc centred at mid-height of the BASE_MM wall, meeting the flat top
 # and flat bottom at 45 deg (BULLNOSE_ANGLE_DEG in the script). The arc is cut as BULLNOSE_ROWS straight facets: each row is an exact
 # offset ring of the border, cut with a sloped cutter, so the model itself is smooth-faceted with no stairs.

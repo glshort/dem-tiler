@@ -11,7 +11,7 @@ except ModuleNotFoundError:        # Python < 3.11: pip install tomli
 from tiler.core.common import cell_size_m, check_print_settings, parse_crs, print_scale
 
 REQUIRED_KEYS = (
-    "DEM_PATH", "GRID_PATH", "OCEAN_PATH", "OUTPUT_FOLDER", "CRS", "STEP",
+    "DEM_PATH", "GRID_PATH", "BORDER_PATH", "OUTPUT_FOLDER", "CRS", "STEP",
     "PRINT_SIZE_MM", "PRINT_SIZE_AXIS", "NOZZLE_MM", "CELL_NOZZLE_RATIO",
     "OCEAN_LAYER_MM", "BASE_MM", "VERT_EXAG", "COAST_STEP_MM", "NODATA", "SEA_THRESHOLD_M", "OUTPUT_FORMAT",
     "SEA_COLOR", "LAND_MODIFIER_ENABLED", "LAND_TOP_PATTERN", "LAND_BASE_FILAMENT", "MODIFIER_ABOVE_SEA_MM",
@@ -40,7 +40,7 @@ OPTIONAL_KEYS = (                  # may be omitted in the file -> None (or the 
     "TARGET_PRINTER", "DUAL_X_MM", "OVERHANG_PATH", "BOWTIES_PATH", "HEIGHTS_FROM_LOWEST_LAND", *UNUSED_KEYS,
 )
 PATH_KEYS = (                      # relative paths are resolved against the config file's folder
-    "DEM_PATH", "GRID_PATH", "OCEAN_PATH", "OVERHANG_PATH", "OUTPUT_FOLDER", "BAMBU_TEMPLATE_3MF",
+    "DEM_PATH", "GRID_PATH", "BORDER_PATH", "OVERHANG_PATH", "OUTPUT_FOLDER", "BAMBU_TEMPLATE_3MF",
     "TEMPLATES_BAMBU_TEMPLATE_3MF", "MOUNT_POINTS_PATH", "SURFACE_ICE_PATH", "LAND_MASK_PATH", "SURFACE_WATER_PATH",
     "UNMAPPED_PATH", "ALL_VEG_PATH", "FOREST_PATH", "CROPS_PATH", "BOWTIES_PATH",
 )
@@ -91,6 +91,16 @@ class Config:
         raise AttributeError(f"Config is read-only (tried to set {name})")
 
 
+def check_old_names(path, raw):
+    """Stop on names from before the outermost border was renamed (2026-12-17): [ocean_border] -> [outer_border], OCEAN_* -> BORDER_*
+    (OCEAN_LAYER_MM, the layers below sea level, kept its name)."""
+    old = ["[ocean_border]"] if "ocean_border" in raw else []
+    old += [k for t in raw.values() if isinstance(t, dict) for k in t if k.startswith("OCEAN_") and k != "OCEAN_LAYER_MM"]
+    if old:
+        raise SystemExit(f"{path}: {', '.join(old)} {'were' if len(old) > 1 else 'was'} renamed: [ocean_border] is [outer_border] now, "
+                         f"OCEAN_... is BORDER_... (OCEAN_PATH: BORDER_PATH), and the stage's files are outer_border*.gpkg")
+
+
 def read_toml(path):
     """One flat {key: value} dict of a sectioned project file, with every key checked; paths made absolute, lists made tuples."""
     try:
@@ -100,6 +110,7 @@ def read_toml(path):
         raise SystemExit(f"Config file not found: {path}")
     except tomllib.TOMLDecodeError as e:
         raise SystemExit(f"Config file {path} is not valid TOML: {e}")
+    check_old_names(path, raw)
     flat = {}
     for section, table in raw.items():
         if not isinstance(table, dict):
@@ -202,7 +213,7 @@ def _check(v):
 
 def load_config(path, **instead):
     """Config of the project file `path`. Reads the outermost border too when SCALE has to be worked out from PRINT_SIZE_MM.
-    instead: other values than those in the file, e.g. OCEAN_PATH=a copy."""
+    instead: other values than those in the file, e.g. BORDER_PATH=a copy."""
     path = Path(path).resolve()
     v = read_toml(path)
     v.update(instead)
@@ -214,10 +225,10 @@ def load_config(path, **instead):
     check_print_settings(v["PRINT_SIZE_MM"], v["PRINT_SIZE_AXIS"], v["NOZZLE_MM"], v["CELL_NOZZLE_RATIO"])
     v["SCALE_FROM_SIZE"] = v["SCALE"] is None
     if v["SCALE_FROM_SIZE"]:
-        if not v["OCEAN_PATH"] or not Path(v["OCEAN_PATH"]).is_file():
-            raise SystemExit(f"There is no outermost border yet, and the scale depends on it (OCEAN_PATH: {v['OCEAN_PATH'] or 'not set'}). "
-                             f"Run the prep stage Outermost border first, or set OCEAN_PATH to a file of your own.")
-        v["SCALE"] = print_scale(v["OCEAN_PATH"], v["CRS"], v["PRINT_SIZE_MM"], v["PRINT_SIZE_AXIS"])
+        if not v["BORDER_PATH"] or not Path(v["BORDER_PATH"]).is_file():
+            raise SystemExit(f"There is no outermost border yet, and the scale depends on it (BORDER_PATH: {v['BORDER_PATH'] or 'not set'}). "
+                             f"Run the prep stage Outermost border first, or set BORDER_PATH to a file of your own.")
+        v["SCALE"] = print_scale(v["BORDER_PATH"], v["CRS"], v["PRINT_SIZE_MM"], v["PRINT_SIZE_AXIS"])
     elif not v["SCALE"] > 0:
         raise SystemExit("config: SCALE must be > 0 (or omit it to work it out from PRINT_SIZE_MM)")
 

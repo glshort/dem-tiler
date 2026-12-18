@@ -156,23 +156,23 @@ def test_grid_around_a_pole_follows_the_map():
 
 def test_map_without_border_and_grid(tmp_path):
     """Both are made from the land, the size of the print is right, and the tiler builds from them, a far-off island included."""
-    cfg, prep = make_project(tmp_path, overrides={"paths": {"OCEAN_PATH": "interim/ocean_border.gpkg", "GRID_PATH": "interim/tile_grid.gpkg",
-                                                            "OVERHANG_PATH": "interim/ocean_border.gpkg"},
+    cfg, prep = make_project(tmp_path, overrides={"paths": {"BORDER_PATH": "interim/outer_border.gpkg", "GRID_PATH": "interim/tile_grid.gpkg",
+                                                            "OVERHANG_PATH": "interim/outer_border.gpkg"},
                                                   "plate_fitting": {"DUAL_W_MM": 100.0, "DUAL_D_MM": 90.0}})
-    for name in ("ocean_border", "tiles", "land_source"):
+    for name in ("outer_border", "tiles", "land_source"):
         (tmp_path / f"{name}.gpkg").unlink()
     cx, cy = CENTRE
     land = [Point(cx, cy).buffer(11_000), Point(cx - 33_000, cy).buffer(2_000)]
     gpd.GeoDataFrame(geometry=land, crs=CRS).to_file(tmp_path / "land_source.gpkg", driver="GPKG")
     text = prep.read_text(encoding="utf-8")
     prep.write_text(text + '''
-[ocean_border]
-OCEAN_MARGIN_MM = 8.0
-OCEAN_CLOSE_GAPS_MM = 2.0
-OCEAN_SMOOTH_MM = 0.5
-OCEAN_SMOOTH_PASSES = 3
-OCEAN_STRAIGHT_MIN_MM = 60.0
-OCEAN_MIN_PART_PERCENT = 0
+[outer_border]
+BORDER_MARGIN_MM = 8.0
+BORDER_CLOSE_GAPS_MM = 2.0
+BORDER_SMOOTH_MM = 0.5
+BORDER_SMOOTH_PASSES = 3
+BORDER_STRAIGHT_MIN_MM = 60.0
+BORDER_MIN_PART_PERCENT = 0
 
 [tile_grid]
 GRID_TILE_MARGIN_MM = 2.0
@@ -180,7 +180,7 @@ GRID_JOIN_BELOW_PERCENT = 10.0
 ''', encoding="utf-8")
     assert "Land mask: waiting for Outermost border" in run("tiler.core.prep_inputs", prep, "--status")
     out = run("tiler.core.prep_inputs", prep)
-    border, grid = (gpd.read_file(tmp_path / "interim" / f"{n}.gpkg") for n in ("ocean_border", "tile_grid"))
+    border, grid = (gpd.read_file(tmp_path / "interim" / f"{n}.gpkg") for n in ("outer_border", "tile_grid"))
     c = load_config(cfg)
     x0, y0, x1, y1 = border.total_bounds
     assert (x1 - x0) / c.MM_TO_M == pytest.approx(80) and (x1 - x0 - 46_000) / 2 / c.MM_TO_M == pytest.approx(8, abs=0.5), out
@@ -197,7 +197,7 @@ GRID_JOIN_BELOW_PERCENT = 10.0
 def test_tile_status_without_border_or_grid(tmp_path):
     """Before those prep stages have run: one sentence about what is missing, no traceback."""
     cfg, _ = make_project(tmp_path)
-    for name, text in (("tiles", "There is no tile grid yet"), ("ocean_border", "There is no outermost border yet")):
+    for name, text in (("tiles", "There is no tile grid yet"), ("outer_border", "There is no outermost border yet")):
         (tmp_path / f"{name}.gpkg").unlink()
         r = subprocess.run([sys.executable, "-m", "tiler.core.build_tiles", str(cfg), "--status"], cwd=ROOT, capture_output=True, text=True,
                            encoding="utf-8", errors="replace")
@@ -258,12 +258,12 @@ def quarters(past):
     return [box(xs[i], ys[j], xs[i + 1], ys[j + 1]) for j in (0, 1) for i in (0, 1)]
 
 
-def tiles_of(cells, ocean=SEA, on=True):
+def tiles_of(cells, border=SEA, on=True):
     cfg = SimpleNamespace(BULLNOSE_ENABLED=on, BASE_MM=10.0, BULLNOSE_ROWS=10, MM_TO_M=MM)
     grid = gpd.GeoDataFrame(geometry=cells, crs=CRS)
-    outline = ocean.buffer(bullnose_levels(cfg)[1] * MM, join_style=1) if on else ocean
-    areas = tile_areas(cfg, grid, ocean)
-    return [areas[i].intersection(outline) for i in grid.index], [areas[i] is c for i, c in grid.geometry.items()], unprinted_parts_mm2(cfg, grid, ocean)
+    outline = border.buffer(bullnose_levels(cfg)[1] * MM, join_style=1) if on else border
+    areas = tile_areas(cfg, grid, border)
+    return [areas[i].intersection(outline) for i in grid.index], [areas[i] is c for i, c in grid.geometry.items()], unprinted_parts_mm2(cfg, grid, border)
 
 
 def test_rounded_edge_grows_past_the_cells():
@@ -302,7 +302,7 @@ def test_tiles_with_cells_on_the_border(tmp_path, capsys):
         out = capsys.readouterr().out
         assert "4 built" in out and "WARNING" not in out and "WATERTIGHT" not in out, out
         made[name] = [trimesh.load(f) for f in sorted((tmp_path / name / "tiles").glob("tile_*.stl"))]
-        assert all(check_grid(cfg, gpd.read_file(cfg.GRID_PATH), cfg.OCEAN_PATH).fits.values())
+        assert all(check_grid(cfg, gpd.read_file(cfg.GRID_PATH), cfg.BORDER_PATH).fits.values())
     assert len(made["on"]) == 4
     for a, b in zip(made["on"], made["far"]):
         assert np.allclose(a.extents, b.extents, atol=2e-3) and a.volume == pytest.approx(b.volume, rel=1e-4)

@@ -67,7 +67,7 @@ def tile_colours(project):
     for c in PAINTS:
         slot = project.get(c.key) or (project.get(c.same_as) if c.same_as else None)
         known = isinstance(slot, int) and 0 < slot <= len(filaments)
-        colour = QColor(filaments[slot - 1][:7] if known else on_map["OCEAN_PATH"] if c.key == "BAMBU_SEA_FILAMENT" else on_map.get(c.file, "#808080"))
+        colour = QColor(filaments[slot - 1][:7] if known else on_map["BORDER_PATH"] if c.key == "BAMBU_SEA_FILAMENT" else on_map.get(c.file, "#808080"))
         out[c.key] = colour.red(), colour.green(), colour.blue()
     if not project.get("MARKS_ENABLED"):                            # then the back is plain
         out["MARK_FILAMENT"] = out["BAMBU_SEA_FILAMENT"]

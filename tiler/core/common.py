@@ -106,12 +106,12 @@ def tile_tags(labels):
     return tags, [(base[5:], len(ids)) for base, ids in repeated.items()]
 
 
-def map_extent_m(ocean_path, crs):
+def map_extent_m(border_path, crs):
     """(width, height) in projected metres of the outermost border's bounding box (map axes: x east, y north)."""
     import geopandas as gpd
-    g = gpd.read_file(ocean_path)
+    g = gpd.read_file(border_path)
     if g.crs is None:
-        raise SystemExit(f"{ocean_path} has no CRS")
+        raise SystemExit(f"{border_path} has no CRS")
     x0, y0, x1, y1 = g.to_crs(crs).total_bounds
     return float(x1 - x0), float(y1 - y0)
 
@@ -127,10 +127,10 @@ def check_print_settings(size_mm, axis, nozzle_mm, ratio):
         raise SystemExit("config: CELL_NOZZLE_RATIO must be from 0.1 to 4")
 
 
-def print_scale(ocean_path, crs, size_mm, axis):
+def print_scale(border_path, crs, size_mm, axis):
     """SCALE (1 : SCALE) that makes the outermost border's bounding box PRINT_SIZE_MM along `axis`:
     long = the longer of width and height, width = east-west, height = north-south."""
-    w, h = map_extent_m(ocean_path, crs)
+    w, h = map_extent_m(border_path, crs)
     real_m = {"long": max(w, h), "width": w, "height": h}[axis]
     return real_m * 1000.0 / float(size_mm)
 

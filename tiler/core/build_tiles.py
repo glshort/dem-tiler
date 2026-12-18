@@ -307,7 +307,7 @@ def paint_tree_code(state, child0, root):
 @dataclass
 class Job:
     grid: object = None                                    # tile grid (GeoDataFrame in cfg.CRS)
-    ocean_union: object = None                             # outermost border polygon (projected metres, like everything below)
+    border_union: object = None                             # outermost border polygon (projected metres, like everything below)
     outline_union: object = None                           # tile outline: the outermost border, grown by the bullnose if it is on
     areas: dict = None                                     # {row: what its tile may fill}: the grid cell, and room for the bullnose where that ends too soon
     id_field: object = None                                # grid column holding the tile ID, or None
@@ -359,24 +359,24 @@ def bullnose_height(dist_mm, d, f):
     return np.where(x > d[-1], f[-1] + (x - d[-1]) * (f[-1] - f[-2]) / (d[-1] - d[-2]), y)
 
 
-def _signed_border_dist(cfg, ocean_local, minx, miny):
-    """f(x_mm, y_mm) -> signed distance in model mm from tile-local points to the outermost border (negative outside the ocean)."""
+def _signed_border_dist(cfg, border_local, minx, miny):
+    """f(x_mm, y_mm) -> signed distance in model mm from tile-local points to the outermost border (negative outside it)."""
     segs = []
-    for g in shapely.get_parts(ocean_local.boundary):
+    for g in shapely.get_parts(border_local.boundary):
         c = np.asarray(g.coords)
         if len(c) >= 2:
             segs.append(np.stack([c[:-1], c[1:]], axis=1))
     S = np.concatenate(segs)
     S = S[np.any(S[:, 0] != S[:, 1], axis=1)]
     tree = shapely.STRtree(shapely.linestrings(S))
-    shapely.prepare(ocean_local)
+    shapely.prepare(border_local)
 
     def f(x, y):
         xm = np.asarray(x, dtype=np.float64) * cfg.MM_TO_M + minx
         ym = np.asarray(y, dtype=np.float64) * cfg.MM_TO_M + miny
         _, dist = tree.query_nearest(shapely.points(xm, ym), return_distance=True, all_matches=False)
         dist = np.asarray(dist, dtype=np.float64) / cfg.MM_TO_M
-        return np.where(shapely.contains_xy(ocean_local, xm, ym), dist, -dist)
+        return np.where(shapely.contains_xy(border_local, xm, ym), dist, -dist)
     return f
 
 
@@ -408,9 +408,9 @@ BULLNOSE_SKIRT_EPS_MM = 0.001   # the skirt is cut flat this far above sea level
 
 
 def build_bullnose_cutters(cfg, job, tile_area, minx, miny):
-    """Bullnose along the whole outer edge, applied to every tile. It GROWS OUT from the outermost border: the tile outline is the ocean
+    """Bullnose along the whole outer edge, applied to every tile. It GROWS OUT from the outermost border: the tile outline is the outer
     border pushed out by d_c (OUTLINE_UNION), and the arc runs from that outer edge (d = 0) back in to the outermost border itself (d = d_c),
-    where it meets the flat top. So the top edge of the bullnose lies exactly on ocean_border.
+    where it meets the flat top. So the top edge of the bullnose lies exactly on outer_border.
     Each row is an exact OUTWARD offset ring of the outermost border (outward distance d_c - d[j] .. d_c - d[j+1]); its two cutters (one from
     above, one from below) have sloped faces following the arc's facet for that row, so the boolean itself produces the smooth facets.
     One more cutter flattens the whole skirt (outside the outermost border) to sea level, so terrain that runs off the map edge stops in a
@@ -419,15 +419,15 @@ def build_bullnose_cutters(cfg, job, tile_area, minx, miny):
     f = bullnose_profile(cfg, R, d)
     m = (d_c + cfg.FILLET_PAD_MM + 2.0) * cfg.MM_TO_M
     bx0, by0, bx1, by1 = tile_area.bounds
-    ocean_local = polys_only(shapely.clip_by_rect(job.ocean_union, bx0 - m, by0 - m, bx1 + m, by1 + m))
-    if ocean_local.is_empty or ocean_local.boundary.distance(tile_area) > (d_c + cfg.FILLET_PAD_MM) * cfg.MM_TO_M:
+    border_local = polys_only(shapely.clip_by_rect(job.border_union, bx0 - m, by0 - m, bx1 + m, by1 + m))
+    if border_local.is_empty or border_local.boundary.distance(tile_area) > (d_c + cfg.FILLET_PAD_MM) * cfg.MM_TO_M:
         return []
-    sdist_ocean = _signed_border_dist(cfg, ocean_local, minx, miny)            # + inside the outermost border, - outside
-    sdist = lambda x, y: sdist_ocean(x, y) + d_c                          # d coordinate: 0 at the outer (grown) edge, d_c on the outermost border
-    grown = [ocean_local.buffer((d_c + cfg.FILLET_PAD_MM) * cfg.MM_TO_M, join_style=1)]
+    sdist_border = _signed_border_dist(cfg, border_local, minx, miny)            # + inside the outermost border, - outside
+    sdist = lambda x, y: sdist_border(x, y) + d_c                          # d coordinate: 0 at the outer (grown) edge, d_c on the outermost border
+    grown = [border_local.buffer((d_c + cfg.FILLET_PAD_MM) * cfg.MM_TO_M, join_style=1)]
     for k in range(1, len(d)):
         out = d_c - d[k]
-        grown.append(ocean_local.buffer(out * cfg.MM_TO_M, join_style=1) if out > 1e-9 else ocean_local)
+        grown.append(border_local.buffer(out * cfg.MM_TO_M, join_style=1) if out > 1e-9 else border_local)
     cutters = []
     for j in range(len(d) - 1):
         ring = polys_only(grown[j].difference(grown[j + 1]).intersection(tile_area))
@@ -437,7 +437,7 @@ def build_bullnose_cutters(cfg, job, tile_area, minx, miny):
             c = sloped_cutter(cfg, ring, minx, miny, upper, sdist, d, f)
             if c is not None:
                 cutters.append(c)
-    skirt = polys_only(grown[0].difference(ocean_local).intersection(tile_area))
+    skirt = polys_only(grown[0].difference(border_local).intersection(tile_area))
     if not skirt.is_empty:
         top = cfg.SEA_Z + BULLNOSE_SKIRT_EPS_MM
         c = extrude_any_poly(cfg, skirt, minx, miny, height=cfg.CUT_TOP_MM - top, z_offset=top)
@@ -2093,9 +2093,9 @@ def _process_tile(cfg, job, idx):
     if row.geometry is None or row.geometry.is_empty:
         return ("skip", tag, "empty grid cell", [], [])
     area = job.areas[idx]
-    ocean_poly = area.intersection(job.ocean_union)   # inside the outermost border: terrain, flat back, marks
-    if ocean_poly.is_empty:
-        return ("skip", tag, "no ocean in tile", [], [])
+    border_poly = area.intersection(job.border_union)   # inside the outermost border: terrain, flat back, marks
+    if border_poly.is_empty:
+        return ("skip", tag, "tile outside the outermost border", [], [])
     tile_poly = area.intersection(job.outline_union)  # whole tile: outermost border + the bullnose skirt grown out from it
 
     minx, miny, maxx, maxy = tile_poly.bounds
@@ -2161,7 +2161,7 @@ def _process_tile(cfg, job, idx):
 
     mark_inlay = None
     if cfg.MARKS_ENABLED:
-        mark_cut, mark_inlay, mark_note = build_marks(cfg, job, idx, polys_only(ocean_poly), footprint_mm, rot, shift, minx, miny, label)   # flat back = inside the outermost border
+        mark_cut, mark_inlay, mark_note = build_marks(cfg, job, idx, polys_only(border_poly), footprint_mm, rot, shift, minx, miny, label)   # flat back = inside the outermost border
         if mark_cut is not None:
             cutters.append(mark_cut)
         if mark_note:
@@ -2284,7 +2284,7 @@ def _need_connectors(cfg):
 def input_files(cfg):
     """{setting: the file it points to, or None}; stops if one isn't there."""
     _need_connectors(cfg)
-    vectors = ["GRID_PATH", "OCEAN_PATH", "MOUNT_POINTS_PATH", "SURFACE_ICE_PATH", "SURFACE_WATER_PATH", "LAND_MASK_PATH", "UNMAPPED_PATH",
+    vectors = ["GRID_PATH", "BORDER_PATH", "MOUNT_POINTS_PATH", "SURFACE_ICE_PATH", "SURFACE_WATER_PATH", "LAND_MASK_PATH", "UNMAPPED_PATH",
                "ALL_VEG_PATH", "FOREST_PATH"] + [k for k in ("CROPS_PATH", "BOWTIES_PATH") if getattr(cfg, k)]   # in the signature only when used
     files = {key: getattr(cfg, key) for key in ["DEM_PATH"] + vectors}
     for key, path in files.items():
@@ -2302,7 +2302,7 @@ def _edge_grows_past_cells(cfg):
     if not cfg.BULLNOSE_ENABLED:
         return False
     grid = gpd.read_file(cfg.GRID_PATH).to_crs(cfg.CRS)
-    areas = tile_areas(cfg, grid, load_outline(cfg, cfg.OCEAN_PATH, grid_clip_box(cfg, grid.total_bounds)))
+    areas = tile_areas(cfg, grid, load_outline(cfg, cfg.BORDER_PATH, grid_clip_box(cfg, grid.total_bounds)))
     return any(areas[i] is not cell for i, cell in grid.geometry.items())
 
 
@@ -2329,7 +2329,7 @@ def layout_files(cfg):
     if not cfg.OVERHANG_PATH:
         raise SystemExit("The layout needs its outline: add the prep stage layout_border, or set OVERHANG_PATH to a file of your own")
     _need_connectors(cfg)
-    files = {key: getattr(cfg, key) for key in ("GRID_PATH", "OCEAN_PATH", "OVERHANG_PATH", "MOUNT_POINTS_PATH", "BOWTIES_PATH")}
+    files = {key: getattr(cfg, key) for key in ("GRID_PATH", "BORDER_PATH", "OVERHANG_PATH", "MOUNT_POINTS_PATH", "BOWTIES_PATH")}
     for key, path in files.items():
         if path and not os.path.exists(path):
             raise SystemExit(f"{key} not found: {path}")
@@ -2352,7 +2352,7 @@ def keys_files(cfg):
     """{setting: the file it points to} for the keys of the connectors; stops if one isn't there."""
     if not cfg.BOWTIES_PATH:
         raise SystemExit("There are no bow-tie connectors: add their prep stage, or set BOWTIES_PATH to a file of your own")
-    files = {key: getattr(cfg, key) for key in ("GRID_PATH", "OCEAN_PATH", "BOWTIES_PATH")}
+    files = {key: getattr(cfg, key) for key in ("GRID_PATH", "BORDER_PATH", "BOWTIES_PATH")}
     for key, path in files.items():
         if not path or not os.path.exists(path):
             raise SystemExit(f"{key} not found: {path}")
@@ -2529,18 +2529,18 @@ def _ready_folder(cfg, record):
 
 def _load_outline(cfg, job):
     """Outermost border, tile outline and what each tile may fill -> job. Returns the box around the grid that all layers are cut to."""
-    with step(f"Loading outermost border ({os.path.basename(cfg.OCEAN_PATH)})"):
+    with step(f"Loading outermost border ({os.path.basename(cfg.BORDER_PATH)})"):
         clip_box = grid_clip_box(cfg, job.grid.total_bounds)
-        job.ocean_union = load_outline(cfg, cfg.OCEAN_PATH, clip_box)
+        job.border_union = load_outline(cfg, cfg.BORDER_PATH, clip_box)
         # Tile outline: the outermost border, grown outward by the bullnose depth d_c when the bullnose is on (its top edge then lies on the border).
         if cfg.BULLNOSE_ENABLED:
             _skirt_mm = bullnose_levels(cfg)[1]
-            job.outline_union = job.ocean_union.buffer(_skirt_mm * cfg.MM_TO_M, join_style=1)
+            job.outline_union = job.border_union.buffer(_skirt_mm * cfg.MM_TO_M, join_style=1)
             detail(f"Bullnose: grows {_skirt_mm:.2f} mm out from the outermost border (its top edge sits on the border)")
         else:
-            job.outline_union = job.ocean_union
-        job.areas = tile_areas(cfg, job.grid, job.ocean_union)
-        _left = unprinted_parts_mm2(cfg, job.grid, load_outline(cfg, cfg.OCEAN_PATH))
+            job.outline_union = job.border_union
+        job.areas = tile_areas(cfg, job.grid, job.border_union)
+        _left = unprinted_parts_mm2(cfg, job.grid, load_outline(cfg, cfg.BORDER_PATH))
         if _left:
             _sizes = ", ".join(f"{a:,.0f}" for a in _left[:5]) + (", ..." if len(_left) > 5 else "")
             warn(f"{len(_left)} part{'s' if len(_left) > 1 else ''} of the outermost border ({_sizes} mm2) in no grid cell: not printed. "
@@ -2567,7 +2567,7 @@ def _load_connectors(cfg, job):
     _, used, lone = bowtie_pockets(cfg, job.grid, keys)
     if lone:
         warn(f"{len(lone)} bow-tie connector{'s' if len(lone) > 1 else ''} in {os.path.basename(cfg.BOWTIES_PATH)} in fewer than two tiles: left out")
-    past = sum(not k.within(job.ocean_union) for k in used)
+    past = sum(not k.within(job.border_union) for k in used)
     if past:
         warn(f"{past} bow-tie connector{'s reach' if past > 1 else ' reaches'} past the outermost border: the pocket is open there")
     return used
@@ -2591,7 +2591,7 @@ def build_keys(cfg, job, record, rebuild=False):
         tell(event="tile", tag=KEYS, state="ok", text="up to date", warnings=[])
         return
     tell(event="tile", tag=KEYS, state="running", text="")
-    if job.ocean_union is None:
+    if job.border_union is None:
         _load_outline(cfg, job)
     path = output_path(cfg, KEYS)
     check_replaceable(path)
@@ -2702,7 +2702,7 @@ def layout_shapes(cfg):
 def _make_layout(cfg, job):
     """-> (status, tag, text, warnings, details), as for a tile."""
     t0, warns, details = time.time(), [], []
-    if job.ocean_union is None:
+    if job.border_union is None:
         _load_outline(cfg, job)
     if not job.mount_points:
         _load_holes(cfg, job)
@@ -2782,7 +2782,7 @@ def build(cfg, rebuild=False, tiles=None):
     wanted = list(job.grid.index) if tiles is None else pick_tiles(job, tiles)
     info(f"{Path(__file__).name}: {cfg.CONFIG_PATH.name} -> {os.path.basename(cfg.OUTPUT_FOLDER)}"
          + ("  (verbose)" if cfg.VERBOSE else ""))
-    _w_mm, _h_mm = (v * 1000.0 / cfg.SCALE for v in map_extent_m(cfg.OCEAN_PATH, cfg.CRS))
+    _w_mm, _h_mm = (v * 1000.0 / cfg.SCALE for v in map_extent_m(cfg.BORDER_PATH, cfg.CRS))
     info(f"Map: {crs_label(cfg.CRS)}, scale 1 : {cfg.SCALE:,.0f}" + (f" (from PRINT_SIZE_MM, {cfg.PRINT_SIZE_AXIS})" if cfg.SCALE_FROM_SIZE else " (fixed SCALE)")
          + f"; outermost border {_w_mm:,.0f} x {_h_mm:,.0f} mm")
     if (with_layout or with_keys) and not wanted:                                       # needs no more than the outlines, and no layer of the tiles
@@ -2948,9 +2948,9 @@ def build(cfg, rebuild=False, tiles=None):
     gc.collect()
     # ---- minimum bounding rectangles (as built: borders cut to the tile grid), for fitting a backer board ----
     with step("Measuring backer board"):
-        _ocean_raw = _grid_part(cfg, job, cfg.OCEAN_PATH)
-    report_min_bounding_rect(cfg, "ocean_border", _ocean_raw)
-    del _ocean_raw
+        _border_raw = _grid_part(cfg, job, cfg.BORDER_PATH)
+    report_min_bounding_rect(cfg, "outer_border", _border_raw)
+    del _border_raw
 
 
     if cfg.MARKS_ENABLED:

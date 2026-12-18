@@ -55,9 +55,9 @@ Before you delete anything in there, look whether another project's `SOURCES.md`
 
 `prep_inputs` with `--status` only says which stages are out of date.
 
-No ocean border (the outline of the map) or tile grid yet? Two prep stages make them: a smooth line around the land, and a first grid along latitudes
-and longitudes that fits the target printer, to be refined in QGIS. New projects made in the app have both; by hand, copy `[ocean_border]` and `[tile_grid]` from
-`configs/prep_optional.toml` and set `OCEAN_PATH` and `GRID_PATH` to their results.
+No outermost border (the outline of the map) or tile grid yet? Two prep stages make them: a smooth line around the land, and a first grid along latitudes
+and longitudes that fits the target printer, to be refined in QGIS. New projects made in the app have both; by hand, copy `[outer_border]` and `[tile_grid]` from
+`configs/prep_optional.toml` and set `BORDER_PATH` and `GRID_PATH` to their results.
 
 To join the tiles, the `[bowties]` stage places bow-tie connectors along the edges they share; the tiler cuts the pockets into their backs and writes a file with the keys to print.
 

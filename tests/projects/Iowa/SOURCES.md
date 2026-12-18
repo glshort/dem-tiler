@@ -17,7 +17,7 @@ common), followed by `- key: value` lines:
 - page: https://www.census.gov/geographies/mapping-files/time-series/geo/cartographic-boundary.html
 - downloaded: 2026-12-14
 - what: US Census Bureau cartographic boundary file: states, 1:500,000, 2023
-- used by: LAND_SOURCE, with LAND_WHERE = "STUSPS = 'IA'"; the ocean border is its outline (OCEAN_MARGIN_MM = 0)
+- used by: LAND_SOURCE, with LAND_WHERE = "STUSPS = 'IA'"; the outermost border is its outline (BORDER_MARGIN_MM = 0)
 - licence: public domain (US government)
 - size: 3249332
 - sha256: 4a9b4f5cf993cd23738ac49b58fbb556f1f097fcf5e404a9dc10348dd41f7432

@@ -89,8 +89,8 @@ def test_new_project_works_with_the_core(tmp_path):
     make_project(tmp_path / "map")
     for key, value in (("CRS", 3338), ("PRINT_SIZE_MM", 80.0)):
         p.set(key, value)
-    p.remove_stage("ocean_border")
-    p.set("OCEAN_PATH", p.to_setting(tmp_path / "map" / "ocean_border.gpkg"))
+    p.remove_stage("outer_border")
+    p.set("BORDER_PATH", p.to_setting(tmp_path / "map" / "outer_border.gpkg"))
     p.set("LAND_SOURCE", "../map/land_source.gpkg", "prep")
     p.set("DEM_SOURCES", ["../map/dem_source.tif"], "prep")
     p.save()
@@ -246,7 +246,7 @@ def test_add_and_remove_stages(tmp_path):
     for f in ("project.toml", "prep.toml"):
         (tmp_path / f).write_bytes((EXAMPLES / "Alaska" / f).read_bytes().replace(b"\r\n", b"\n"))
     p = Project(tmp_path)                                            # Alaska may be using these two or not: start with its own files
-    for stage, own in (("ocean_border", "ocean_border.gpkg"), ("tile_grid", "alaska_tiles.gpkg")):
+    for stage, own in (("outer_border", "outer_border.gpkg"), ("tile_grid", "alaska_tiles.gpkg")):
         if p.has_stage(stage):
             p.remove_stage(stage)
         p.set(STAGE_RESULTS[stage][0], own)
@@ -269,14 +269,14 @@ def test_add_and_remove_stages(tmp_path):
     for stage in in_use:
         p.remove_stage(stage)
     assert "stages 4 and 5" not in p._doc["prep"].as_string()
-    for stage in ("layout_border", "mount_points", "bowties", "tile_grid", "water", "forest", "ocean_border", "unmapped", "ice", "crops", "all_veg"):
+    for stage in ("layout_border", "mount_points", "bowties", "tile_grid", "water", "forest", "outer_border", "unmapped", "ice", "crops", "all_veg"):
         p.add_stage(stage)
     p.save()
     with open(tmp_path / "prep.toml", "rb") as fh:
         saved = tomllib.load(fh)
-    assert list(saved) == ["general", "ocean_border", "land_mask", "unmapped", "dem", "all_veg", "forest", "crops", "ice", "water", "tile_grid", "bowties",
+    assert list(saved) == ["general", "outer_border", "land_mask", "unmapped", "dem", "all_veg", "forest", "crops", "ice", "water", "tile_grid", "bowties",
                            "mount_points", "layout_border"]
-    assert p.get("OCEAN_PATH") == "ocean_border.gpkg" and not p.tiler_uses("ocean_border")       # their own file stays until asked
+    assert p.get("BORDER_PATH") == "outer_border.gpkg" and not p.tiler_uses("outer_border")       # their own file stays until asked
     assert saved["water"]["WATER_SOURCE"] == "" and p.get("SURFACE_WATER_PATH") == "interim/water_mask.gpkg"
     p.set("SURFACE_ICE_PATH", "my_ice.gpkg")                         # someone's own file: not touched
     assert p.tiler_uses("ice") is False
@@ -439,8 +439,8 @@ def test_queue_runs_side_by_side_in_the_right_order(queue):
     tab.wait(lambda: tab.running)
     assert tab.going() == {"print"} and tab.items["dem"].text(1) == "Queued pending Print and printer, Outermost border, Land mask, Unmapped land, Collect source DEMs"
     tab.end("print")
-    assert tab.going() == {"ocean_border"}
-    tab.end("ocean_border")
+    assert tab.going() == {"outer_border"}
+    tab.end("outer_border")
     assert tab.going() == {"land_mask", "tile_grid", "layout_border"}
     tab.end("layout_border")
     tab.window_.app_tab.stages.setValue(3)
@@ -461,7 +461,7 @@ def test_an_error_only_stops_what_depends_on_it(queue):
     tab = queue
     tab.run()
     tab.wait(lambda: tab.running)
-    for name in ("print", "ocean_border", "land_mask"):
+    for name in ("print", "outer_border", "land_mask"):
         tab.end(name)
     tab.end("unmapped", ok=False)
     assert "dem" not in tab._queue and tab.going() == {"tile_grid", "ice", "water", "layout_border"} and "DEM is left out" in tab.log.toPlainText()
@@ -526,7 +526,7 @@ def test_a_stage_others_are_reading(queue):
     answer(1)                                                        # let them finish
     tab.run("land_mask")
     assert tab.going() == {"forest", "ice"} and set(tab._queue) == {"water", "land_mask"}
-    assert tab.items["dem"].text(1) == "Out of date with the new Land mask" and tab.items["ocean_border"].text(1) == "Current"
+    assert tab.items["dem"].text(1) == "Out of date with the new Land mask" and tab.items["outer_border"].text(1) == "Current"
     tab.end("ice")
     assert tab.going() == {"forest"} and tab.items["ice"].text(1) == "Out of date with the new Land mask"      # water has to wait, too
     tab.end("forest")
@@ -689,7 +689,7 @@ def test_prep_of_a_new_project(window, app, tmp_path):
         window.project.set(key, value)
     assert window.save()
     wait()
-    assert tab.items["ocean_border"].text(1) == "LAND_SOURCE is not set in the prep config" and tab.note.isHidden()
+    assert tab.items["outer_border"].text(1) == "LAND_SOURCE is not set in the prep config" and tab.note.isHidden()
     assert tab.items["tile_grid"].text(1) == "Waiting for Outermost border"
 
     (window.project.folder / "prep.toml").unlink()
@@ -703,17 +703,17 @@ def test_prep_of_a_new_project(window, app, tmp_path):
 def test_border_and_grid_are_made_unless_given(window, prep_tab, tmp_path):
     """A project with its own files uses them; the stages can take over, and a refined grid stays when it gets out of date."""
     tab, project = prep_tab, window.project
-    assert tab.items["ocean_border"].text(1) == tab.items["tile_grid"].text(1) == "Your own file"
+    assert tab.items["outer_border"].text(1) == tab.items["tile_grid"].text(1) == "Your own file"
     project.set("OVERHANG_PATH", "")
     select(tab, "tile_grid")
     assert tab.fields["GRID_PATH"].edit.text() == "tiles.gpkg"
     tab.fields["GRID_PATH"].edit.setText("")
     assert tab.items["tile_grid"].text(1) == "No file picked yet" and project.get("GRID_PATH") == ""
     tab.add_stage()
-    select(tab, "ocean_border")
+    select(tab, "outer_border")
     window.ask = lambda *a: True                                     # use the result instead of the own file
     tab.add_stage()
-    assert project.get("OCEAN_PATH") == "interim/ocean_border.gpkg" and project.get("GRID_PATH") == "interim/tile_grid.gpkg"
+    assert project.get("BORDER_PATH") == "interim/outer_border.gpkg" and project.get("GRID_PATH") == "interim/tile_grid.gpkg"
     window.ask = lambda *a: pytest.fail("unexpected question")
     tab.run()
     tab.wait(tab.idle)
@@ -754,12 +754,12 @@ def test_preview(window, prep_tab):
     """The map shows the files the tiler will use: some at the start, others once switched on, and again when a file changes."""
     tab, view, interim = prep_tab, prep_tab.preview, window.project.folder / "interim"
     tab.wait(lambda: not view.busy)
-    assert set(view.items) == {"ocean_border", "tile_grid"} and not view.boxes["land_mask"].isEnabled()       # the rest isn't made yet
+    assert set(view.items) == {"outer_border", "tile_grid"} and not view.boxes["land_mask"].isEnabled()       # the rest isn't made yet
     assert [(t.label, t.fits) for t in view.grid.tiles] == [("1", True), ("2", True), ("3", True), ("4", True)]
-    assert view.items["ocean_border"].boundingRect().width() == pytest.approx(40_000, rel=0.01)
+    assert view.items["outer_border"].boundingRect().width() == pytest.approx(40_000, rel=0.01)
     tab.run()
     tab.wait(lambda: tab.idle() and not view.busy)
-    assert set(view.items) == {"ocean_border", "tile_grid", "land_mask"} and view.note.isHidden()
+    assert set(view.items) == {"outer_border", "tile_grid", "land_mask"} and view.note.isHidden()
     land = view.items["land_mask"]
     assert land.boundingRect().center().y() == pytest.approx(-CENTRE[1], abs=200)         # north is up
     for name in ("dem", "water", "forest"):
@@ -969,7 +969,7 @@ def test_preview_follows_a_run(window, prep_tab):
     tab.wait(look)
     assert any(m.get("land_mask") == "running" and m.get("water") == "waiting" for m, _ in moments)
     assert any("land_mask" in shown and m.get("water") for m, shown in moments)       # back before the run is over
-    assert all({"ocean_border", "tile_grid"} <= shown for _, shown in moments) and {"land_mask", "ice", "water"} <= moments[-1][1]
+    assert all({"outer_border", "tile_grid"} <= shown for _, shown in moments) and {"land_mask", "ice", "water"} <= moments[-1][1]
 
     tab.run("water")
     tab.wait(lambda: view.making == {"water"})

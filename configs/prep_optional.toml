@@ -1,5 +1,5 @@
 # Optional prep stages: what the app puts into a project's prep.toml when one is added. Each block (heading and section) can also be
-# copied by hand; then set the matching path in project.toml too (OCEAN_PATH, GRID_PATH, UNMAPPED_PATH, ALL_VEG_PATH, CROPS_PATH, FOREST_PATH, SURFACE_ICE_PATH,
+# copied by hand; then set the matching path in project.toml too (BORDER_PATH, GRID_PATH, UNMAPPED_PATH, ALL_VEG_PATH, CROPS_PATH, FOREST_PATH, SURFACE_ICE_PATH,
 # SURFACE_WATER_PATH, MOUNT_POINTS_PATH,
 # OVERHANG_PATH).
 # Sizes ending in _MM and _MM2 are on the print, so they suit any map. In the water, vegetation and ice sections "" = worked out from NOZZLE_MM in
@@ -11,25 +11,25 @@
 # A smooth line around the land in LAND_SOURCE: buffered out and partly back in, so bays and straits are bridged, then simplified and rounded.
 # Where the land ends in a long straight border (as Alaska does along 141 W), the line runs exactly parallel to it, with sharp corners.
 # Far-off islands are left out. All sizes are millimetres on the print, so they suit any map. LAND_EDITS are not used here.
-# OCEAN_MARGIN_MM = 0: the border is the land's own outline (a state, a country without a coast; then LAND_SOURCE is the area itself, LAND_WHERE can
+# BORDER_MARGIN_MM = 0: the border is the land's own outline (a state, a country without a coast; then LAND_SOURCE is the area itself, LAND_WHERE can
 # pick it out of a bigger file). Only the settings after it marked "with margin 0" count then: on a coast, every
-# island would be a piece of its own without them. Leave out this section to use a border of your own (OCEAN_PATH in project.toml).
-# Output: interim/ocean_border.gpkg, interim/ocean_border_debug.gpkg (what was left out, the straight edges).
-[ocean_border]
-OCEAN_MARGIN_MM = 20.0             # from the coast to the border; 0 = the land's outline is the border
-# OCEAN_JOIN_ISLANDS_MM = 2.0      # only with margin 0: water up to twice this wide between islands or in a bay becomes part of the map (never land of
+# island would be a piece of its own without them. Leave out this section to use a border of your own (BORDER_PATH in project.toml).
+# Output: interim/outer_border.gpkg, interim/outer_border_debug.gpkg (what was left out, the straight edges).
+[outer_border]
+BORDER_MARGIN_MM = 20.0             # from the coast to the border; 0 = the land's outline is the border
+# BORDER_JOIN_ISLANDS_MM = 2.0      # only with margin 0: water up to twice this wide between islands or in a bay becomes part of the map (never land of
                                    # LAND_SOURCE that LAND_WHERE leaves out); omit = none
-# OCEAN_MIN_PART_MM2 = 25.0        # only with margin 0: leave out separate pieces smaller than this (mm2); omit = keep all
-# OCEAN_SEA_MM = 10.0              # only with margin 0: a strip of sea this wide along the coasts. It stops at neighbouring land (what LAND_WHERE leaves
-                                   # out, and OCEAN_NEIGHBOURS), and half way to it across a strait; omit = none
-# OCEAN_NEIGHBOURS = "countries.zip"        # only with a strip of sea: land polygons of the neighbouring countries, ...
-# OCEAN_NEIGHBOURS_WHERE = "ADM0_A3 <> 'USA'"   # ... without the map's own
-OCEAN_CLOSE_GAPS_MM = 55.0         # bays and straits up to twice this wide are bridged; 0 = none
-OCEAN_SMOOTH_MM = 5.0              # bends smaller than this are evened out; 0 = none
-OCEAN_SMOOTH_PASSES = 4            # corner rounding passes (Chaikin); each one doubles the number of points; 0 = none
-OCEAN_STRAIGHT_MIN_MM = 60.0       # follow straight land borders at least this long exactly; 0 = don't look for them
-OCEAN_MIN_PART_PERCENT = 5.0       # leave out separate pieces of the map with less than this share of the land; 0 = keep all
-OCEAN_EDITS = "ocean_border_edits.gpkg"   # your own changes, like LAND_EDITS
+# BORDER_MIN_PART_MM2 = 25.0        # only with margin 0: leave out separate pieces smaller than this (mm2); omit = keep all
+# BORDER_SEA_MM = 10.0              # only with margin 0: a strip of sea this wide along the coasts. It stops at neighbouring land (what LAND_WHERE leaves
+                                   # out, and BORDER_NEIGHBOURS), and half way to it across a strait; omit = none
+# BORDER_NEIGHBOURS = "countries.zip"        # only with a strip of sea: land polygons of the neighbouring countries, ...
+# BORDER_NEIGHBOURS_WHERE = "ADM0_A3 <> 'USA'"   # ... without the map's own
+BORDER_CLOSE_GAPS_MM = 55.0         # bays and straits up to twice this wide are bridged; 0 = none
+BORDER_SMOOTH_MM = 5.0              # bends smaller than this are evened out; 0 = none
+BORDER_SMOOTH_PASSES = 4            # corner rounding passes (Chaikin); each one doubles the number of points; 0 = none
+BORDER_STRAIGHT_MIN_MM = 60.0       # follow straight land borders at least this long exactly; 0 = don't look for them
+BORDER_MIN_PART_PERCENT = 5.0       # leave out separate pieces of the map with less than this share of the land; 0 = keep all
+BORDER_EDITS = "outer_border_edits.gpkg"   # your own changes, like LAND_EDITS
 
 
 # ---------------------------------------------------------------- stage 2: unmapped land (neighbouring land)

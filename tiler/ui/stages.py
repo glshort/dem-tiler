@@ -26,7 +26,7 @@ class Stage(NamedTuple):
     result: str                    # files in INTERIM_FOLDER
     changes: str                   # empty = none
     settings: tuple
-    after: tuple = ("ocean_border", "land_mask")   # stages whose results it reads
+    after: tuple = ("outer_border", "land_mask")   # stages whose results it reads
     optional: bool = True
     own: str = ""                  # setting in project.toml for a file of your own, used when the stage is not
     own_needed: bool = True        # the tiler can't do without
@@ -97,29 +97,29 @@ STAGES = (
            Setting("BAMBU_TEMPLATE_3MF", "Slicer template", "template", "A project saved in Bambu Studio; empty = the one that comes with this app for the "
                    "target printer", section="plate_fitting")),
           after=(), optional=False),
-    Stage("ocean_border", "Outermost border", "The outline of the whole map: a smooth line around the land polygons of the land mask, which bridges bays "
+    Stage("outer_border", "Outermost border", "The outline of the whole map: a smooth line around the land polygons of the land mask, which bridges bays "
           "and follows straight land borders exactly. You can change the result by hand. Sizes are on the print.",
-          "ocean_border.gpkg", "ocean_border_debug.gpkg",
-          (Setting("OCEAN_MARGIN_MM", "Distance from the coast", "number",
+          "outer_border.gpkg", "outer_border_debug.gpkg",
+          (Setting("BORDER_MARGIN_MM", "Distance from the coast", "number",
                    "None: the land's own outline is the border (a state, a country without a coast); of the settings below only those that start with Outline count then",
                    "mm", "none, the land's outline"),
-           Setting("OCEAN_JOIN_ISLANDS_MM", "Outline: join islands", "number", "Only without a distance from the coast: water up to twice this wide between "
+           Setting("BORDER_JOIN_ISLANDS_MM", "Outline: join islands", "number", "Only without a distance from the coast: water up to twice this wide between "
                    "islands, or in a bay, becomes part of the map. Neighbouring land in the same file never does", "mm", "none"),
-           Setting("OCEAN_MIN_PART_MM2", "Outline: smallest piece", "number", "Only without a distance from the coast: smaller separate pieces are left out",
+           Setting("BORDER_MIN_PART_MM2", "Outline: smallest piece", "number", "Only without a distance from the coast: smaller separate pieces are left out",
                    "mm²", "keep all"),
-           Setting("OCEAN_SEA_MM", "Outline: strip of sea", "number", "Only without a distance from the coast: sea this wide along the coasts. It stops at "
+           Setting("BORDER_SEA_MM", "Outline: strip of sea", "number", "Only without a distance from the coast: sea this wide along the coasts. It stops at "
                    "neighbouring land, and half way to it across a strait", "mm", "none"),
-           Setting("OCEAN_NEIGHBOURS", "Outline: neighbours", "vector", "Land polygons of the neighbouring countries, so the strip of sea stays off them. The "
+           Setting("BORDER_NEIGHBOURS", "Outline: neighbours", "vector", "Land polygons of the neighbouring countries, so the strip of sea stays off them. The "
                    "rest of the land polygons' own file counts anyway. Optional"),
-           _where("OCEAN_NEIGHBOURS", "SQL filter that leaves out the map's own country, e.g. ADM0_A3 <> 'USA'; empty = everything"),
-           Setting("OCEAN_CLOSE_GAPS_MM", "Bridge bays", "number", "Bays and straits up to twice this wide are bridged", "mm", "none"),
-           Setting("OCEAN_SMOOTH_MM", "Even out bends below", "number", "Smaller bends in the line disappear", "mm", "none"),
-           Setting("OCEAN_SMOOTH_PASSES", "Smoothing passes", "whole", "Each pass rounds the corners and doubles the points", "", "none", maximum=6),
-           Setting("OCEAN_STRAIGHT_MIN_MM", "Follow straight borders from", "number",
+           _where("BORDER_NEIGHBOURS", "SQL filter that leaves out the map's own country, e.g. ADM0_A3 <> 'USA'; empty = everything"),
+           Setting("BORDER_CLOSE_GAPS_MM", "Bridge bays", "number", "Bays and straits up to twice this wide are bridged", "mm", "none"),
+           Setting("BORDER_SMOOTH_MM", "Even out bends below", "number", "Smaller bends in the line disappear", "mm", "none"),
+           Setting("BORDER_SMOOTH_PASSES", "Smoothing passes", "whole", "Each pass rounds the corners and doubles the points", "", "none", maximum=6),
+           Setting("BORDER_STRAIGHT_MIN_MM", "Follow straight borders from", "number",
                    "Where the land ends in a straight line at least this long, the border runs exactly parallel to it, with sharp corners", "mm", "never"),
-           Setting("OCEAN_MIN_PART_PERCENT", "Leave out parts below", "number", "Far-off islands with less than this share of the land are left out",
+           Setting("BORDER_MIN_PART_PERCENT", "Leave out parts below", "number", "Far-off islands with less than this share of the land are left out",
                    "% of the land", "keep all", maximum=100),
-           _edits("OCEAN")), after=("print",), own="OCEAN_PATH", meant_to_be_edited=True),
+           _edits("BORDER")), after=("print",), own="BORDER_PATH", meant_to_be_edited=True),
     Stage("land_mask", "Land mask", "What is land and what is sea: the land polygons, clipped to the outermost border.",
           "land_mask.gpkg", "land_mask_debug.gpkg",
           (Setting("LAND_SOURCE", "Land polygons", "vector", "A coastline file, or the area itself for a map without a coast"),
@@ -127,7 +127,7 @@ STAGES = (
            Setting("LAND_MIN_ISLAND_KM2", "Smallest island", "number", "Smaller islands are dropped", "km²", "keep all"),
            Setting("LAND_FILL_HOLES_KM2", "Fill holes below", "number", "Smaller holes (lagoons, lakes) are filled", "km²", "none"),
            Setting("LAND_CLIP_PAD_KM", "Margin", "number", "Land is kept up to this far outside the outermost border", "km"),
-           _edits("LAND")), after=("ocean_border",), optional=False),
+           _edits("LAND")), after=("outer_border",), optional=False),
     Stage("unmapped", "Unmapped land", "Neighbouring land that is on the map but not its subject: real terrain in one plain colour. It is fitted "
           "to the land mask, which wins where the two overlap.",
           "unmapped_mask.gpkg", "unmapped_mask_debug.gpkg",
@@ -146,7 +146,7 @@ STAGES = (
           (Setting("DEM_KIND", "Kind", "dem_kind", "Automatic: bare ground where 30 m of trees would be more than 0.08 mm on the print at the default "
                    "exaggeration (x 2), i.e. at scales finer than 1 : 750,000; a surface model at coarser ones. Bare ground and surface: always that kind "
                    "first"),),
-          after=("ocean_border", "land_mask", "unmapped")),
+          after=("outer_border", "land_mask", "unmapped")),
     Stage("dem", "DEM", "The terrain: the height rasters on one grid, 0 m at sea, holes on land filled.",
           "dem.tif", "dem_debug.gpkg",
           (Setting("DEM_SOURCES", "Height rasters", "rasters",
@@ -156,7 +156,7 @@ STAGES = (
            Setting("DEM_RESAMPLING", "Resampling", "resampling", "Average is best when the source is finer than the print"),
            Setting("DEM_FILL_MAX_DIST_KM", "Fill holes up to", "number", "Holes are filled up to this far from the nearest data", "km"),
            Setting("DEM_FILL_SMOOTHING", "Smoothing passes", "whole", "Over the filled cells only; none leaves streaks in big holes", "", "none", maximum=100)),
-          after=("ocean_border", "land_mask", "unmapped", "dem_collect"), optional=False),
+          after=("outer_border", "land_mask", "unmapped", "dem_collect"), optional=False),
     Stage("cover_collect", "Collect land cover", "Finds land cover for the land on the map and downloads it, with the classes each layer needs: NLCD (30 m) "
           "for the lower 48 or Alaska, NRCan (30 m) for Canada, ESA WorldCover (10 m) anywhere else, or Esri's 10 m map; the most recent year unless you pick one. Used by All vegetation, Forest and Cropland when their "
           "land cover is left empty.",
@@ -165,13 +165,13 @@ STAGES = (
                    "NRCan in Canada), else ESA WorldCover. Esri's 10 m map only when picked here"),
            Setting("COVER_YEAR", "Year", "cover_year", "latest = the provider's most recent. "
                    + "; ".join(f"{k}: {', '.join(map(str, y))}" for k, y in cover_catalog.YEARS.items()))),
-          after=("ocean_border", "land_mask", "unmapped")),
+          after=("outer_border", "land_mask", "unmapped")),
     Stage("all_veg", "All vegetation", "Everything green, as smooth patches from a land cover raster. Forest is painted over it; it is painted over cropland.",
-          "all_veg_mask.gpkg", "all_veg_mask_debug.gpkg", _cover("ALL_VEG"), after=("ocean_border", "land_mask", "cover_collect")),
+          "all_veg_mask.gpkg", "all_veg_mask_debug.gpkg", _cover("ALL_VEG"), after=("outer_border", "land_mask", "cover_collect")),
     Stage("crops", "Cropland", "Fields as smooth patches from a land cover raster, painted under the other vegetation: leave the crop classes out of All vegetation.",
-          "crops_mask.gpkg", "crops_mask_debug.gpkg", _cover("CROPS"), after=("ocean_border", "land_mask", "cover_collect")),
+          "crops_mask.gpkg", "crops_mask_debug.gpkg", _cover("CROPS"), after=("outer_border", "land_mask", "cover_collect")),
     Stage("forest", "Forest", "Forest as smooth patches from a land cover raster, painted over the other vegetation.",
-          "forest_mask.gpkg", "forest_mask_debug.gpkg", _cover("FOREST"), after=("ocean_border", "land_mask", "cover_collect")),
+          "forest_mask.gpkg", "forest_mask_debug.gpkg", _cover("FOREST"), after=("outer_border", "land_mask", "cover_collect")),
     Stage("ice", "Glaciers", "Glacier outlines, clipped to the land mask.",
           "ice_mask.gpkg", "ice_mask_debug.gpkg",
           (Setting("ICE_SOURCE", "Glacier polygons", "vector"),
@@ -204,7 +204,7 @@ STAGES = (
           (Setting("GRID_TILE_MARGIN_MM", "Margin on the plate", "number", "Free space around a tile, on every side", "mm", "none"),
            Setting("GRID_JOIN_BELOW_PERCENT", "Join pieces below", "number", "Smaller pieces are joined to a neighbour where that still fits",
                    "% of a full tile", "never", maximum=100)),
-          after=("ocean_border",), own="GRID_PATH", meant_to_be_edited=True),
+          after=("outer_border",), own="GRID_PATH", meant_to_be_edited=True),
     Stage("bowties", "Bow-tie connectors", "Keys that join the tiles: each one sits in a pocket in the back of two tiles, in the middle of the edge they "
           "share; two in a long edge, a smaller one where it is short. The keys get a file of their own, next to the tiles. Move, add, resize or delete "
           "them in QGIS as you like: your version is kept.",
@@ -220,19 +220,19 @@ STAGES = (
            Setting("DOVETAIL_HEIGHT_CLEARANCE_MM", "Clearance in height", "number", "How much thinner the key is than the pocket is deep", "mm",
                    "none", default=0.2, section="dovetail"),
            Setting("BOWTIE_WALL_MM", "Least wall", "number", "Plastic between a pocket and the edge of the map, or a mounting hole", "mm", "none", default=3)),
-          after=("ocean_border", "tile_grid"), own="BOWTIES_PATH", own_needed=False, meant_to_be_edited=True),
+          after=("outer_border", "tile_grid"), own="BOWTIES_PATH", own_needed=False, meant_to_be_edited=True),
     Stage("mount_points", "Mounting holes", "Screw holes in the back of the tiles: one in each sharp corner, more only where a part would stick out far, clear "
           "of the connectors. Move, add or delete points in QGIS as you like: your version is kept. The size of the holes is set in the Generate tab.",
           "mount_points.gpkg", "",
           (Setting("MOUNT_EDGE_MM", "Distance from the edges", "number", "Where a tile is narrow or small, the holes come closer to its edges", "mm", default=30),
            Setting("MOUNT_OVERHANG_MM", "Biggest overhang", "number", "How far a part of a tile may stick out beyond its holes. Lower = more holes", "mm",
                    default=40)),
-          after=("ocean_border", "tile_grid", "bowties"), own="MOUNT_POINTS_PATH", own_needed=False, meant_to_be_edited=True),
+          after=("outer_border", "tile_grid", "bowties"), own="MOUNT_POINTS_PATH", own_needed=False, meant_to_be_edited=True),
     Stage("layout_border", "Layout border", "The outermost border, moved inward: the outline of the layout templates, flat sheets that show where the tiles and "
           "their screws go on the wall. They are built in the Generate tab (Layout, in the list of tiles).", "layout_border.gpkg", "",
           (Setting("LAYOUT_SETBACK_MM", "Setback", "number", "Distance from the outermost border, on the print: how far the layout stays behind the edge of the tiles",
                    "mm", "none", default=5),),
-          after=("ocean_border",), own="OVERHANG_PATH", own_needed=False),
+          after=("outer_border",), own="OVERHANG_PATH", own_needed=False),
 )
 BY_NAME = {s.name: s for s in STAGES}
 BEFORE = {}                        # {stage: every stage that has to be ready first, directly or through another one}

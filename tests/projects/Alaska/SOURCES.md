@@ -26,7 +26,7 @@ common), followed by `- key: value` lines:
 - page: https://arcgis.dnr.alaska.gov/arcgis/rest/services/OpenData/Physical_AlaskaCoast/MapServer/0
 - downloaded: 2026-12-01
 - what: Alaska DNR coastline, "Alaska excluding small islands 1:63,360" (polygons)
-- used by: LAND_SOURCE, and through it the ocean border
+- used by: LAND_SOURCE, and through it the outermost border
 - manual: the map service has no file to download
 - note: export layer 0 of the service as a shapefile of this name (in QGIS: Layer > Add ArcGIS REST Server Layer, then Export); the .xml and .cpg files that were saved with ours aren't needed
 
