@@ -25,7 +25,8 @@ def default_folder():
 
 
 class LoginRow(QWidget):
-    """One account: user name, password, Save, Check, Remove. The password is never shown again once stored, nor written anywhere but the keychain."""
+    """One account: a token (if the account has them), and user name and password; each with Save and Remove, the password with Check.
+    Neither is shown again once stored, nor written anywhere but the keychain."""
     changed = Signal()                                              # stored or removed: what can be downloaded is not the same
     checked = Signal(object, str)                                   # from the checking thread: (True / False / None, text)
 
@@ -42,28 +43,80 @@ class LoginRow(QWidget):
         for field in (self.user, self.password):
             field.textChanged.connect(lambda: self.check_button.setEnabled(
                 not self._busy and bool((self.user.text() and self.password.text()) or accounts.stored(self.account))))
+        self.token = QLineEdit(placeholderText="paste a token here", echoMode=QLineEdit.EchoMode.Password)
+        self.save_token_button, self.remove_token_button = QPushButton("Save"), QPushButton("Remove")
+        self.save_token_button.clicked.connect(self.save_token)
+        self.remove_token_button.clicked.connect(self.remove_token)
+        self.token.returnPressed.connect(self.save_token)
+        self.token_state = QLabel()
+        self.token_state.setWordWrap(True)
         self.state = QLabel()
         self.state.setWordWrap(True)
-        title = QLabel(f"<b>{html.escape(account.name)}</b> &nbsp;<a href='{account.signup}'>Make an account</a>")
+        links = [f"<a href='{account.signup}'>Make an account</a>"] + ([f"<a href='{account.token_page}'>Make a token</a>"] if account.token_page else [])
+        title = QLabel(f"<b>{html.escape(account.name)}</b> &nbsp;" + " &nbsp;".join(links))
         title.setOpenExternalLinks(True)
         note = QLabel(account.note)
         note.setWordWrap(True)
-        fields = QHBoxLayout()
+        form = QFormLayout()
+        form.setContentsMargins(0, 0, 0, 0)
+        if account.token_hosts:
+            line = QHBoxLayout()
+            line.addWidget(self.token, 1)
+            for w in (self.save_token_button, self.remove_token_button):
+                line.addWidget(w)
+            form.addRow("Token", line)
+            form.addRow("", self.token_state)
+        line = QHBoxLayout()
         for w in (self.user, self.password):
-            fields.addWidget(w, 1)
+            line.addWidget(w, 1)
         for w in (self.save_button, self.check_button, self.remove_button):
-            fields.addWidget(w)
+            line.addWidget(w)
+        form.addRow("Or a login", line)
+        form.addRow("", self.state)
         rows = QVBoxLayout(self)
         rows.setContentsMargins(0, 6, 0, 0)
         for w in (title, note):
             rows.addWidget(w)
-        rows.addLayout(fields)
-        rows.addWidget(self.state)
+        rows.addLayout(form)
         self.checked.connect(self._show_check)
         self._busy = False
         self.show_state()
 
+    def show_token_state(self):
+        found = accounts.token(self.account)
+        self.remove_token_button.setEnabled(bool(found))
+        if not found:
+            self.token_state.setText("None stored.")
+            return
+        facts, state = accounts.token_facts(found), accounts.token_state(found)
+        when = facts["expires"].astimezone().strftime("%Y-%m-%d") if facts["expires"] else None
+        who = f" for {facts['user']}" if facts["user"] else ""
+        self.token_state.setText(
+            {"expired": f"Stored{who}, but it ran out on {when}: make a new one" + (". Until then the login below is used." if accounts.stored(self.account) else "."),
+             "soon": f"Stored{who}. It runs out on {when}: make a new one soon.",
+             "valid": f"Stored{who}" + (f", runs out on {when}." if when else ".") + " It is used before the login."}[state])
+
+    def save_token(self):
+        try:
+            accounts.store_token(self.account, self.token.text())
+        except accounts.NotAToken as e:
+            self.window_.error("Nothing stored", str(e)[0].upper() + str(e)[1:])
+            return
+        except accounts.NoKeychain as e:
+            self.window_.error("The token can't be stored", str(e))
+            return
+        self.token.clear()
+        self.changed.emit()
+        self.show_state()
+
+    def remove_token(self):
+        accounts.remove_token(self.account)
+        self.token.clear()
+        self.changed.emit()
+        self.show_state()
+
     def show_state(self, text=None):
+        self.show_token_state()
         found = accounts.stored(self.account)
         where = accounts.where(self.account) if found else None
         if found and not self.user.hasFocus() and not self.password.text():
@@ -71,7 +124,8 @@ class LoginRow(QWidget):
         self.remove_button.setEnabled(where == "keychain")
         self.check_button.setEnabled(not self._busy and bool(found or (self.user.text() and self.password.text())))
         self.state.setText(text or ({"keychain": "Stored in this computer's keychain.", "netrc": "Taken from your .netrc file."}.get(where)
-                                    or "Not stored: files that need it have to be downloaded by hand."))
+                                    or ("Not stored." if accounts.valid_token(self.account)
+                                        else "Not stored: without a token or a login, files that need one have to be downloaded by hand.")))
 
     def save(self):
         user, password = self.user.text().strip(), self.password.text()

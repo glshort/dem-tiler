@@ -1505,3 +1505,25 @@ def test_logins_in_app_settings(window, monkeypatch):
     assert accounts.stored(accounts.ACCOUNTS["earthdata"]) is None and "Not stored" in row.state.text() and row.user.text() == ""
     row.save()                                                       # nothing typed in
     assert window.errors and accounts.stored(accounts.ACCOUNTS["earthdata"]) is None
+
+
+def test_token_in_app_settings(window):
+    """Stored and shown with its date; something that isn't a token is refused; removed again."""
+    import base64
+    import json
+    from tiler.core import accounts
+
+    def part(d):
+        return base64.urlsafe_b64encode(json.dumps(d).encode()).decode().rstrip("=")
+    token = f"{part({'typ': 'JWT'})}.{part({'uid': 'someone', 'exp': int(time.time()) + 40 * 86400})}.c2ln"
+    row = window.app_tab.logins["earthdata"]
+    assert row.token_state.text() == "None stored." and not row.remove_token_button.isEnabled()
+    row.token.setText("not a token")
+    row.save_token()
+    assert window.errors and accounts.token(accounts.ACCOUNTS["earthdata"]) is None
+    row.token.setText(token)
+    row.save_token()
+    assert accounts.token(accounts.ACCOUNTS["earthdata"]) == token and row.token.text() == ""
+    assert "for someone" in row.token_state.text() and "runs out on" in row.token_state.text() and row.state.text() == "Not stored."
+    row.remove_token()
+    assert accounts.token(accounts.ACCOUNTS["earthdata"]) is None and row.token_state.text() == "None stored."

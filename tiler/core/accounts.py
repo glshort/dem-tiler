@@ -1,13 +1,20 @@
 """Logins for sources that need an account (NASA Earthdata, ...), so that their files download like any other.
 
-Kept in the system's own keychain (Windows Credential Manager, macOS Keychain, the Secret Service on Linux) through `keyring`, never in a project,
-in SOURCES.md or in the app's settings. Without a stored one, a ~/.netrc (Windows: ~/_netrc too) entry for the account's sign-in host is used,
-the way NASA's own instructions set one up.
+Two kinds, either or both: a user name and password, or a token the account hands out (Earthdata: "Generate Token" in the profile; it runs
+out after a few months). A token is used while it is valid, the password otherwise.
 
-A password goes only to its account's own sign-in host, over https: a data server sends the download there (Earthdata Login's OAuth redirect),
-the sign-in host sends it back with a code, and the data server hands out a cookie for the rest of the run.
+Both are kept in the system's own keychain (Windows Credential Manager, macOS Keychain, the Secret Service on Linux) through `keyring`, never in a
+project, in SOURCES.md or in the app's settings. Without a stored password, a ~/.netrc (Windows: ~/_netrc too) entry for the account's sign-in
+host is used, the way NASA's own instructions set one up.
+
+Where they go, over https only, decided again at every hop of a redirect (a header is never carried on to the next host):
+- the password only to the account's own sign-in host: a data server sends the download there (Earthdata Login's OAuth redirect), the sign-in
+  host sends it back with a code, and the data server hands out a cookie for the rest of the run;
+- the token to the account's own hosts (`token_hosts`: Earthdata and the data centres that use it), never to anyone else, such as the storage a
+  data centre sends the bytes from.
 A SOURCES.md entry belongs to an account if its `login:` names it (`- login: NASA Earthdata`)."""
 import base64
+import datetime
 import json
 import netrc
 import os
@@ -19,10 +26,13 @@ from dataclasses import dataclass
 from http.cookiejar import CookieJar
 from pathlib import Path
 
-SERVICE = "DEM-Tiler"                       # the keychain entry's service name; its user name is the account's key
-STAND_IN = "DEM_TILER_LOGIN_HOST"           # tests: an address on this computer that stands in for every sign-in host (http allowed only then)
+SERVICE = "DEM-Tiler"                       # the keychain entries' service name; user names: the account's key, and key + TOKEN
+TOKEN = ".token"
+STAND_IN = "DEM_TILER_LOGIN_HOST"           # tests: an address on this computer that stands in for every sign-in host (http allowed only then);
+                                            # any host on this computer then also counts as one of the account's own, for tokens
 REMEMBER_S = 2.0                            # stored() is asked for every file shown: the keychain is read at most this often
 CHECK_TIMEOUT_S = 30
+SOON_DAYS = 14                              # a token running out within this many days is pointed out
 
 
 @dataclass(frozen=True)
@@ -30,21 +40,28 @@ class Account:
     key: str                                # in the keychain
     name: str                               # on screen
     host: str                               # where the user name and password may go
-    signup: str                             # where to make one
+    signup: str                             # where to make an account
     check: str                              # path on the host that answers 200 to a good login, 401 to a bad one
     words: tuple                            # a `login:` in SOURCES.md that contains one of these (any case) is this account
+    token_hosts: tuple = ()                 # hosts a token may go to: a name, or ".name" for it and everything below it
+    token_page: str = ""                    # where to make a token
     note: str = ""                          # shown with it in the app
 
 
 ACCOUNTS = {a.key: a for a in (
     Account("earthdata", "NASA Earthdata", "urs.earthdata.nasa.gov", "https://urs.earthdata.nasa.gov/users/new", "/api/users/tokens",
-            ("earthdata",), "Free. Used for NSIDC data: GIMP, BedMachine, glacier inventories. "
-                            "Some data centres ask once, in a browser, to be allowed to use your login."),
+            ("earthdata",), (".earthdata.nasa.gov", ".earthdatacloud.nasa.gov", ".nsidc.org"), "https://urs.earthdata.nasa.gov/profile",
+            "Free. Used for NSIDC data: GIMP, BedMachine, glacier inventories. Either a token (Profile, Generate Token; it runs out after a few "
+            "months) or your user name and password. Some data centres ask once, in a browser, to be allowed to use your account."),
 )}
 
 
 class NoKeychain(Exception):
     """This system has no keychain that keyring can use; the text says what to do instead."""
+
+
+class NotAToken(ValueError):
+    pass
 
 
 def of(login):
@@ -60,12 +77,51 @@ def base(account):
 
 def _is_sign_in(account, url):
     here, there = urllib.parse.urlsplit(base(account)), urllib.parse.urlsplit(url)
-    return (there.scheme, there.netloc.lower()) == (here.scheme, here.netloc.lower()) and (here.scheme == "https" or os.environ.get(STAND_IN))
+    return (there.scheme, there.netloc.lower()) == (here.scheme, here.netloc.lower()) and (here.scheme == "https" or bool(os.environ.get(STAND_IN)))
 
 
 def goes_to_sign_in(account, url):
     """Did a download end up at the sign-in page instead of the file?"""
-    return bool(_is_sign_in(account, url))
+    return _is_sign_in(account, url)
+
+
+def token_may_go(account, url):
+    """May the account's token be sent with a request to this address?"""
+    there = urllib.parse.urlsplit(url)
+    host = (there.hostname or "").lower()
+    if os.environ.get(STAND_IN) and host in ("127.0.0.1", "localhost"):
+        return True
+    return there.scheme == "https" and any(host == h.lstrip(".") or (h.startswith(".") and host.endswith(h)) for h in account.token_hosts)
+
+
+# ---------------------------------------------------------------- tokens
+def token_facts(token):
+    """{'user': ..., 'expires': datetime (UTC) or None} from the token itself (a JWT: its middle part is JSON). NotAToken if it isn't one."""
+    parts = token.strip().split(".")
+    if len(parts) != 3 or not all(parts):
+        raise NotAToken("this is not a token: it should be one long line of three parts with dots between them")
+    try:
+        body = json.loads(base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4)))
+    except (ValueError, TypeError):
+        raise NotAToken("this is not a token: its middle part can't be read")
+    if not isinstance(body, dict):
+        raise NotAToken("this is not a token: its middle part can't be read")
+    exp = body.get("exp")
+    expires = datetime.datetime.fromtimestamp(exp, datetime.timezone.utc) if isinstance(exp, (int, float)) else None
+    return {"user": body.get("uid") or body.get("sub") or "", "expires": expires}
+
+
+def _now():
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def token_state(token):
+    """'valid', 'soon' (within SOON_DAYS) or 'expired'."""
+    expires = token_facts(token)["expires"]
+    if expires is None:
+        return "valid"
+    left = expires - _now()
+    return "expired" if left.total_seconds() <= 0 else "soon" if left.days < SOON_DAYS else "valid"
 
 
 # ---------------------------------------------------------------- the keychain
@@ -84,29 +140,58 @@ def forget_remembered():
     _remembered.clear()
 
 
-def stored(account):
-    """(user, password), or None. From the keychain, else from .netrc."""
+def _remember(key, read):
     now = time.monotonic()
-    if account.key in _remembered and now - _remembered[account.key][0] < REMEMBER_S:
-        return _remembered[account.key][1]
-    found = _from_keychain(account) or _from_netrc(account)
-    _remembered[account.key] = now, found
+    if key in _remembered and now - _remembered[key][0] < REMEMBER_S:
+        return _remembered[key][1]
+    found = read()
+    _remembered[key] = now, found
     return found
 
 
+def stored(account):
+    """(user, password), or None. From the keychain, else from .netrc."""
+    return _remember(account.key, lambda: _from_keychain(account) or _from_netrc(account))
+
+
+def token(account):
+    """The stored token, valid or not; None if there is none."""
+    def read():
+        found = _keychain_get(account.key + TOKEN)
+        try:
+            return found if found and token_facts(found) else None
+        except NotAToken:
+            return None
+    return _remember(account.key + TOKEN, read)
+
+
+def valid_token(account):
+    found = token(account)
+    return found if found and token_state(found) != "expired" else None
+
+
+def usable(account):
+    """Can files of this account be downloaded now?"""
+    return bool(valid_token(account) or stored(account))
+
+
 def where(account):
-    """'keychain', 'netrc' or None."""
+    """'keychain', 'netrc' or None: where the user name and password come from."""
     return "keychain" if _from_keychain(account) else "netrc" if _from_netrc(account) else None
 
 
-def _from_keychain(account):
+def _keychain_get(name):
     keyring = _keyring()
     if keyring is None:
         return None
     try:
-        text = keyring.get_password(SERVICE, account.key)
+        return keyring.get_password(SERVICE, name)
     except Exception:                       # no usable keychain on this system (keyring's own errors, D-Bus, ...)
         return None
+
+
+def _from_keychain(account):
+    text = _keychain_get(account.key)
     try:
         found = json.loads(text) if text else None
         return (found["user"], found["password"]) if found and found.get("user") and found.get("password") else None
@@ -132,29 +217,50 @@ def _from_netrc(account):
     return None
 
 
-def store(account, user, password):
+def _keychain_set(account, name, text):
     keyring = _keyring()
     if keyring is None:
         raise NoKeychain("the keyring package is not installed (pip install -r requirements.txt)")
     try:
-        keyring.set_password(SERVICE, account.key, json.dumps({"user": user, "password": password}))
+        keyring.set_password(SERVICE, name, text)
     except Exception as e:
-        raise NoKeychain(f"this system's keychain can't be used ({e}). A ~/.netrc entry for {account.host} works instead")
+        raise NoKeychain(f"this system's keychain can't be used ({e})"
+                         + (f". A ~/.netrc entry for {account.host} works instead of a stored password" if name == account.key else ""))
     forget_remembered()
 
 
-def remove(account):
-    """From the keychain only: a .netrc is the user's own file."""
+def _keychain_remove(name):
     keyring = _keyring()
     if keyring is not None:
         try:
-            keyring.delete_password(SERVICE, account.key)
+            keyring.delete_password(SERVICE, name)
         except Exception:                   # wasn't there
             pass
     forget_remembered()
 
 
-# ---------------------------------------------------------------- using it
+def store(account, user, password):
+    _keychain_set(account, account.key, json.dumps({"user": user, "password": password}))
+
+
+def remove(account):
+    """The password, from the keychain only: a .netrc is the user's own file."""
+    _keychain_remove(account.key)
+
+
+def store_token(account, text):
+    """NotAToken if it isn't one, or has run out already."""
+    text = text.strip()
+    if token_state(text) == "expired":
+        raise NotAToken("this token has run out already: make a new one")
+    _keychain_set(account, account.key + TOKEN, text)
+
+
+def remove_token(account):
+    _keychain_remove(account.key + TOKEN)
+
+
+# ---------------------------------------------------------------- using them
 def _basic(user, password):
     return "Basic " + base64.b64encode(f"{user}:{password}".encode("utf-8")).decode("ascii")
 
@@ -175,25 +281,32 @@ def check(account, user, password, context=None):
         return None, f"it could not be checked: {getattr(e, 'reason', None) or e}"
 
 
-class _SignIn(urllib.request.HTTPRedirectHandler):
-    """Puts the login on a request only when a redirect leads to the account's sign-in host. Never on the first request, never elsewhere:
-    the header is not carried on to the next redirect (add_unredirected_header)."""
+class _Credentials(urllib.request.BaseHandler):
+    """Before every request, the first and each redirect: the token where it may go, else the password if it is the sign-in host, else nothing.
+    Put on as an unredirected header, so it never travels on by itself."""
+    handler_order = 900                     # after the cookies are put on
 
-    def __init__(self, account, user, password):
+    def __init__(self, account, login, token):
         super().__init__()
-        self.account, self.header = account, _basic(user, password)
+        self.account, self.login, self.token = account, login, token
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        new = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if new is not None and _is_sign_in(self.account, new.full_url):
-            new.add_unredirected_header("Authorization", self.header)
-        return new
+    def http_request(self, req):
+        if self.token and token_may_go(self.account, req.full_url):
+            req.add_unredirected_header("Authorization", f"Bearer {self.token}")
+        elif self.login and _is_sign_in(self.account, req.full_url):
+            req.add_unredirected_header("Authorization", _basic(*self.login))
+        return req
+
+    https_request = http_request
 
 
 def opener(account, context=None):
-    """An opener that signs in to this account when a server asks for it, with cookies kept for the whole run; None without a stored login."""
-    login = stored(account)
-    if login is None:
+    """An opener that uses the account's token or login where a server asks for one, with cookies kept for the whole run; None without either.
+    .uses: 'token' or 'login'."""
+    found_token, login = valid_token(account), stored(account)
+    if not found_token and not login:
         return None
-    return urllib.request.build_opener(urllib.request.HTTPCookieProcessor(CookieJar()), urllib.request.HTTPSHandler(context=context),
-                                       _SignIn(account, *login))
+    out = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(CookieJar()), urllib.request.HTTPSHandler(context=context),
+                                      _Credentials(account, login, found_token))
+    out.uses = "token" if found_token else "login"
+    return out

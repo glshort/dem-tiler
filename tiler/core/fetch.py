@@ -88,7 +88,11 @@ class File:
         if login := self.get("login"):
             account = self.account
             if account and self.info.get("url"):
-                return "" if accounts.stored(account) else f"a {account.name} login is needed: store yours in App settings, Logins"
+                if accounts.usable(account):
+                    return ""
+                if accounts.token(account):
+                    return f"the stored {account.name} token has run out: store a new one in App settings, Logins"
+                return f"a {account.name} token or login is needed: store yours in App settings, Logins"
             return f"an account is needed ({login})"
         return self.get("manual") or ("" if self.info.get("url") or self.info.get("service") else "there is no direct download")
 
@@ -332,8 +336,8 @@ def instructions(root, ds, failed=False):
                      + (f" (and {len(links) - 1} more, listed in {LIST})" if len(links) > 1 else ""))
     if first.get("login"):
         steps.append(f"Sign in there: {first.get('login')}")
-        if first.account and first.info.get("url") and not accounts.stored(first.account):
-            steps.append(f"Or store your {first.account.name} login in App settings (Logins): then the stage downloads it itself")
+        if first.account and first.info.get("url") and not accounts.usable(first.account):
+            steps.append(f"Or store a {first.account.name} token or login in App settings (Logins): then the stage downloads it itself")
     if first.get("what"):
         steps.append(f"Download: {first.get('what')}")
     if files:
@@ -672,14 +676,13 @@ class Fetch:
             if f.account.key not in self.openers:
                 self.openers[f.account.key] = accounts.opener(f.account, self.context)
             if self.openers[f.account.key] is None:
-                raise Failed(f"a {f.account.name} login is needed: store yours in App settings, Logins")
+                raise Failed(f"a {f.account.name} token or login is needed: store yours in App settings, Logins")
             return self.openers[f.account.key]
 
-    @staticmethod
-    def _turned_down(f, how):
-        a = f.account
-        return (f"{a.name} did not let the download through ({how}). Check the login in App settings (Logins); some data centres also ask once, "
-                f"in a browser, to be allowed to use it: open the file's address there and sign in")
+    def _turned_down(self, f, how):
+        a, uses = f.account, getattr(self.openers.get(f.account.key), "uses", "login")
+        return (f"{a.name} did not let the download through with the stored {uses} ({how}). Check it in App settings (Logins); some data centres "
+                f"also ask once, in a browser, to be allowed to use your account: open the file's address there and sign in")
 
     def _renewed(self, f):
         return f"Try again; if the publisher has a new version and you want it, delete the size and sha256 lines of {f.path} in {LIST}"

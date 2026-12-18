@@ -1,8 +1,10 @@
 """Stored logins (accounts.py) and downloads that need one: a data server that sends programs to a sign-in server, the way NASA Earthdata does."""
 import base64
 import hashlib
+import json
 import re
 import threading
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -13,6 +15,16 @@ from tiler.core import accounts, fetch
 DATA = bytes(range(256)) * 2000
 EARTHDATA = accounts.ACCOUNTS["earthdata"]
 GOOD = ("someone", "right password")
+
+
+def jwt(days=60, uid="someone"):
+    """A token as Earthdata makes them (unsigned here: nobody checks the signature but the server)."""
+    def part(d):
+        return base64.urlsafe_b64encode(json.dumps(d).encode()).decode().rstrip("=")
+    return f"{part({'typ': 'JWT'})}.{part({'uid': uid, 'exp': int(time.time() + days * 86400)})}.c2lnbmF0dXJl"
+
+
+TOKEN = jwt()
 
 
 def basic(user, password):
@@ -61,7 +73,11 @@ def servers(monkeypatch):
             s = self.server
             s.seen.append((self.path, self.headers.get("Authorization")))
             url = urllib.parse.urlsplit(self.path)
-            if "session=ok" not in (self.headers.get("Cookie") or ""):
+            bearer = (self.headers.get("Authorization") or "").startswith("Bearer ")
+            if bearer and self.headers["Authorization"] != f"Bearer {TOKEN}":
+                self.send_error(401)
+                return
+            if not bearer and "session=ok" not in (self.headers.get("Cookie") or ""):
                 self.send_response(302)
                 if "code=granted" in url.query:
                     self.send_header("Set-Cookie", "session=ok; Path=/")
@@ -170,3 +186,60 @@ def test_turned_down(tmp_path, servers):
     errors = run(tmp_path, datasets)
     assert "did not let the download through" in errors["masks/"] and "App settings" in errors["masks/"]
     assert not list((tmp_path / "sources").rglob("*.tif"))
+
+
+# ---------------------------------------------------------------- tokens
+def test_token_facts():
+    facts = accounts.token_facts(jwt(30, "me"))
+    assert facts["user"] == "me" and 29 <= (facts["expires"] - accounts._now()).days <= 30
+    assert accounts.token_state(jwt(30)) == "valid" and accounts.token_state(jwt(3)) == "soon" and accounts.token_state(jwt(-1)) == "expired"
+    for bad in ("", "abc", "a.b", "a.!!!.c", jwt().replace(".", " ")):
+        with pytest.raises(accounts.NotAToken):
+            accounts.token_facts(bad)
+    with pytest.raises(accounts.NotAToken):
+        accounts.store_token(EARTHDATA, jwt(-1))                    # run out already
+
+
+def test_token_only_to_the_accounts_own_hosts(monkeypatch):
+    monkeypatch.delenv(accounts.STAND_IN, raising=False)
+    for url in ("https://n5eil01u.ecs.nsidc.org/MEASURES/x.tif", "https://daacdata.apps.nsidc.org/x", "https://urs.earthdata.nasa.gov/oauth/authorize",
+                "https://data.nsidc.earthdatacloud.nasa.gov/x"):
+        assert accounts.token_may_go(EARTHDATA, url), url
+    for url in ("http://n5eil01u.ecs.nsidc.org/x", "https://nsidc.org.example.com/x", "https://evilnsidc.org/x",
+                "https://bucket.s3.us-west-2.amazonaws.com/x?X-Amz-Signature=1", "http://127.0.0.1:8000/x"):
+        assert not accounts.token_may_go(EARTHDATA, url), url
+
+
+def test_kept_apart_from_the_password():
+    accounts.store_token(EARTHDATA, TOKEN)
+    assert accounts.token(EARTHDATA) == TOKEN and accounts.stored(EARTHDATA) is None and accounts.usable(EARTHDATA)
+    accounts.remove(EARTHDATA)                                      # the password: the token stays
+    assert accounts.token(EARTHDATA) == TOKEN
+    accounts.remove_token(EARTHDATA)
+    assert accounts.token(EARTHDATA) is None and not accounts.usable(EARTHDATA)
+
+
+def test_downloads_with_a_token(tmp_path, servers):
+    data, sign_in = servers
+    accounts.store_token(EARTHDATA, TOKEN)
+    accounts.store(EARTHDATA, *GOOD)                                # both: the token is used
+    assert run(tmp_path, listed(tmp_path, data, "a.tif", "b.tif")) == {}
+    assert (tmp_path / "sources" / "masks" / "a.tif").read_bytes() == DATA
+    assert {auth for _, auth in data.seen} == {f"Bearer {TOKEN}"} and sign_in.seen == []
+
+
+def test_token_turned_down(tmp_path, servers):
+    data, _ = servers
+    accounts.store_token(EARTHDATA, jwt(30, "someone else"))
+    errors = run(tmp_path, listed(tmp_path, data, "a.tif"))
+    assert "with the stored token" in errors["masks/"]
+
+
+def test_a_token_that_ran_out(tmp_path, servers):
+    import keyring
+    data, _ = servers
+    keyring.set_password(accounts.SERVICE, "earthdata" + accounts.TOKEN, jwt(-1))   # stored while it was valid
+    datasets = listed(tmp_path, data, "a.tif")
+    assert fetch.status(tmp_path / "sources", datasets[0])["state"] == "manual" and "run out" in datasets[0].files[0].by_hand
+    accounts.store(EARTHDATA, *GOOD)                                # the password still works
+    assert run(tmp_path, datasets) == {}
