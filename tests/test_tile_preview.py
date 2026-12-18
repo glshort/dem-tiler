@@ -81,6 +81,12 @@ def test_the_shape_in_3d(project, rounded):
         there = (c >= 0) & (c < cols) & (r >= 0) & (r < rows)
         return there & (tile.material[np.clip(r, 0, rows - 1), np.clip(c, 0, cols - 1)] > tile_preview.SEA)
     assert land(middle - 0.2 * out).mean() > 0.97 and land(middle + 0.2 * out).mean() < 0.03
+    # coast walls look onto the tile's sea (their colour runs down to it), seams out of the tile (only wall_colour_mm down)
+    p = middle + 0.2 * out
+    c, r = np.floor(p[:, 0] / tile.pixel_mm).astype(int), rows - 1 - np.floor(p[:, 1] / tile.pixel_mm).astype(int)
+    beyond = np.where((c >= 0) & (c < cols) & (r >= 0) & (r < rows), tile.material[np.clip(r, 0, rows - 1), np.clip(c, 0, cols - 1)], 0)
+    assert tile.coast.shape == (len(tile.walls),) and tile.coast.any() and not tile.coast.all()
+    assert (beyond[tile.coast] == tile_preview.SEA).mean() > 0.97 and (beyond[~tile.coast] == 0).mean() > 0.97
 
     # as wide as the real one at every height: the same rounding, or none
     base = at[(m[:, 9] == tile_preview.SEA) & (m[:, 4:6] != 0).any(axis=1) & (m[:, 7] == 0) & (np.abs(at[:, 1] - h / 2) < h / 4)]                    # two sides of it: the seam and the outer edge

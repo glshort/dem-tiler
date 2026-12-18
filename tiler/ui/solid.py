@@ -91,7 +91,7 @@ out vec4 result;
 void main() {{
     if (material == {LINE}) {{ result = vec4({LINE_COLOUR[0]}, {LINE_COLOUR[1]}, {LINE_COLOUR[2]}, 1.0); return; }}
     if (material == {OUTLINE}) {{ result = vec4({OUTLINE_COLOUR[0]}, {OUTLINE_COLOUR[1]}, {OUTLINE_COLOUR[2]}, 1.0); return; }}
-    bool stone = material >= {LAND} && material < {UNMAPPED} && below > deep;           // the tiler's paint_walls: on coast walls the colour on top runs down to the sea
+    bool stone = material >= {LAND} && material < {UNMAPPED} && below > deep;           // the tiler's paint_walls: the colour on top runs down a little way (coast walls: below = 0, all the way)
     result = vec4(lit(filaments[stone ? {LAND} : material], n, at) * (below < 0.0 ? {IN_A_HOLE} : 1.0), 1.0);
 }}"""
 
@@ -179,7 +179,10 @@ def mesh(tile):
         x, y = (((p + q) / 2 - 0.75 * tile.pixel_mm * m) / tile.pixel_mm for p, q, m in ((ax, bx, n[0]), (ay, by, n[1])))
         m = tile.material[np.clip(rows - 1 - np.floor(y).astype(int), 0, rows - 1), np.clip(np.floor(x).astype(int), 0, cols - 1)]
         m = np.where(m > SEA, m, LAND if (tile.material != UNPAINTED).all() else UNPAINTED)
-        out.append(_quads(_corners(ax, ay, base, 0, n, step, a, m), _corners(bx, by, base, 0, n, step, b, m),
+        down, da, db = step, a, b                                   # how far below the top the foot is: stone where more than wall_colour_mm
+        if tile.wall_colour_mm > 0:                                 # coast walls: the colour runs all the way down to the sea
+            down, da, db = (np.where(tile.coast, 0.0, v) for v in (step, a, b))
+        out.append(_quads(_corners(ax, ay, base, 0, n, down, da, m), _corners(bx, by, base, 0, n, down, db, m),
                           _corners(bx, by, base + step, b, n, 0, 0, m), _corners(ax, ay, base + step, a, n, 0, 0, m)))
     return np.concatenate(out)
 
@@ -398,7 +401,7 @@ class SolidView(QWidget):
         p.setUniformValue(p.uniformLocation("view"), view)
         p.setUniformValue(p.uniformLocation("eye"), eye)
         p.setUniformValue1f(p.uniformLocation("rise"), self.rise)
-        p.setUniformValue1f(p.uniformLocation("deep"), 1e9 if not flat and t.wall_colour_mm > 0 else 0.0)   # the walls here are coast walls: colour down to the sea
+        p.setUniformValue1f(p.uniformLocation("deep"), 0.0 if flat else t.wall_colour_mm)
         for i, (r, g, b) in enumerate(self._filaments / 255):
             p.setUniformValue(p.uniformLocation(f"filaments[{i}]"), QVector3D(r, g, b))
         self._corners.bind()

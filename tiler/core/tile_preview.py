@@ -60,6 +60,7 @@ class TilePicture(NamedTuple):
     highest_m: float               # highest land in the tile
     mm_per_m: float                # print height of a metre without exaggeration
     step_mm: float                 # what all land is raised by
+    coast: np.ndarray              # for each of `walls`: True = it faces the sea (colour down to it), False = a seam (colour wall_colour_mm down)
 
     def highest_mm(self, exaggeration):
         """How far the highest land rises above the sea on the print."""
@@ -307,6 +308,10 @@ def read_tile(cfg, name):
         ground = shapely.union_all([shapely.geometry.shape(g) for g, _ in shapes(land.astype("uint8"), mask=land, transform=from_origin(x0, y1, pixel, pixel))])
     walls = _edge(tiler.polys_only(ground).simplify(WALL_MM * mm), abs(xs[1] - xs[0]))
     walls = np.dstack([walls, np.maximum(_at(z, xs, ys, walls[..., 0], walls[..., 1]), 0)])
+    d = walls[:, 1, :2] - walls[:, 0, :2]                              # the land is on the left: a step to the right leads out of it,
+    d = d / np.maximum(np.hypot(*d.T), 1e-9)[:, None]                   # into the tile's sea (a coast, as the tiler's paint_walls says) or out of the tile (a seam)
+    out = walls[:, :, :2].mean(axis=1) + np.column_stack([d[:, 1], -d[:, 0]]) * (0.1 * mm)
+    coast = shapely.contains_xy(tile, out[:, 0], out[:, 1]) if len(walls) else np.zeros(0, dtype=bool)
     rim_mm = bullnose_levels(cfg)[1] if cfg.BULLNOSE_ENABLED else 0.0
     tiler._load_holes(cfg, job)
     job.dovetail_pockets = bowtie_pockets(cfg, job.grid, load_bowties(cfg))[0] if cfg.BOWTIES_PATH else {}
@@ -337,7 +342,7 @@ def read_tile(cfg, name):
                        on_print(walls), on_print(sides, past[..., None]), on_print(rim), squares, on_print(sea),
                        on_print(back), on_print(back_walls), on_print(marks),
                        on_print(others), on_print(posts), cfg.BASE_MM, float(rim_mm),
-                       cfg.WALL_COLOR_DEPTH_MM, pixel_mm, float(heights.max()) if heights.size else 0.0, 1 / mm, cfg.COAST_STEP_MM)
+                       cfg.WALL_COLOR_DEPTH_MM, pixel_mm, float(heights.max()) if heights.size else 0.0, 1 / mm, cfg.COAST_STEP_MM, coast)
 
 
 def _flat(shapes):
