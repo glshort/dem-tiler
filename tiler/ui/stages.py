@@ -166,7 +166,7 @@ STAGES = (
                    "NRCan in Canada), else ESA WorldCover. Esri's 10 m map only when picked here"),
            Setting("COVER_YEAR", "Year", "cover_year", "latest = the provider's most recent. "
                    + "; ".join(f"{k}: {', '.join(map(str, y))}" for k, y in cover_catalog.YEARS.items()))),
-          after=("outer_border", "land_mask", "unmapped")),
+          after=("outer_border", "land_mask")),
     Stage("all_veg", "All vegetation", "Everything green, as smooth patches from a land cover raster. Forest is painted over it; it is painted over cropland.",
           "all_veg_mask.gpkg", "all_veg_mask_debug.gpkg", _cover("ALL_VEG"), after=("outer_border", "land_mask", "cover_collect")),
     Stage("crops", "Cropland", "Fields as smooth patches from a land cover raster, painted under the other vegetation: leave the crop classes out of All vegetation.",

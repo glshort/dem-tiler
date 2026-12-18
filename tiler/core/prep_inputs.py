@@ -1294,6 +1294,11 @@ def dem_masks(C):
     return [str(p) for p in (Path(C["INTERIM_FOLDER"]) / "land_mask.gpkg", unmapped_path(C)) if p]
 
 
+def cover_masks(C):
+    """Where land cover is painted: the land mask only (unmapped land is one plain colour)."""
+    return [str(Path(C["INTERIM_FOLDER"]) / "land_mask.gpkg")]
+
+
 def dem_sources(C):
     """The height rasters in priority order: DEM_SOURCES, or the folders of the DEM plan."""
     return plan_folders(C) if C["DEM_FROM_PLAN"] else C["DEM_SOURCES"]
@@ -1700,9 +1705,8 @@ def cover_view(C):
 
 def plan_cover_collect(C, create=False):
     need_border(C, "Collect land cover")
-    masks = dem_masks(C)
-    for p, stage in zip(masks, ("land_mask", "unmapped")):
-        need_result(p, "Collect land cover", stage)
+    masks = cover_masks(C)
+    need_result(masks[0], "Collect land cover", "land_mask")
     own, made = border_input(C)
     params = {"COVER_PROVIDER": C["COVER_PROVIDER"], "COVER_YEAR": C["COVER_YEAR"], "crops": C["CROPS_SOURCE"] is not None, "catalogue": cover_catalog.VERSION, "CRS_WKT": C["CRS_WKT"]}
     return Plan(stage_signature("cover_collect", COVER_COLLECT_VERSION, params, own, masks + made), cover_plan_path(C), [])
@@ -1719,7 +1723,7 @@ def stage_cover_collect(C, force):
         info(f"Collect land cover: {C['COVER_PROVIDER']}, {'the most recent year' if C['COVER_YEAR'] == cover_catalog.LATEST else C['COVER_YEAR']}")
         margin = C["DEM_RES_M"] * dem_catalog.MARGIN_CELLS
         with step("Reading the land"):
-            parts = [g for p in dem_masks(C) for g in gpd.read_file(p).to_crs(C["CRS"]).geometry.values if g is not None]
+            parts = [g for p in cover_masks(C) for g in gpd.read_file(p).to_crs(C["CRS"]).geometry.values if g is not None]
             lon, lat = dem_catalog.area_points(parts, C["CRS"], 3000.0, margin, outer_border(C).buffer(margin))
         if not len(lon):
             raise SystemExit("Collect land cover: there is no land inside the outermost border")
@@ -2397,7 +2401,7 @@ STAGES = [Stage("print", "Print and printer", stage_print, plan_print, "PRINT_SI
           Stage("unmapped", "Unmapped land", stage_unmapped, plan_unmapped, "UNMAPPED_SOURCE", ("outer_border", "land_mask")),
           Stage("dem_collect", "Collect source DEMs", stage_collect, plan_collect, "DEM_KIND", ("outer_border", "land_mask", "unmapped")),
           Stage("dem", "DEM", stage_dem, plan_dem, "DEM_SOURCES", ("outer_border", "land_mask", "unmapped", "dem_collect")),
-          Stage("cover_collect", "Collect land cover", stage_cover_collect, plan_cover_collect, "COVER_PROVIDER", ("outer_border", "land_mask", "unmapped")),
+          Stage("cover_collect", "Collect land cover", stage_cover_collect, plan_cover_collect, "COVER_PROVIDER", ("outer_border", "land_mask")),
           Stage("all_veg", "All vegetation", stage_all_veg, plan_all_veg, "ALL_VEG_SOURCE", ("outer_border", "land_mask", "cover_collect")),
           Stage("crops", "Cropland", stage_crops, plan_crops, "CROPS_SOURCE", ("outer_border", "land_mask", "cover_collect")),
           Stage("forest", "Forest", stage_forest, plan_forest, "FOREST_SOURCE", ("outer_border", "land_mask", "cover_collect")),
