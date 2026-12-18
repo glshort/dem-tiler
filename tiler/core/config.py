@@ -220,6 +220,16 @@ def _check(v):
         raise SystemExit(f"config: MIN_LAND_ELEV_M ({v['MIN_LAND_ELEV_M']}) must be greater than SEA_THRESHOLD_M ({v['SEA_THRESHOLD_M']}), otherwise masked land would be flattened back to sea.")
 
 
+FALLBACK_EXAG = 2.0                # VERT_EXAG "" before there is a DEM to suggest one from
+
+
+def suggested_exag(dem_path, scale, from_lowest=False, power=1.0):
+    """What VERT_EXAG "" stands for: the suggestion of relief.py for the DEM, or FALLBACK_EXAG while there is none."""
+    from tiler.core import relief
+    found = relief.suggest(dem_path, scale, from_lowest, power) if dem_path and Path(dem_path).is_file() else None
+    return float(found.factor) if found else FALLBACK_EXAG
+
+
 def load_config(path, **instead):
     """Config of the project file `path`. Reads the outermost border too when SCALE has to be worked out from PRINT_SIZE_MM.
     instead: other values than those in the file, e.g. BORDER_PATH=a copy."""
@@ -244,6 +254,11 @@ def load_config(path, **instead):
     _fill_defaults(v)
     _check(v)
     v["MARKS_ENABLED"] = v["MARK_ID_ENABLED"] or v["MARK_ARROW_ENABLED"]        # any mark on the back
+    v["VERT_EXAG_SUGGESTED"] = v["VERT_EXAG"] in ("", None)         # new projects: the suggested value until one is picked
+    if v["VERT_EXAG_SUGGESTED"]:
+        v["VERT_EXAG"] = suggested_exag(v["DEM_PATH"], v["SCALE"], v["HEIGHTS_FROM_LOWEST_LAND"], v["HEIGHT_CURVE"])
+    elif isinstance(v["VERT_EXAG"], bool) or not isinstance(v["VERT_EXAG"], (int, float)) or not v["VERT_EXAG"] > 0:
+        raise SystemExit('config: VERT_EXAG must be a number above 0, or "" for the suggested one.')
 
     v["TARGET_CELL_M"] = cell_size_m(v["SCALE"], v["NOZZLE_MM"], v["CELL_NOZZLE_RATIO"])
     v["MM_TO_M"] = v["SCALE"] / 1000.0

@@ -1131,6 +1131,20 @@ def test_suggested_exaggeration(window, generate):
     assert "Prep tab" in tab.heights_text.text() and tab.heights_button.isHidden()
 
 
+def test_new_projects_take_the_suggested_exaggeration(window, generate):
+    """VERT_EXAG "" (new projects): the field follows the suggestion, unsaved, until another value is picked."""
+    tab = generate
+    tab.wait(lambda: tab._check is None)
+    window.project.set("VERT_EXAG", "", section="terrain")
+    window.project.save()
+    tab.heights = {"factor": 12, "text": "12 (some words)"}
+    tab._show_heights()
+    assert tab.fields["VERT_EXAG"].value() == 12 and "in use until you pick another" in tab.heights_text.text()
+    assert window.project.get("VERT_EXAG") == "" and not window.project.modified and not tab.heights_button.isEnabled()
+    tab.fields["VERT_EXAG"].setValue(5)
+    assert window.project.get("VERT_EXAG") == 5 and "in use" not in tab.heights_text.text()
+
+
 def test_layout_in_the_list(window, generate):
     """Last in the list, not ticked by itself, and not to be had without its outline, which a prep stage makes."""
     tab, project = generate, window.project

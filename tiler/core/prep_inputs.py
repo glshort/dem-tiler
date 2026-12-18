@@ -629,12 +629,14 @@ LINE_TYPES = ("LineString", "MultiLineString", "LinearRing")
 READ_FEATURES = 50_000             # polygons held in memory at a time while reading
 
 
-def read_union(path, crs, layer=None, where=None, touching=None, min_km2=0.0, in_blocks=False, join_by=None):
+def read_union(path, crs, layer=None, where=None, touching=None, min_km2=0.0, in_blocks=False, join_by=None, cut=False):
     """All polygons of a vector file (or a list of files), reprojected, repaired and dissolved into one geometry.
     layer: one layer's name, or a list of names (their features all count); where: SQL filter on the attributes, or a list of them, one per file
     ("" = all its features); touching: only features that intersect this geometry (in crs); min_km2: only features at least
     this big; in_blocks: faster, but rings may start at another point, and the outermost border's smoothing depends on that (it moved by km).
     join_by: attribute that says which polygons belong together (a river's name or number): min_km2 counts for all of them as one.
+    cut: features cut to the box around `touching` as they are read, so a province or a country is never dissolved whole (only where
+    nothing is judged by its whole size).
     Returns (geometry, number of features used)."""
     kept, areas, names, lines = [], [], [], 0
     paths = path if isinstance(path, list) else [path]
@@ -646,6 +648,10 @@ def read_union(path, crs, layer=None, where=None, touching=None, min_km2=0.0, in
         gdf = gdf.to_crs(crs)
         if touching is not None:
             gdf = gdf[gdf.intersects(shapely.box(*touching.bounds))]
+            if cut and len(gdf):
+                # before repairing them: Nunavut whole takes 2.5 min to repair, its piece in Alaska's box a second
+                gdf = gdf.set_geometry(shapely.clip_by_rect(np.array(gdf.geometry.values), *touching.bounds))
+                gdf = gdf[~gdf.geometry.is_empty]
         lines += int(gdf.geom_type.isin(LINE_TYPES).sum())
         if join_by and join_by not in gdf.columns:
             raise SystemExit(f"{os.path.basename(path)} has no attribute {join_by!r}; it has {', '.join(map(str, gdf.columns.drop(gdf.geometry.name)))}")
@@ -1117,7 +1123,7 @@ def stage_unmapped(C, force):
     crs, border, shared = C["CRS"], outer_border(C), sources.shared_folder(C["_PROJECT"])
     with step("Reading and dissolving the neighbouring land"):
         near, n_src = read_union([sources.local(p, unpacked(C), info=info, shared=shared) for p in files], crs, C["UNMAPPED_SOURCE_LAYER"],
-                                 C["UNMAPPED_WHERE"], touching=border)
+                                 C["UNMAPPED_WHERE"], touching=border, cut=True)
         near = polys_only(near.intersection(border))
     if near.is_empty:
         warn("no neighbouring land inside the outermost border: check UNMAPPED_SOURCE and UNMAPPED_WHERE")
@@ -1562,7 +1568,8 @@ def stage_dem(C, force):
     stage_done(C, "dem", plan)
     if found := relief.suggest(out, C["SCALE"], bool(C["BUILD"].get("HEIGHTS_FROM_LOWEST_LAND")),
                                  C["BUILD"].get("HEIGHT_CURVE") or 1.0):
-        info(f"  suggested VERT_EXAG: {found.text} (project.toml has {C['BUILD'].get('VERT_EXAG')})")
+        has = C["BUILD"].get("VERT_EXAG")
+        info(f"  suggested VERT_EXAG: {found.text} (project.toml has {'the suggested one' if has in ('', None) else has})")
 
 
 # ---------------------------------------------------------------- stages 4 and 5: vegetation (land cover classes -> smooth outlines)

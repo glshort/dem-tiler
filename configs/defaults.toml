@@ -48,7 +48,8 @@ STEP = 1                           # DEM block-average factor: 1 with a DEM from
                                    # The script warns when DEM cell x STEP is far from the cell the print size and nozzle call for
 OCEAN_LAYER_MM = 0.20              # layer height everywhere below sea level (first layer included)
 BASE_MM = 10.0                     # solid base under sea level (Z=0) = 50 x 0.20 mm layers, so sea level is a layer boundary
-VERT_EXAG = 2.0                    # vertical exaggeration; the prep stage dem says what would suit the heights of the map, and so does the Generate tab
+VERT_EXAG = 2.0                    # vertical exaggeration; the prep stage dem says what would suit the heights of the map, and so does the Generate tab;
+                                   # "" = that suggestion (2 until there is a DEM): new projects start with it
 HEIGHTS_FROM_LOWEST_LAND = false   # false = heights count from sea level (what you see is the height above the sea); true = from the map's lowest land,
                                    # which sits just above the base: for high inland maps, which would otherwise stand on a thick slab
 HEIGHT_CURVE = 1.0                 # 1 = heights to one scale; below 1 (0.2 to 2) lifts the low ground and tames the mountains: height = top x (h / top) ^ curve,

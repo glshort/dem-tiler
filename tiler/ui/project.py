@@ -32,7 +32,8 @@ STAGE_ORDER = ("outer_border", "land_mask", "unmapped", "dem_collect", "dem", "c
                "layout_border", "info")
 
 # what a new project starts with besides the defaults: the prep stages write these files, so their names are known
-NEW_PROJECT_VALUES = {"DEM_PATH": "interim/dem.tif", "LAND_MASK_PATH": "interim/land_mask.gpkg"}
+NEW_PROJECT_VALUES = {"DEM_PATH": "interim/dem.tif", "LAND_MASK_PATH": "interim/land_mask.gpkg",
+                      "VERT_EXAG": ""}                       # "": the suggested one, until another is picked
 MADE_UNLESS_GIVEN = ("outer_border", "tile_grid")     # stages a project starts with as long as it has no file of its own
 NEW_PROJECT_STAGES = ("dem_collect", "cover_collect")      # and these, in new projects: heights and land cover found for the map
 

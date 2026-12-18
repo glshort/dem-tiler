@@ -74,6 +74,20 @@ def shift(dem_path, threshold, min_land):
 
 
 def suggest(dem_path, scale, from_lowest=False, power=1.0):
+    """The same as `suggest_now`, worked out once per file version."""
+    try:
+        st = os.stat(dem_path)
+    except (OSError, TypeError):
+        return None
+    return _suggest(str(dem_path), st.st_mtime_ns, st.st_size, float(scale), bool(from_lowest), float(power))
+
+
+@functools.lru_cache(maxsize=16)
+def _suggest(path, _mtime, _size, scale, from_lowest, power):
+    return suggest_now(path, scale, from_lowest, power)
+
+
+def suggest_now(dem_path, scale, from_lowest=False, power=1.0):
     """Suggestion for a DEM of the prep stage (0 m = sea), or None if there is no such file, no land in it, or nothing but flat land.
     from_lowest: heights count from the lowest land, not from the sea (HEIGHTS_FROM_LOWEST_LAND): the highest point is measured from there.
     power: HEIGHT_CURVE, put on before measuring."""

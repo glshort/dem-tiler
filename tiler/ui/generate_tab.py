@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComb
                                QPlainTextEdit, QProgressBar, QPushButton, QRadioButton, QScrollArea, QSplitter, QStyle, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from tiler.core.common import KEYS, LAYOUT
-from tiler.core.config import CURVE_RANGE
+from tiler.core.config import CURVE_RANGE, FALLBACK_EXAG
 from tiler.core.layout import parse_template_settings, read_template_raw
 from tiler.ui.prep_process import BuildProcess
 from tiler.ui.prep_tab import COLOURS, NumberField, _dot, add_text, capital
@@ -247,6 +247,8 @@ class GenerateTab(QWidget):
             form.addRow("Print size", line)
 
             value = p.get("VERT_EXAG")
+            if value in ("", None):                                 # new projects: the suggested value until one is picked
+                value = self.heights["factor"] if self.heights else FALLBACK_EXAG
             field = self.fields["VERT_EXAG"] = NumberField(Setting("VERT_EXAG", "", "number", maximum=100), value if isinstance(value, (int, float)) else 1)
             field.setMinimum(0.1)
             field.setPrefix("x ")
@@ -335,7 +337,14 @@ class GenerateTab(QWidget):
     def _show_heights(self):
         """The exaggeration that suits the map, once its heights are there."""
         if self.project:
-            self.heights_text.setText(f"Suggested: x {self.heights['text']}" if self.heights else "A suggestion comes here once the DEM is made in the Prep tab.")
+            auto = self.project.get("VERT_EXAG") in ("", None)      # the suggested value is used until another is picked
+            if auto and self.heights and self.fields["VERT_EXAG"].value() != self.heights["factor"]:
+                was, self._filling = self._filling, True
+                self.fields["VERT_EXAG"].setValue(self.heights["factor"])
+                self._filling = was
+                self.tile_view.redraw()
+            self.heights_text.setText((f"Suggested: x {self.heights['text']}" + (", in use until you pick another" if auto else "")) if self.heights else
+                                      "A suggestion comes here once the DEM is made in the Prep tab" + (f"; x {FALLBACK_EXAG:g} until then." if auto else "."))
             self.heights_button.setVisible(bool(self.heights))
             self.heights_button.setEnabled(bool(self.heights) and self.fields["VERT_EXAG"].value() != self.heights["factor"])
 
