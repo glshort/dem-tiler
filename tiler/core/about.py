@@ -159,11 +159,11 @@ def _sentences(*parts):
 
 
 # ---------------------------------------------------------------- the facts
-def facts(C, cfg, tiles=None, heights=None, template=None, dem_plan=None, cover_plan=None, plan_dates=None, size_mm=None):
+def facts(C, cfg, tiles=None, heights=None, template=None, dem_plan=None, cover_plan=None, plan_dates=None, size_mm=None, ground_m=None):
     """Everything the text needs, as a dict.
     C: the prep config; cfg: the tiler's config (load_config of project.toml); tiles: number of tiles (None = no grid yet);
     heights: (lowest, highest) land in metres, or None; template: the slicer template's settings (parse_template_settings), or {};
-    size_mm: (width, height) of the whole map on the print."""
+    size_mm: (width, height) of the whole map on the print; ground_m: the same on the ground, in metres (east-west, north-south)."""
     template = template or {}
     colours, kinds = template.get("filament_colour") or [], template.get("filament_settings_id") or []
     region = C.get("REGION") or Path(C["_PROJECT"]).name
@@ -194,7 +194,7 @@ def facts(C, cfg, tiles=None, heights=None, template=None, dem_plan=None, cover_
 
     return {
         "region": region, "made_from_template": C.get("REGION_TEMPLATE") or "", "date": datetime.date.today().isoformat(),
-        "scale": cfg.SCALE, "size_mm": size_mm, "tiles": tiles, "projection": C.get("PROJECTION_LABEL", ""),
+        "scale": cfg.SCALE, "size_mm": size_mm, "ground_m": ground_m, "tiles": tiles, "projection": C.get("PROJECTION_LABEL", ""),
         "vert_exag": cfg.VERT_EXAG, "from_lowest": bool(cfg.HEIGHTS_FROM_LOWEST_LAND), "height_curve": cfg.HEIGHT_CURVE,
         "lowest_m": heights and heights[0], "highest_m": heights and heights[1],
         "top_mm": top_m and top_m * cfg.VERT_EXAG * mm_per_m, "true_top_mm": top_m and top_m * mm_per_m, "base_mm": cfg.BASE_MM,
@@ -217,6 +217,15 @@ def _scale(s):
     """1 : 1,861,616 -> also "1 mm = 1.86 km" """
     per_mm = s / 1000.0
     return f"1 : {_n(s)} (1 mm on the print = {per_mm / 1000:.3g} km)" if per_mm >= 1000 else f"1 : {_n(s)} (1 mm on the print = {per_mm:.3g} m)"
+
+
+def _distance(m):
+    """1,234 km (767 mi); short ones in metres and feet."""
+    if m >= 10_000:
+        return f"{_n(m / 1000)} km ({_n(m / 1609.344)} mi)"
+    if m >= 1000:
+        return f"{m / 1000:.1f} km ({m / 1609.344:.1f} mi)"
+    return f"{_n(m)} m ({_n(m / 0.3048)} ft)"
 
 
 def _list(words):
@@ -253,6 +262,10 @@ def markdown(f):
     add(f"- Region: {f['region']}" + (f" (from the {f['made_from_template']} template)" if f["made_from_template"] else ""))
     add(f"- Scale: {_scale(f['scale'])}")
     add(f"- Size: {size_text}, printed as {tile_text}")
+    if f.get("ground_m"):
+        gw, gh = f["ground_m"]
+        add(f"- Real-world width (east-west): {_distance(gw)}")
+        add(f"- Real-world height (north-south): {_distance(gh)}")
     add(f"- Vertical exaggeration: {exag} (heights are {f['vert_exag']:g} times steeper than the horizontal scale)")
     add(f"- Heights count from {ref}" + (f"; height curve {f['height_curve']:g} (low ground lifted, peaks kept)" if f["height_curve"] < 1
                                          else f"; height curve {f['height_curve']:g} (low ground flattened, peaks kept)" if f["height_curve"] > 1 else ""))

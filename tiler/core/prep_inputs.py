@@ -2388,7 +2388,7 @@ def stage_layout(C, force):
 
 
 # ---------------------------------------------------------------- last stage: citations and info
-INFO_VERSION = "info-v1"
+INFO_VERSION = "info-v2"                 # v2: real-world width and height
 
 
 def _info_inputs(C):
@@ -2434,7 +2434,8 @@ def stage_info(C, force):
     dem, grid = _info_inputs(C)
     heights = (relief.lowest_land(dem, cfg.SEA_THRESHOLD_M), relief.highest_land(dem, cfg.SEA_THRESHOLD_M)) if dem else None
     tiles = len(gpd.read_file(grid)) if grid and grid.exists() else None
-    w, h = (v * 1000.0 / C["SCALE"] for v in map_extent_m(C["BORDER_PATH"], C["CRS"]))
+    ground = map_extent_m(C["BORDER_PATH"], C["CRS"])
+    w, h = (v * 1000.0 / C["SCALE"] for v in ground)
     tpl = slicer_template(C)
     template = parse_template_settings(read_template_raw(tpl)) if tpl and tpl.is_file() else {}
     plans, dates = {}, {}
@@ -2443,7 +2444,7 @@ def stage_info(C, force):
         plans[key], dates[key] = found, time.strftime("%Y-%m-%d", time.localtime(path.stat().st_mtime))
     C2 = {**C, "PROJECTION_LABEL": crs_label(C["CRS"]), "HAS_SEA": not (C["BORDER_MARGIN_MM"] == 0 and not C["BORDER_SEA_MM"])}
     with step("Gathering the facts"):
-        found = about.facts(C2, cfg, tiles, heights, template, plans.get("dem"), plans.get("cover"), dates, (w, h))
+        found = about.facts(C2, cfg, tiles, heights, template, plans.get("dem"), plans.get("cover"), dates, (w, h), ground)
     tmp = plan.out.with_name(plan.out.name + ".part")
     tmp.write_text(about.markdown(found), encoding="utf-8", newline="\n")
     put_result(C, "info", tmp, plan.out)

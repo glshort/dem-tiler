@@ -30,6 +30,7 @@ def test_info_page(tmp_path):
     assert "**Test DEM, 100 m**, for terrain heights" in page
     assert "land_source.gpkg: no source recorded" in page and "no source recorded for land_source.gpkg" in out      # a file of the project's own
     assert "Vertical exaggeration: x 2" in page and "printed as 4 tiles" in page and "1 : " in page
+    assert "Real-world width (east-west): 40 km (25 mi)" in page and "Real-world height (north-south): 30 km (19 mi)" in page
     assert "forest" in page and "glaciers and ice fields" in page and "lakes and rivers" in page and "neighbouring land" in page
     assert "## Blurbs to start from" in page and "Credit line:** Data: Test DEM, 100 m." in page
 
