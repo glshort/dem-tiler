@@ -34,6 +34,7 @@ import geopandas as gpd
 import shapely
 from shapely.geometry import Polygon, MultiPolygon, GeometryCollection, box
 import rasterio
+from affine import Affine
 from rasterio.enums import Resampling
 from rasterio.features import rasterize, shapes, sieve
 from rasterio.fill import fillnodata
@@ -1423,6 +1424,7 @@ def plan_folders(C):
 # ---------------------------------------------------------------- stage 3: DEM
 DEM_VERSION = "dem-v4"
 CHUNK = 2048                       # cells per side of a processing window
+SAMPLES = 8                        # land cover far finer than the cell (twice this many source cells across it or more): points per side of a cell
 
 
 def dem_grid(C):
@@ -1977,10 +1979,29 @@ def _read_cover(C, pre, layer, res, classes, transform, windows, out, found, sev
             raise SystemExit(f"{src_path} has no CRS")
         if pre and src.crs.is_projected and src.crs.linear_units in ("metre", "meter") and max(src.res) > res * 1.05:
             warn(f"{layer.label} has {max(src.res):g} m cells, coarser than {pre}_RES_M = {res:g}")
+        cell_m = (max(src.res) if src.crs.linear_units in ("metre", "meter") else None) if src.crs.is_projected else src.res[1] * 111_320
+        sampled = cell_m is not None and cell_m * 2 * SAMPLES <= res
         cells = (1024 * res / max(src.res)) ** 2 if src.crs.is_projected else 1e8           # of the source in a window, about 10 bytes each
-    threads = max(1, min(THREADS, int(2e9 / (10 * cells))))
+    threads = THREADS if sampled else max(1, min(THREADS, int(2e9 / (10 * cells))))
+
+    def sample(win):
+        """Far finer source (10 m land cover in degrees near the pole: a window would be billions of cells): SAMPLES x SAMPLES
+        points per cell, nearest, through GDAL's warper, which reads the source in pieces of its own. No overviews: those of
+        WorldCover are by majority, which shrinks the rarer classes."""
+        src = files.get()
+        t = rasterio.windows.transform(win, transform) @ Affine.scale(1 / SAMPLES)
+        a = np.zeros((win.height * SAMPLES, win.width * SAMPLES), dtype=src.dtypes[0])
+        reproject(rasterio.band(src, 1), a, dst_transform=t, dst_crs=C["RIO_CRS"], resampling=Resampling.nearest,
+                  src_nodata=src.nodata, dst_nodata=src.nodata, init_dest_nodata=src.nodata is not None, num_threads=1)
+        hit = np.isin(a, classes)
+        if not hit.any():
+            return None, ()
+        part = hit.reshape(win.height, SAMPLES, win.width, SAMPLES).sum(axis=(1, 3), dtype=np.uint16).astype(np.float32) / SAMPLES ** 2
+        return part, [c for c in classes if (a == c).any()]
 
     def read(win):
+        if sampled:
+            return sample(win)
         src = files.get()
         t = rasterio.windows.transform(win, transform)
         b = rasterio.windows.bounds(win, transform)
