@@ -191,10 +191,19 @@ class Project:
         table[key] = value
 
     def _add(self, key, value, which, section):
-        """New setting as the first line of its section (at the end, it would land below the next section's heading comments)."""
+        """New setting where the section has it as a commented-out example (its comment stays), else as the first line of its section (at the
+        end, it would land below the next section's heading comments)."""
         line = f"{key} = {tomlkit.item(value).as_string()}"
         text = tomlkit.dumps(self._doc[which])
         nl = "\r\n" if "\r\n" in text else "\n"
+        head = re.search(rf"(?m)^\[{re.escape(section)}\][^\r\n]*$", text)
+        if head:
+            end = (m.start() + head.end() if (m := re.search(r"(?m)^\[", text[head.end():])) else len(text))
+            example = re.compile(rf"(?m)^#\s*{re.escape(key)}\s*=[^#\r\n]*(#[^\r\n]*)?$")
+            if found := example.search(text, head.end(), end):
+                written = line if not found[1] else f"{line:<34} {found[1]}"
+                self._doc[which] = tomlkit.parse(text[:found.start()] + written + text[found.end():])
+                return
         new, n = re.subn(rf"(?m)^(\[{re.escape(section)}\][^\r\n]*)(\r?\n|\Z)", lambda m: m[1] + nl + line + nl, text, count=1)
         self._doc[which] = tomlkit.parse(new if n else f"{text.rstrip()}{nl}{nl}{nl}[{section}]{nl}{line}{nl}")
 
