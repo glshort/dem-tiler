@@ -2,7 +2,7 @@
 
 All tiles are worked out when the tab is opened, a few side by side, and remembered until their files or settings change. Each has a process of its
 own (tiler.core.tile_preview), which can be ended at once when a prep stage wants to replace the files it reads. Colours and vertical
-exaggeration are put on here, so changing them shows at once, saved or not."""
+exaggeration and height curve are put on here, so changing them shows at once, saved or not."""
 import json
 import tempfile
 from pathlib import Path
@@ -24,7 +24,7 @@ from tiler.ui.solid import LINE_COLOUR, SHEET, SolidView
 CACHE_BYTES = 2_000_000_000        # for the tiles remembered, of all projects opened; about 150 big ones
 BIGGEST = tile_preview.MAX_PIXELS ** 2 * 6         # bytes of the biggest there can be
 # Settings that change nothing about what is read: put on here, or not shown
-NOT_READ = {"VERT_EXAG", "N_WORKERS", "BAMBU_TEMPLATE_3MF", "OUTPUT_FOLDER", "MARKS_ENABLED", "TEMPLATES_HEIGHT_MM", "OVERHANG_PATH", "TEMPLATES_BAMBU_TEMPLATE_3MF", *tile_preview.MATERIALS}
+NOT_READ = {"VERT_EXAG", "HEIGHT_CURVE","N_WORKERS", "BAMBU_TEMPLATE_3MF", "OUTPUT_FOLDER", "MARKS_ENABLED", "TEMPLATES_HEIGHT_MM", "OVERHANG_PATH", "TEMPLATES_BAMBU_TEMPLATE_3MF", *tile_preview.MATERIALS}
 # Of those, what counts for the layout (number and arrow are cut through it) and the keys of the connectors (the templates have the size of the plates)
 READ_FOR = {LAYOUT: {"OVERHANG_PATH", "MARKS_ENABLED"}, KEYS: {"OVERHANG_PATH", "BAMBU_TEMPLATE_3MF", "TEMPLATES_BAMBU_TEMPLATE_3MF"}}
 NOT_SAVED_YET = {"BULLNOSE_ENABLED": True, "MARKS_ENABLED": False, "HEIGHTS_FROM_LOWEST_LAND": False}         # {setting that counts as it is in the window, saved or not: what it is when left out}
@@ -81,6 +81,7 @@ class TileView(QWidget):
         self._todo, self._runs = [], {}                             # tags still to do, {tag: its process}
         self._old = set()                                           # tags whose picture was out of date when the tab was opened, until the new one is there
         self._item = self._drawn = None
+        self._bent_tile = None                                      # (tile, curve, the tile bent by it)
 
         self.text = QLabel()
         self.text.setWordWrap(True)
@@ -108,7 +109,7 @@ class TileView(QWidget):
 
     # ---------------------------------------------------------------- what to show
     def show_project(self, project, look):
-        """look() -> ({setting of a colour: (r, g, b)}, vertical exaggeration, thickness of the layout in mm), as they are in the window now."""
+        """look() -> ({setting of a colour: (r, g, b)}, vertical exaggeration, thickness of the layout in mm, height curve), as they are in the window now."""
         self.stop()
         self.project, self.look, self._old = project, look, set()
         self.show_tile(None)
@@ -251,19 +252,19 @@ class TileView(QWidget):
     def _draw(self):
         if self.tile is None:
             return
-        look = colours, exaggeration, _thickness = self.look()
+        look = colours, exaggeration, thickness, power = self.look()
         in_3d = self.solid.start()
         if self._drawn == look:
             pass
         elif in_3d:
             self.views.setCurrentWidget(self.solid)
-            self.solid.show_tile(self.tile, *look)
+            self.solid.show_tile(self._bent(power), colours, exaggeration, thickness)
             self._drawn = look
         else:
             self._remove_item()
             flat = self.tag in READ_FOR
             self._item = PictureItem(tile_preview.layout_picture(self.tile, SHEET, [round(255 * v) for v in LINE_COLOUR]) if flat else
-                                     tile_preview.picture(self.tile, colours, exaggeration), *self.tile.size_mm)
+                                     tile_preview.picture(self._bent(power), colours, exaggeration), *self.tile.size_mm)
             self.view.scene().addItem(self._item)
             self._drawn = look
             if self.view.extent != self._item.bounds:
@@ -271,6 +272,15 @@ class TileView(QWidget):
             if self.view.fitted:
                 self.view.fit()
         self._show_text()
+
+    def _bent(self, power):
+        """The tile on screen with its heights bent by HEIGHT_CURVE; the same object while the tile and the curve stay the same (a new one goes to the
+        graphics card anew)."""
+        if not isinstance(self.tile, tile_preview.TilePicture):
+            return self.tile
+        if self._bent_tile is None or self._bent_tile[0] is not self.tile or self._bent_tile[1] != power:
+            self._bent_tile = self.tile, power, self.tile.bent(power)
+        return self._bent_tile[2]
 
     def _show_text(self):
         coming = self.tag is not None and (self.tag in self._runs or self.tag in self._todo)
@@ -286,7 +296,7 @@ class TileView(QWidget):
             text = f"Layout: {n} sheet{'' if n == 1 else 's'}, {self._drawn[2]:g} mm thick" + ("" if self.solid.start() else ", from above, north up") + (" (being updated)" if coming else "")
         elif self.tile is not None and self._drawn:
             w, h = self.tile.size_mm
-            high = self.tile.highest_mm(self._drawn[1])
+            high = self._bent(self._drawn[3]).highest_mm(self._drawn[1])
             text = f"Tile {self.label}: {w:.0f} x {h:.0f} mm, " + ("" if self.solid.start() else "from above, north up, ") + (f"land up to {high:.1f} mm above the sea" if high else "no land") + (
                 " (being updated)" if coming else "")
         elif not self.may_read():

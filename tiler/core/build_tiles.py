@@ -861,6 +861,18 @@ def height_shift(cfg):
     return relief.shift(cfg.DEM_PATH, cfg.SEA_THRESHOLD_M, cfg.MIN_LAND_ELEV_M)
 
 
+def map_top(cfg):
+    """The whole map's highest land above the reference (after height_shift), in metres: where HEIGHT_CURVE leaves heights as they are.
+    None if there is no land."""
+    high = relief.highest_land(cfg.DEM_PATH, cfg.SEA_THRESHOLD_M) if cfg.DEM_PATH else None
+    return None if high is None else max(high - height_shift(cfg), cfg.MIN_LAND_ELEV_M)
+
+
+def bend(cfg, z):
+    """Land heights in metres above the reference, bent by HEIGHT_CURVE; the sea (0) stays."""
+    return z if cfg.HEIGHT_CURVE == 1 else relief.curve(z, cfg.HEIGHT_CURVE, map_top(cfg))
+
+
 def read_dem_lattice(cfg, src, minx, miny, maxx, maxy):
     """Read the DEM on a lattice aligned to the DEM's own pixel grid (identical for every tile,
     so neighbouring tiles match at shared edges) and block-average STEP x STEP pixels."""
@@ -2124,6 +2136,7 @@ def _process_tile(cfg, job, idx):
     del z_land, land_ok
     n_flattened = int(((z_avg > 0) & (z_avg <= cfg.SEA_THRESHOLD_M)).sum())     # near-zero positive cells (noise) -> sea
     z_avg = np.where(z_avg <= cfg.SEA_THRESHOLD_M, 0.0, z_avg).astype(np.float32)   # sea -> exactly flat at BASE_MM
+    z_avg = bend(cfg, z_avg)                               # HEIGHT_CURVE: the same rule for every tile, so seams meet
     z_mm = ((z_avg * 1000.0 / cfg.SCALE) * cfg.VERT_EXAG + cfg.BASE_MM).astype(np.float32)
     if cfg.COAST_STEP_MM > 0:
         z_mm = np.where(z_avg > 0, z_mm + cfg.COAST_STEP_MM, z_mm).astype(np.float32)
@@ -2327,6 +2340,8 @@ def tile_signature(cfg):
         parts += ("bowties-v1", cfg.DOVETAIL_HEIGHT_MM, cfg.DOVETAIL_CLEARANCE_MM)
     if cfg.HEIGHTS_FROM_LOWEST_LAND:                       # only then: tiles from sea level keep their signature
         parts += ("from-lowest-land-v1",)
+    if cfg.HEIGHT_CURVE != 1:                              # only then: straight tiles keep their signature
+        parts += ("height-curve-v1", cfg.HEIGHT_CURVE)
     if cfg.CROPS_PATH:                                     # only then: tiles without cropland keep their signature
         parts += ("crops-paint-v1", cfg.CROPS_FILAMENT)
     if _edge_grows_past_cells(cfg):                        # only then do the tiles differ from those of earlier versions
@@ -3061,7 +3076,7 @@ def main(argv=None):
     cfg = load_config(Path(a.config).resolve(), **({"N_WORKERS": a.workers} if a.workers else {}))
     if a.status:
         tiles, problem = tile_status(cfg)
-        found = relief.suggest(cfg.DEM_PATH, cfg.SCALE, cfg.HEIGHTS_FROM_LOWEST_LAND)
+        found = relief.suggest(cfg.DEM_PATH, cfg.SCALE, cfg.HEIGHTS_FROM_LOWEST_LAND, cfg.HEIGHT_CURVE)
         tell(event="status", tiles=[t._asdict() for t in tiles], problem=problem, heights=found and {"factor": found.factor, "text": found.text})
         for t in tiles:
             info(f"{t.tag}: {t.text}")

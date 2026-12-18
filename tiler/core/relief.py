@@ -31,20 +31,40 @@ class Suggestion(NamedTuple):
 
 def lowest_land(dem_path, threshold=0.0):
     """The lowest height of the land (cells above `threshold`) in a DEM of the prep stage; None if it has none. Read once per file version."""
+    return _land_range(dem_path, threshold)[0]
+
+
+def highest_land(dem_path, threshold=0.0):
+    """The same for the highest."""
+    return _land_range(dem_path, threshold)[1]
+
+
+def _land_range(dem_path, threshold):
     st = os.stat(dem_path)
-    return _lowest(str(dem_path), st.st_mtime_ns, st.st_size, float(threshold))
+    return _range(str(dem_path), st.st_mtime_ns, st.st_size, float(threshold))
 
 
 @functools.lru_cache(maxsize=8)
-def _lowest(path, _mtime, _size, threshold):
-    low = math.inf
+def _range(path, _mtime, _size, threshold):
+    low, high = math.inf, -math.inf
     with rasterio.open(path) as src:
         for _, window in src.block_windows(1):
             z = src.read(1, window=window, masked=True).compressed()
             z = z[np.isfinite(z) & (z > threshold)]
             if z.size:
-                low = min(low, float(z.min()))
-    return None if low == math.inf else low
+                low, high = min(low, float(z.min())), max(high, float(z.max()))
+    return (None, None) if low == math.inf else (low, high)
+
+
+def curve(z, power, top):
+    """Heights above the reference (0 = sea, or the lowest land) bent by HEIGHT_CURVE: top * (z / top) ** power for land, the sea (0 and below) as it is.
+    top: the map's highest land above the reference, so the highest point stays where it is, the same for every tile (seams meet). Below 1 the low
+    ground rises and the mountains are tamed; 1 = straight, z itself."""
+    if power == 1 or not top or top <= 0:
+        return z
+    z = np.asarray(z)
+    up = np.maximum(z, 0) / np.float32(top)
+    return np.where(z > 0, np.float32(top) * up ** np.float32(power), z).astype(z.dtype, copy=False)
 
 
 def shift(dem_path, threshold, min_land):
@@ -53,9 +73,10 @@ def shift(dem_path, threshold, min_land):
     return max(0.0, low - min_land) if low is not None else 0.0
 
 
-def suggest(dem_path, scale, from_lowest=False):
+def suggest(dem_path, scale, from_lowest=False, power=1.0):
     """Suggestion for a DEM of the prep stage (0 m = sea), or None if there is no such file, no land in it, or nothing but flat land.
-    from_lowest: heights count from the lowest land, not from the sea (HEIGHTS_FROM_LOWEST_LAND): the highest point is measured from there."""
+    from_lowest: heights count from the lowest land, not from the sea (HEIGHTS_FROM_LOWEST_LAND): the highest point is measured from there.
+    power: HEIGHT_CURVE, put on before measuring."""
     try:
         with rasterio.open(dem_path) as src:
             k = max(1.0, math.sqrt(src.width * src.height / CELLS))
@@ -65,9 +86,10 @@ def suggest(dem_path, scale, from_lowest=False):
     z = z[np.isfinite(z) & (z > 0)]
     if not z.size:
         return None
-    low, high = np.percentile(z, (1, 99))
     floor = float(z.min()) if from_lowest else 0.0
-    relief, highest = float(high - low) * 1000 / scale, (float(z.max()) - floor) * 1000 / scale          # mm at the true scale
+    z = curve(z - floor, power, float(z.max()) - floor)                # heights above the reference
+    low, high = np.percentile(z, (1, 99))
+    relief, highest = float(high - low) * 1000 / scale, float(z.max()) * 1000 / scale          # mm at the true scale
     if relief <= 0:
         return None
     wanted = [s for s in STEPS if s * highest <= HIGHEST_MM] or STEPS[:1]

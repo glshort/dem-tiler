@@ -51,6 +51,8 @@ BASE_MM = 10.0                     # solid base under sea level (Z=0) = 50 x 0.2
 VERT_EXAG = 2.0                    # vertical exaggeration; the prep stage dem says what would suit the heights of the map, and so does the Generate tab
 HEIGHTS_FROM_LOWEST_LAND = false   # false = heights count from sea level (what you see is the height above the sea); true = from the map's lowest land,
                                    # which sits just above the base: for high inland maps, which would otherwise stand on a thick slab
+HEIGHT_CURVE = 1.0                 # 1 = heights to one scale; below 1 (0.2 to 2) lifts the low ground and tames the mountains: height = top x (h / top) ^ curve,
+                                   # top = the map's highest land, which stays where it is (the same rule for every tile, so seams meet). Before VERT_EXAG
 COAST_STEP_MM = 0.24               # added to every land cell (DEM > 0): three 0.08 mm layers, so land always starts on a layer boundary
 NODATA = -9999.0
 MIN_LAND_ELEV_M = 2.0              # land mask (LAND_MASK_PATH): DEM cells inside the mask are raised to at least this elevation (m); higher cells are untouched.

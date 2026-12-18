@@ -37,9 +37,10 @@ OPTIONAL_KEYS = (                  # may be omitted in the file -> None (or the 
     "SURFACE_ICE_PATH", "LAND_MASK_PATH", "SURFACE_WATER_PATH", "SURFACE_WATER_FILAMENT", "PAINT_LEAF_MM", "PAINT_MAX_DEPTH",
     "SURFACE_WATER_MIN_WIDTH_MM", "BULLNOSE_ENABLED", "UNMAPPED_PATH", "UNMAPPED_FILAMENT", "SURFACE_ICE_FILAMENT",
     "ALL_VEG_PATH", "ALL_VEG_FILAMENT", "FOREST_PATH", "FOREST_FILAMENT", "CROPS_PATH", "CROPS_FILAMENT", "WALL_COLOR_DEPTH_MM",
-    "TARGET_PRINTER", "DUAL_X_MM", "OVERHANG_PATH", "BOWTIES_PATH", "HEIGHTS_FROM_LOWEST_LAND", *UNUSED_KEYS,
+    "TARGET_PRINTER", "DUAL_X_MM", "OVERHANG_PATH", "BOWTIES_PATH", "HEIGHTS_FROM_LOWEST_LAND", "HEIGHT_CURVE", *UNUSED_KEYS,
 )
-PATH_KEYS = (                      # relative paths are resolved against the config file's folder
+CURVE_RANGE = (0.2, 2.0)          # HEIGHT_CURVE
+PATH_KEYS = (                    # relative paths are resolved against the config file's folder
     "DEM_PATH", "GRID_PATH", "BORDER_PATH", "OVERHANG_PATH", "OUTPUT_FOLDER", "BAMBU_TEMPLATE_3MF",
     "TEMPLATES_BAMBU_TEMPLATE_3MF", "MOUNT_POINTS_PATH", "SURFACE_ICE_PATH", "LAND_MASK_PATH", "SURFACE_WATER_PATH",
     "UNMAPPED_PATH", "ALL_VEG_PATH", "FOREST_PATH", "CROPS_PATH", "BOWTIES_PATH",
@@ -149,7 +150,8 @@ def _fill_defaults(v):
             ("WALL_COLOR_DEPTH_MM", 0.4),                          # the top colour runs this far down seam walls (5 x 0.08 mm land layers), all the way down coast walls; 0 = off
             ("UNMAPPED_FILAMENT", v["LAND_BASE_FILAMENT"]),        # unmapped land colour: stone
             ("BULLNOSE_ENABLED", True),
-            ("HEIGHTS_FROM_LOWEST_LAND", False)):                  # heights count from sea level
+            ("HEIGHTS_FROM_LOWEST_LAND", False),                   # heights count from sea level
+            ("HEIGHT_CURVE", 1.0)):                                # straight
         if v[key] is None:
             v[key] = default
 
@@ -205,6 +207,9 @@ def _check(v):
     for key in ("BULLNOSE_ENABLED", "HEIGHTS_FROM_LOWEST_LAND"):
         if not isinstance(v[key], bool):
             raise SystemExit(f"config: {key} must be true or false.")
+    c = v["HEIGHT_CURVE"]
+    if isinstance(c, bool) or not isinstance(c, (int, float)) or not CURVE_RANGE[0] <= c <= CURVE_RANGE[1]:
+        raise SystemExit(f"config: HEIGHT_CURVE must be a number from {CURVE_RANGE[0]:g} to {CURVE_RANGE[1]:g} (1 = straight; below 1 lifts the low ground).")
     if not (isinstance(v["BULLNOSE_ROWS"], int) and 2 <= v["BULLNOSE_ROWS"] <= 40):
         raise SystemExit("config: BULLNOSE_ROWS must be a whole number from 2 to 40.")
     if v["LAND_MASK_PATH"] and not v["MIN_LAND_ELEV_M"] > v["SEA_THRESHOLD_M"]:

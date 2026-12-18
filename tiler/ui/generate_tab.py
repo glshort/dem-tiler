@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComb
                                QPlainTextEdit, QProgressBar, QPushButton, QRadioButton, QScrollArea, QSplitter, QStyle, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from tiler.core.common import KEYS, LAYOUT
+from tiler.core.config import CURVE_RANGE
 from tiler.core.layout import parse_template_settings, read_template_raw
 from tiler.ui.prep_process import BuildProcess
 from tiler.ui.prep_tab import COLOURS, NumberField, _dot, add_text, capital
@@ -200,7 +201,8 @@ class GenerateTab(QWidget):
         self.stop()
         self.project, self.tiles, self.problem, self._stale, self.heights = project, {}, "", True, None
         self.log.clear()
-        self.tile_view.show_project(project, lambda: (tile_colours(project), self.fields["VERT_EXAG"].value(), self.fields["TEMPLATES_HEIGHT_MM"].value()))
+        self.tile_view.show_project(project, lambda: (tile_colours(project), self.fields["VERT_EXAG"].value(), self.fields["TEMPLATES_HEIGHT_MM"].value(),
+                                                      self.fields["HEIGHT_CURVE"].value()))
         self._fill_list()
         self._show_settings()
         self.show_saved()
@@ -249,6 +251,17 @@ class GenerateTab(QWidget):
             line.addWidget(self.heights_button)
             form.addRow("", line)
             self._show_heights()
+            value = p.get("HEIGHT_CURVE")
+            field = self.fields["HEIGHT_CURVE"] = NumberField(Setting("HEIGHT_CURVE", "", "number", zero="", maximum=CURVE_RANGE[1]), 1.0)
+            field.setMinimum(CURVE_RANGE[0])
+            field.setDecimals(2)
+            field.setStepType(field.StepType.DefaultStepType)
+            field.setSingleStep(0.05)
+            field.setValue(value if isinstance(value, (int, float)) and not isinstance(value, bool) else 1.0)
+            field.setToolTip("1 = all heights to one scale. Below 1 lifts the low ground and tames the mountains; the highest point of the map stays "
+                             "where it is.\nThe same for every tile, so the seams meet. The suggested exaggeration follows it once saved.")
+            field.valueChanged.connect(lambda v: self._set("HEIGHT_CURVE", v, "terrain"))
+            form.addRow("Height curve", field)
             line, self.reference = QHBoxLayout(), QButtonGroup(page)
             lowest = bool(p.get("HEIGHTS_FROM_LOWEST_LAND"))
             for value, text, tip in REFERENCE:

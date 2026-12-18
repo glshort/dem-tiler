@@ -1311,6 +1311,9 @@ def test_tile_previews(window, generate, monkeypatch):
     assert middle()[2] > middle()[0] and window.isWindowModified()   # the template's blue, without saving
     tab.fields["VERT_EXAG"].setValue(5)
     tab.wait(lambda: view.text.text() != text)
+    tab.fields["HEIGHT_CURVE"].setValue(0.5)                         # bent when drawn, without reading the tile again
+    tab.wait(lambda: view._drawn and view._drawn[3] == 0.5)
+    assert window.project.get("HEIGHT_CURVE") == 0.5 and view._bent_tile[2].curve == 0.5 and view._bent_tile[0] is view.tile
     assert window.save()
     started.clear()
     tab.list.setCurrentItem(tab.items["tile_04"])

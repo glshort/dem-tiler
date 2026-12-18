@@ -23,6 +23,7 @@ from shapely.geometry import box
 from tiler.core.common import KEYS, LAYOUT, utf8_output
 from tiler.core.config import load_config
 from tiler.core.layout import bowtie_pockets, bullnose_levels, load_bowties, mount_circles
+from tiler.core.relief import curve
 
 PIXEL_MM, MAX_PIXELS = 0.1, 3000   # on the print; a big tile gets coarser pixels
 # What a pixel can be, as the setting with its filament slot; 0 = outside the tile. Later ones are painted over earlier ones, like in paint_tile
@@ -61,10 +62,23 @@ class TilePicture(NamedTuple):
     mm_per_m: float                # print height of a metre without exaggeration
     step_mm: float                 # what all land is raised by
     coast: np.ndarray              # for each of `walls`: True = it faces the sea (colour down to it), False = a seam (colour wall_colour_mm down)
+    top_m: float = 0.0             # the whole map's highest land, which HEIGHT_CURVE leaves where it is; 0 = none
+    curve: float = 1.0             # HEIGHT_CURVE the heights are bent by; read_tile leaves them straight, bent() bends them
 
     def highest_mm(self, exaggeration):
         """How far the highest land rises above the sea on the print."""
         return self.highest_m * self.mm_per_m * exaggeration + self.step_mm if self.highest_m > 0 else 0.0
+
+    def bent(self, power):
+        """The same tile with its heights bent by HEIGHT_CURVE = power (from straight ones), as the tiler does it."""
+        if power == self.curve:
+            return self
+        if self.curve != 1:
+            raise ValueError("bent() starts from straight heights")
+        bend = lambda z: curve(z, power, self.top_m)
+        walls = self.walls.copy()
+        walls[..., 2] = bend(walls[..., 2])
+        return self._replace(heights=bend(self.heights), walls=walls, highest_m=float(bend(np.float32(self.highest_m))), curve=power)
 
     @property
     def size_mm(self):
@@ -342,7 +356,8 @@ def read_tile(cfg, name):
                        on_print(walls), on_print(sides, past[..., None]), on_print(rim), squares, on_print(sea),
                        on_print(back), on_print(back_walls), on_print(marks),
                        on_print(others), on_print(posts), cfg.BASE_MM, float(rim_mm),
-                       cfg.WALL_COLOR_DEPTH_MM, pixel_mm, float(heights.max()) if heights.size else 0.0, 1 / mm, cfg.COAST_STEP_MM, coast)
+                       cfg.WALL_COLOR_DEPTH_MM, pixel_mm, float(heights.max()) if heights.size else 0.0, 1 / mm, cfg.COAST_STEP_MM, coast,
+                       tiler.map_top(cfg) or 0.0)                   # heights straight: HEIGHT_CURVE is put on when drawing, like VERT_EXAG
 
 
 def _flat(shapes):
@@ -429,7 +444,7 @@ def save(tile, path):
 def load(path):
     with np.load(path) as f:
         kind = LayoutPicture if "sheets" in f else KeysPicture if "plates" in f else TilePicture
-        return kind(*(f[k] if f[k].ndim else f[k].item() for k in kind._fields))
+        return kind(*(f[k] if f[k].ndim else f[k].item() for k in kind._fields if k in f))
 
 
 def main(argv=None):
