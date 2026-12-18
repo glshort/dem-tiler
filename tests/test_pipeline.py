@@ -226,10 +226,28 @@ def test_coast_walls_coloured_down_to_the_sea(tmp_path):
     lo, hi = c.SEA_Z, c.SEA_Z + 5.0                                       # a block of land 10 x 10 mm, 5 mm above the sea
     mesh = build_tiles.trimesh.creation.box(bounds=[[0, 0, lo], [10, 10, hi]])
     cut, codes, _ = build_tiles.paint_tile(c, mesh, forest_final=box(-50, -50, 60, 60), sea_final=box(10, -1, 12, 11))   # sea to the east
-    centres, forest = np.asarray(cut.vertices)[np.asarray(cut.faces)].mean(axis=1), build_tiles.paint_code(c.FOREST_FILAMENT)
-    east, west = [[code for (x, _, _), code in zip(centres, codes) if side(x)] for side in (lambda x: x > 9.999, lambda x: x < 1e-3)]
-    assert east and set(east) == {forest}                                 # coast: one colour, top to bottom
-    assert west and forest not in set(west)                               # seam: painted as trees, forest over stone
+    tri = np.asarray(cut.vertices)[np.asarray(cut.faces)]
+    centres, forest, stone = tri.mean(axis=1), build_tiles.paint_code(c.FOREST_FILAMENT), build_tiles.paint_code(c.LAND_BASE_FILAMENT)
+    east, west = [[i for i, (x, _, _) in enumerate(centres) if side(x)] for side in (lambda x: x > 9.999, lambda x: x < 1e-3)]
+    assert east and {codes[i] for i in east} == {forest}                  # coast: one colour, top to bottom
+    # seam: cut along the line WALL_COLOR_DEPTH_MM under the top, forest above it and stone below, each piece one colour
+    line = hi - c.WALL_COLOR_DEPTH_MM
+    assert west and {codes[i] for i in west} == {forest, stone}
+    area = lambda i: np.linalg.norm(np.cross(tri[i, 1] - tri[i, 0], tri[i, 2] - tri[i, 0])) / 2
+    for i in west:
+        assert (tri[i, :, 2].min() >= line - 1e-6) if codes[i] == forest else (tri[i, :, 2].max() <= line + 1e-6)
+    assert sum(area(i) for i in west if codes[i] == forest) == pytest.approx(10 * c.WALL_COLOR_DEPTH_MM)
+
+
+def test_tall_walls_are_cut_not_painted_as_deep_trees(tmp_path):
+    """A tall, narrow seam wall (Greenland's ice sheet: 0.27 mm wide, several mm high) gets no paint trees: it is cut along the colour line."""
+    cfg, _ = make_project(tmp_path)
+    c = load_config(cfg)
+    lo, hi = c.SEA_Z, c.SEA_Z + 8.0
+    mesh = build_tiles.trimesh.creation.box(bounds=[[0, 0, lo], [0.27, 10, hi]])
+    cut, codes, note = build_tiles.paint_tile(c, mesh, forest_final=box(-50, -50, 60, 60), sea_final=box(5, -1, 6, 11))   # no sea at the walls
+    whole = {build_tiles.paint_code(s) for s in range(1, 19)} | {""}
+    assert set(codes) <= whole, note                                      # no trees anywhere
 
 
 def test_glaciers(tmp_path):

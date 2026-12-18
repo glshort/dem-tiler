@@ -1835,14 +1835,35 @@ def _boundary_dist_fn(poly):
         if len(c) >= 2:
             segs.append(np.stack([c[:-1], c[1:]], axis=1))
     if not segs:
-        return lambda x, y: np.full(np.shape(x), np.inf)
+        f = lambda x, y, upto=None: np.full(np.shape(x), np.inf)
+        f.crosses = lambda corners: np.zeros(len(corners), dtype=bool)
+        return f
     S = np.concatenate(segs)
     S = S[np.any(S[:, 0] != S[:, 1], axis=1)]
     tree = shapely.STRtree(shapely.linestrings(S))
 
-    def f(x, y):
-        _, d = tree.query_nearest(shapely.points(x, y), return_distance=True, all_matches=False)
-        return np.asarray(d, dtype=np.float64)
+    def f(x, y, upto=None):
+        """upto: only distances up to this matter, farther ones come back as inf. The search then stays near each point: without it,
+        points far from every outline (inside the Greenland ice sheet) made the nearest search take 94% of a 33 min tile."""
+        if upto is None:
+            _, d = tree.query_nearest(shapely.points(x, y), return_distance=True, all_matches=False)
+            return np.asarray(d, dtype=np.float64)
+        out = np.full(np.shape(x), np.inf)
+        if np.size(x):
+            (qi, _), d = tree.query_nearest(shapely.points(x, y), max_distance=float(upto), return_distance=True, all_matches=False)
+            out[qi] = d
+        return out
+
+    def crosses(corners):
+        """bool per triangle (corners (n, 3, 2), seen from above): does the outline touch it? Walls are nearly upright, so these
+        triangles are slivers: grown by a hair, so that one with no width still counts what crosses it."""
+        hit = np.zeros(len(corners), dtype=bool)
+        if len(corners):
+            rings = shapely.linestrings(np.concatenate([corners, corners[:, :1]], axis=1))
+            qi, _ = tree.query(shapely.buffer(rings, 1e-6, quad_segs=1), predicate="intersects")
+            hit[qi] = True
+        return hit
+    f.crosses = crosses
     return f
 
 
@@ -1872,12 +1893,12 @@ def _upward_land(cfg, P, F, chunk=1000000):
     return out
 
 
-def _split_by_field(cfg, P, Fld, F, col, min_edge=0.0, land_only=True):
+def _split_by_field(cfg, P, Fld, F, col, min_edge=0.0, land_only=True, only=None):
     """Cut triangles of F along the zero contour of Fld[:, col] (sides: > 0 and <= 0). Only triangles whose longest edge exceeds
     min_edge (mm; 0 = all) are cut along the contour; the neighbours that share a cut edge are subdivided just enough to use the
     same new vertex (a fan from it), so the mesh stays watertight (no T-junctions) and the cutting never spreads along the contour.
     New vertices are appended to P and Fld (all fields interpolated linearly along the cut edge). land_only=False cuts every crossing
-    face (used for the sea-level cut), not only paintable land. Returns (P, Fld, F)."""
+    face (used for the sea-level cut), not only paintable land; only = bool per face: cut none but these. Returns (P, Fld, F)."""
     f = Fld[:, col]
     pos = f[F] > 0
     cnt = pos.sum(axis=1)
@@ -1898,6 +1919,8 @@ def _split_by_field(cfg, P, Fld, F, col, min_edge=0.0, land_only=True):
         big = np.ones(len(sel), dtype=bool)
     if land_only:
         big &= _upward_land(cfg, P, F[sel])                                            # only paintable land is cut (never walls, bottom, sea)
+    if only is not None:
+        big &= only[sel]
     if not big.any():
         return P, Fld, F
     key = lambda u, v: np.minimum(u, v).astype(np.int64) * n + np.maximum(u, v)
@@ -1990,7 +2013,7 @@ def paint_trees(cfg, P, F, layers, base=None):
                 k = np.nonzero(elig[root])[0]
                 if len(k):
                     st[k[shapely.contains_xy(g, cx[k, 0], cx[k, 1])]] = slot
-                    clear[k] &= dist(cx[k, 0], cx[k, 1]) > R[k]
+                    clear[k] &= dist(cx[k, 0], cx[k, 1], R[k].max()) > R[k]
         return st, clear
 
     return _tree_paint(cfg, P, F, node_state)
@@ -2059,6 +2082,79 @@ def _paint_nodes(cfg, P, F, node_state):
 
 WALL_SAMPLE_IN_MM = 0.05  # wall colours are read this far inside the solid (seen from above), off the cell outline the paint polygons share
 WALL_TOP_TOL_MM = 0.02   # a wall point takes the colour on top only if a top edge lies within this distance of it (seen from above)
+# a wall piece that reaches less than PAINT_LEAF_MM across the colour line counts as on its side: the cut is straight within a face, the line
+# (top edge minus WALL_COLOR_DEPTH_MM) may bend inside a tall narrow one; the 4-way splits before drew it no finer than that either
+
+
+def _wall_faces(P, F, stone, up):
+    """bool per face: near-vertical land faces (seams, coast and cliff walls)."""
+    tri = P[F]
+    nz = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    return stone & ~up & (np.abs(nz[:, 2]) <= 0.1 * np.maximum(np.linalg.norm(nz, axis=1), 1e-30))
+
+
+def _wall_inward(P, wf):
+    """Per wall face: WALL_SAMPLE_IN_MM against its outward horizontal normal (x, y). The paint polygons are clipped to the tile cell, so a
+    seam wall lies exactly ON their outline and a test at the wall itself is a coin toss (that gave stone walls with random coloured
+    stripes). Colours are therefore read a little way INSIDE the solid, under the top surface."""
+    tri = P[wf]
+    nrm = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])[:, :2]
+    nrm /= np.maximum(np.linalg.norm(nrm, axis=1), 1e-30)[:, None]
+    return -WALL_SAMPLE_IN_MM * nrm
+
+
+def _wall_tops(P, F, walls, up):
+    """z_top(x, y): height of the nearest top edge of a wall (an edge it shares with upward land faces) above (x, y); NaN where none
+    is within WALL_TOP_TOL_MM."""
+    wf = F[walls]
+    upv = np.zeros(len(P), dtype=bool)
+    upv[F[up].ravel()] = True
+    E = np.concatenate([wf[:, [0, 1]], wf[:, [1, 2]], wf[:, [2, 0]]])
+    E = E[upv[E[:, 0]] & upv[E[:, 1]]]
+    E = np.unique(np.sort(E, axis=1), axis=0)
+    A, B = P[E[:, 0]], P[E[:, 1]]
+    ok = np.hypot(B[:, 0] - A[:, 0], B[:, 1] - A[:, 1]) > 1e-9
+    A, B = A[ok], B[ok]
+    tree = shapely.STRtree(shapely.linestrings(np.stack([A[:, :2], B[:, :2]], axis=1))) if len(A) else None
+
+    def z_top(x, y):
+        out = np.full(len(x), np.nan)
+        if tree is None or not len(x):
+            return out
+        (qi, ti), d = tree.query_nearest(shapely.points(x, y), max_distance=WALL_TOP_TOL_MM, return_distance=True, all_matches=False)
+        a, b = A[ti], B[ti]
+        ab = b[:, :2] - a[:, :2]
+        t = np.clip(((x[qi] - a[:, 0]) * ab[:, 0] + (y[qi] - a[:, 1]) * ab[:, 1]) / np.einsum("ij,ij->i", ab, ab), 0.0, 1.0)
+        z = a[:, 2] + t * (b[:, 2] - a[:, 2])
+        out[qi] = np.where(d <= WALL_TOP_TOL_MM, z, np.nan)
+        return out
+    return z_top
+
+
+def _cut_walls(cfg, P, F, sea=None):
+    """Cut the walls (not the coast walls, which take the top colour all the way down) along the line WALL_COLOR_DEPTH_MM under their
+    top, where the colour on top gives way to stone. Each piece is then all one colour. Painted instead, a tall, narrow wall face was
+    split 4 ways (in width too) down to PAINT_LEAF_MM: thousands of leaves each, and half an hour a tile on Greenland's ice-sheet seams.
+    Returns (P, F)."""
+    zf = P[:, 2][F]
+    stone = (zf.min(axis=1) >= cfg.SEA_Z - 2 * PAINT_SNAP_MM) & (zf.max(axis=1) > cfg.SEA_Z + STONE_MIN_ABOVE_SEA_MM)
+    up = _upward_land(cfg, P, F)
+    walls = _wall_faces(P, F, stone, up)
+    if not walls.any():
+        return P, F
+    z_top = _wall_tops(P, F, walls, up)
+    cut = walls.copy()
+    if sea is not None and not sea.is_empty:
+        shapely.prepare(sea)
+        wi = np.flatnonzero(walls)
+        c, inward = P[F[wi]].mean(axis=1), _wall_inward(P, F[wi])
+        cut[wi[shapely.contains_xy(sea, c[:, 0] - 2 * inward[:, 0], c[:, 1] - 2 * inward[:, 1])]] = False
+    v = np.unique(F[cut])
+    field = np.ones(len(P))
+    f = P[v, 2] - (z_top(P[v, 0], P[v, 1]) - cfg.WALL_COLOR_DEPTH_MM)
+    field[v] = np.where(np.isnan(f), 1.0, f)
+    P, _, F = _split_by_field(cfg, P, field[:, None], F, 0, 0.0, land_only=False, only=cut)
+    return P, F
 
 
 def paint_walls(cfg, P, F, walls, up, layers, unmapped, sea=None):
@@ -2069,22 +2165,8 @@ def paint_walls(cfg, P, F, walls, up, layers, unmapped, sea=None):
     layers = [(polygon, slot)] in paint order; unmapped = (polygon, slot) or None, painted over the whole wall height.
     Returns (codes for the faces `walls`, n_trees, n_leaves)."""
     wf = F[walls]
-    # The paint polygons are clipped to the tile cell, so a seam wall lies exactly ON their outline and a test at the wall itself is a
-    # coin toss (that gave stone walls with random coloured stripes). Colours are therefore read a little way INSIDE the solid, under
-    # the top surface: the wall point moved WALL_SAMPLE_IN_MM against the wall's outward horizontal normal.
-    tri = P[wf]
-    nrm = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])[:, :2]
-    nrm /= np.maximum(np.linalg.norm(nrm, axis=1), 1e-30)[:, None]
-    inward = -WALL_SAMPLE_IN_MM * nrm
-    del tri, nrm
-    upv = np.zeros(len(P), dtype=bool)
-    upv[F[up].ravel()] = True
-    E = np.concatenate([wf[:, [0, 1]], wf[:, [1, 2]], wf[:, [2, 0]]])
-    E = E[upv[E[:, 0]] & upv[E[:, 1]]]
-    E = np.unique(np.sort(E, axis=1), axis=0)
-    A, B = P[E[:, 0]], P[E[:, 1]]
-    ok = np.hypot(B[:, 0] - A[:, 0], B[:, 1] - A[:, 1]) > 1e-9
-    A, B = A[ok], B[ok]
+    inward = _wall_inward(P, wf)
+    z_top = _wall_tops(P, F, walls, up)
     lay = []
     for g, slot in layers:
         if g is not None and not g.is_empty:
@@ -2099,32 +2181,20 @@ def paint_walls(cfg, P, F, walls, up, layers, unmapped, sea=None):
         shapely.prepare(sea)
     else:
         sea = None
-    if len(A):
-        tree = shapely.STRtree(shapely.linestrings(np.stack([A[:, :2], B[:, :2]], axis=1)))
-
-    def z_top(x, y):
-        """Height of the nearest top edge above (x, y); NaN where no top edge is within WALL_TOP_TOL_MM."""
-        out = np.full(len(x), np.nan)
-        if not len(A) or not len(x):
-            return out
-        (qi, ti), d = tree.query_nearest(shapely.points(x, y), max_distance=WALL_TOP_TOL_MM, return_distance=True, all_matches=False)
-        a, b = A[ti], B[ti]
-        ab = b[:, :2] - a[:, :2]
-        t = np.clip(((x[qi] - a[:, 0]) * ab[:, 0] + (y[qi] - a[:, 1]) * ab[:, 1]) / np.einsum("ij,ij->i", ab, ab), 0.0, 1.0)
-        z = a[:, 2] + t * (b[:, 2] - a[:, 2])
-        out[qi] = np.where(d <= WALL_TOP_TOL_MM, z, np.nan)
-        return out
 
     def node_state(X, cx, root):
         n = len(cx)
         Rn = np.max(np.linalg.norm(X - cx[:, None, :], axis=2), axis=1)
         col = np.full(n, cfg.LAND_BASE_FILAMENT, dtype=np.int32)      # the colour on top at this point (seen from above)
         clear = np.ones(n, dtype=bool)
-        R2 = np.max(np.linalg.norm(X[:, :, :2] - cx[:, None, :2], axis=2), axis=1)
         sx, sy = cx[:, 0] + inward[root, 0], cx[:, 1] + inward[root, 1]    # sample point just inside the solid
+        # the colour can change inside a node only where an outline crosses the strip its points are sampled in (the node seen from
+        # above, moved inward like the sample point). Not "an outline nearer than the node's radius": outlines run ALONG the walls
+        # (paint clipped to the coast and the tile edge), so that split every coloured wall face 8 levels deep (Greenland: 30 min a tile).
+        strip = X[:, :, :2] + inward[root][:, None, :]
         for g, slot, dist in lay:
             col[shapely.contains_xy(g, sx, sy)] = slot
-            clear &= dist(sx, sy) > R2
+            clear &= ~dist.crosses(strip)
         zt = z_top(cx[:, 0], cx[:, 1])
         line = zt - cfg.WALL_COLOR_DEPTH_MM                             # the top colour runs down to here
         if sea is not None:                                             # coast walls: all the way down (the point just outside is sea)
@@ -2134,12 +2204,20 @@ def paint_walls(cfg, P, F, walls, up, layers, unmapped, sea=None):
         st = np.where(above, col, cfg.LAND_BASE_FILAMENT).astype(np.int32)
         coloured = col != cfg.LAND_BASE_FILAMENT
         crosses = np.abs(np.nan_to_num(cx[:, 2] - line, nan=1e9)) <= 2.0 * Rn
+        # where the line is known at all three corners: it crosses only if they lie on both sides of it. The walls were cut along it
+        # (_cut_walls), so their pieces just touch it; the test above would still split them 8 levels deep (Greenland: 30 min a tile).
+        line_c = z_top(X[:, :, 0].ravel(), X[:, :, 1].ravel()).reshape(n, 3) - cfg.WALL_COLOR_DEPTH_MM
+        if sea is not None:
+            line_c = np.where(coast[:, None], -np.inf, line_c)
+        dz = X[:, :, 2] - line_c
+        known = ~np.isnan(dz).any(axis=1)
+        crosses[known] = (dz[known].max(axis=1) > cfg.PAINT_LEAF_MM) & (dz[known].min(axis=1) < -cfg.PAINT_LEAF_MM)
         clear &= ~(coloured & crosses)
         clear |= ~crosses & ~above                                  # wholly below the line (or no top edge above it): plain stone
         if unm is not None:
             g, slot, dist = unm
             st[shapely.contains_xy(g, sx, sy)] = slot
-            clear &= dist(sx, sy) > R2
+            clear &= ~dist.crosses(strip)
         return st, clear
 
     return _tree_paint(cfg, P, wf, node_state)
@@ -2166,6 +2244,8 @@ def paint_tile(cfg, mesh, allveg_final=None, forest_final=None, water_final=None
     n0 = len(F)
     for col in range(Fld.shape[1]):
         P, Fld, F = _split_by_field(cfg, P, Fld, F, col, cfg.PAINT_SPLIT_MIN_EDGE_MM)
+    if cfg.WALL_COLOR_DEPTH_MM > 0:
+        P, F = _cut_walls(cfg, P, F, sea_final)
     out = trimesh.Trimesh(vertices=P, faces=F, process=False)
     elig = _upward_land(cfg, P, F)
     zf = P[:, 2][F]                                      # z only: (faces x 3), not (faces x 3 x 3)
@@ -2179,10 +2259,7 @@ def paint_tile(cfg, mesh, allveg_final=None, forest_final=None, water_final=None
     codes, n_trees, n_leaves = paint_trees(cfg, P, F, layers, base)
     n_wall = 0
     if cfg.WALL_COLOR_DEPTH_MM > 0:
-        tri = P[F]
-        nz = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
-        walls = stone & ~elig & (np.abs(nz[:, 2]) <= 0.1 * np.maximum(np.linalg.norm(nz, axis=1), 1e-30))   # near-vertical land faces
-        del tri, nz
+        walls = _wall_faces(P, F, stone, elig)
         if walls.any():
             wc, wt, wl = paint_walls(cfg, P, F, walls, elig,
                                      [*crops, (allveg_final, cfg.ALL_VEG_FILAMENT), (forest_final, cfg.FOREST_FILAMENT),
