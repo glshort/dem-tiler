@@ -1,4 +1,4 @@
-"""The ocean border and the tile grid: their geometry on simple shapes, and a map made without any of its own."""
+"""The outermost border and the tile grid: their geometry on simple shapes, and a map made without any of its own."""
 import json
 import subprocess
 import sys
@@ -178,7 +178,7 @@ OCEAN_MIN_PART_PERCENT = 0
 GRID_TILE_MARGIN_MM = 2.0
 GRID_JOIN_BELOW_PERCENT = 10.0
 ''', encoding="utf-8")
-    assert "Land mask: waiting for Ocean border" in run("tiler.core.prep_inputs", prep, "--status")
+    assert "Land mask: waiting for Outermost border" in run("tiler.core.prep_inputs", prep, "--status")
     out = run("tiler.core.prep_inputs", prep)
     border, grid = (gpd.read_file(tmp_path / "interim" / f"{n}.gpkg") for n in ("ocean_border", "tile_grid"))
     c = load_config(cfg)
@@ -187,9 +187,9 @@ GRID_JOIN_BELOW_PERCENT = 10.0
     assert list(grid.tile_id) == list(range(1, len(grid) + 1)) and grid.union_all().contains(border.union_all())
     assert len(border) == 2 and grid.geometry.iloc[-1].contains(land[1]) and not grid.geometry.iloc[:-1].intersects(land[1]).any()
     again = run("tiler.core.prep_inputs", prep)
-    assert all(f"{s}: up to date" in again for s in ("Ocean border", "Land mask", "DEM", "Tile grid"))
+    assert all(f"{s}: up to date" in again for s in ("Outermost border", "Land mask", "DEM", "Tile grid"))
     other = run("tiler.core.prep_inputs", prep, "--status", "--with", '{"PRINT_SIZE_MM": 70}')
-    assert "Ocean border: out of date" in other and "Tile grid: out of date" in other
+    assert "Outermost border: out of date" in other and "Tile grid: out of date" in other
     build(c)
     assert len(list((tmp_path / "tiles").glob("*.3mf"))) == len(grid) > 1
 
@@ -197,7 +197,7 @@ GRID_JOIN_BELOW_PERCENT = 10.0
 def test_tile_status_without_border_or_grid(tmp_path):
     """Before those prep stages have run: one sentence about what is missing, no traceback."""
     cfg, _ = make_project(tmp_path)
-    for name, text in (("tiles", "There is no tile grid yet"), ("ocean_border", "There is no ocean border yet")):
+    for name, text in (("tiles", "There is no tile grid yet"), ("ocean_border", "There is no outermost border yet")):
         (tmp_path / f"{name}.gpkg").unlink()
         r = subprocess.run([sys.executable, "-m", "tiler.core.build_tiles", str(cfg), "--status"], cwd=ROOT, capture_output=True, text=True,
                            encoding="utf-8", errors="replace")

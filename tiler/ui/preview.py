@@ -48,7 +48,7 @@ class Layer(NamedTuple):
 
 
 LAYERS = (                         # from the bottom up
-    Layer("ocean_border", "OCEAN_PATH", "Ocean border", "#cfe3ee", "#1f5f99", True),
+    Layer("ocean_border", "OCEAN_PATH", "Outermost border", "#cfe3ee", "#1f5f99", True),
     Layer("land_mask", "LAND_MASK_PATH", "Land", "#c9bfa5", shown=True, opacity=0.75),
     Layer("unmapped", "UNMAPPED_PATH", "Unmapped land", "#a3a3a3", shown=True, opacity=0.7),
     Layer("all_veg", "ALL_VEG_PATH", "All vegetation", "#a9c98a", opacity=0.7),
@@ -146,12 +146,12 @@ class Grid(NamedTuple):
 
 
 def read_grid(path, crs, id_field=None, settings=None, ocean=None):
-    """The tile grid, checked by the tiler's own rules if the project's settings file and the ocean border are given."""
+    """The tile grid, checked by the tiler's own rules if the project's settings file and the outermost border are given."""
     good = _features(path, crs)
     column = tile_id_column([c for c in good.columns if c != good.geometry.name], id_field)
     labels = {i: tile_label(None if column is None else good.at[i, column], i) for i in good.index}
     tags, _ = tile_tags(labels)
-    check, unchecked = None, "" if ocean else "there is no ocean border yet"
+    check, unchecked = None, "" if ocean else "there is no outermost border yet"
     if ocean and len(good):
         try:
             check = check_grid(load_config(settings, OCEAN_PATH=str(ocean), GRID_PATH=str(path)), good, ocean)
@@ -165,7 +165,7 @@ def read_grid(path, crs, id_field=None, settings=None, ocean=None):
 
 
 def read_holes(path, crs, settings=None, ocean=None):
-    """([(x, y)], their radius on the map; 0 = not known without the project's settings and the ocean border)"""
+    """([(x, y)], their radius on the map; 0 = not known without the project's settings and the outermost border)"""
     points = shapely.get_parts(np.asarray(_features(path, crs).geometry.values, dtype=object))
     points = points[shapely.get_type_id(points) == 0]
     radius = 0.0
@@ -533,7 +533,7 @@ class Preview(QWidget):
         return self.project.to_path(self.project.get(layer.key)) if self.project else None
 
     def _to_check_with(self):
-        """(settings file, ocean border, ID column, state of all files that count) to check the tile grid with. No border while it is being made."""
+        """(settings file, outermost border, ID column, state of all files that count) to check the tile grid with. No border while it is being made."""
         ocean = LAYERS[0]
         border = self._file(ocean)
         if border is None or not border.is_file() or self._state(ocean):
@@ -572,7 +572,7 @@ class Preview(QWidget):
         else:
             text = "\n".join(f"{la.label} can't be shown: {self.errors[la.name]}" for la in LAYERS if la.name in self.errors and self.boxes[la.name].isChecked())
             if not text and not self.items and self.project:
-                text = "Nothing to show yet: run the stages, or pick your own ocean border and tile grid."
+                text = "Nothing to show yet: run the stages, or pick your own outermost border and tile grid."
         self.note.setText(text)
         self.note.setVisible(bool(text))
         self._place_note()

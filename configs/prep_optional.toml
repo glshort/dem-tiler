@@ -7,7 +7,7 @@
 # another nozzle. The same sizes can be given on the ground instead, with _M or _KM2 at the end (WATER_GROW_M = 200.0): those win.
 
 
-# ---------------------------------------------------------------- stage 0: ocean border (the outline of the whole map)
+# ---------------------------------------------------------------- stage 0: outermost border (the outline of the whole map)
 # A smooth line around the land in LAND_SOURCE: buffered out and partly back in, so bays and straits are bridged, then simplified and rounded.
 # Where the land ends in a long straight border (as Alaska does along 141 W), the line runs exactly parallel to it, with sharp corners.
 # Far-off islands are left out. All sizes are millimetres on the print, so they suit any map. LAND_EDITS are not used here.
@@ -33,7 +33,7 @@ OCEAN_EDITS = "ocean_border_edits.gpkg"   # your own changes, like LAND_EDITS
 
 
 # ---------------------------------------------------------------- stage 2: unmapped land (neighbouring land)
-# Source polygons -> clipped to the ocean border, small islands dropped, the land mask cut out (it wins where the two overlap), and the
+# Source polygons -> clipped to the outermost border, small islands dropped, the land mask cut out (it wins where the two overlap), and the
 # gaps between the two filled: areas in neither that are closed in by land all around. Water open to the sea is never filled.
 # Where the shared border runs into the sea, the two coasts rarely meet: the unmapped coast is eased into the mapped one (never the other way).
 # Leave out this whole section if the map has no neighbouring land.
@@ -50,7 +50,7 @@ UNMAPPED_EDITS = "unmapped_edits.gpkg"   # your own changes, like LAND_EDITS. Th
 
 
 # ---------------------------------------------------------------- stage 2b: collect source DEMs
-# Finds height rasters just fine enough for the print (cells at most half the DEM's), for the land and unmapped land inside the ocean border, and
+# Finds height rasters just fine enough for the print (cells at most half the DEM's), for the land and unmapped land inside the outermost border, and
 # downloads them into the shared sources folder. Bare ground first where 30 m of trees would show on the print at the default exaggeration (x 2), a
 # surface model where they wouldn't; Copernicus (the whole world) fills what the others leave. Not used while DEM_SOURCES lists files of its own:
 # leave that list empty ([]) to use the ones found here.
@@ -60,7 +60,7 @@ DEM_KIND = "automatic"             # "automatic", "bare ground" or "surface"
 
 
 # ---------------------------------------------------------------- stage 3b: collect land cover
-# Finds land cover for the land inside the ocean border and downloads it, with the classes each layer needs. Automatic: the national source whose
+# Finds land cover for the land inside the outermost border and downloads it, with the classes each layer needs. Automatic: the national source whose
 # data covers the whole map (NLCD 30 m for the lower 48 or for Alaska, NRCan 30 m for Canada), else ESA WorldCover (10 m, the whole world); Esri's
 # 10 m annual map only when named. Used by the land cover layers below whose SOURCE is empty (""); with empty CLASSES ([]) they take the provider's:
 # forest, all vegetation (green, not forest or cropland), cropland.
@@ -174,7 +174,7 @@ WATER_EDITS = "water_edits.gpkg"   # your own changes, like LAND_EDITS
 
 
 # ---------------------------------------------------------------- stage 8: tile grid (a first version, to be refined by hand)
-# Rows and columns over the ocean border, as few tiles as fit on the plate of the printer in project.toml (DUAL_W_MM x DUAL_D_MM, less the margin
+# Rows and columns over the outermost border, as few tiles as fit on the plate of the printer in project.toml (DUAL_W_MM x DUAL_D_MM, less the margin
 # and room for the prime tower). The corners lie on evenly spaced latitudes and longitudes, with straight edges between them. Move the lines in QGIS as you like: an edited grid is used as it is and never replaced unasked.
 # Leave out this section to use a grid of your own (GRID_PATH in project.toml).
 # Output: interim/tile_grid.gpkg, interim/tile_grid_debug.gpkg (the shape and size of every tile).
@@ -211,9 +211,9 @@ MOUNT_OVERHANG_MM = 40.0           # how far a part of a tile may stick out beyo
 
 
 # ---------------------------------------------------------------- stage 11: layout border
-# The ocean border, moved inward: the outline of the layout templates, flat sheets with the mounting holes cut through that show where the tiles go
+# The outermost border, moved inward: the outline of the layout templates, flat sheets with the mounting holes cut through that show where the tiles go
 # on the wall. They may stay there, behind the tiles, so they have to be a little smaller.
 # Leave out this section to use a file of your own (OVERHANG_PATH in project.toml), or if you don't need the layout.
 # Output: interim/layout_border.gpkg.
 [layout_border]
-LAYOUT_SETBACK_MM = 5.0            # distance from the ocean border, on the print
+LAYOUT_SETBACK_MM = 5.0            # distance from the outermost border, on the print

@@ -238,7 +238,7 @@ def test_light_and_exaggeration(project):
 
 
 def test_the_other_tiles_as_lines(project):
-    """The ocean border (80 x 60 mm) and the edges between the tiles, without what belongs to this one."""
+    """The outermost border (80 x 60 mm) and the edges between the tiles, without what belongs to this one."""
     cfg = load_config(project)
     for name, west, south in (("4", 0, 0), ("1", -40, -30)):         # where this tile's south-west corner lies from the middle of the map
         tile = read_tile(cfg, name)
@@ -256,7 +256,7 @@ def test_the_other_tiles_as_lines(project):
 
 @pytest.fixture(scope="module")
 def layout_border(project):
-    """2 mm inside the ocean border."""
+    """2 mm inside the outermost border."""
     import geopandas as gpd
     cfg = load_config(project)
     sea = gpd.read_file(cfg.OCEAN_PATH).to_crs(cfg.CRS)

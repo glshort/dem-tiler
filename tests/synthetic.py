@@ -23,7 +23,7 @@ EXAMPLES = Path(__file__).resolve().parent / "projects"                       # 
 ROOT = Path(__file__).resolve().parent.parent
 CRS = 3338
 NODATA = -9999.0
-W_M, H_M = 40_000.0, 30_000.0      # ocean border, metres
+W_M, H_M = 40_000.0, 30_000.0      # outermost border, metres
 CENTRE = (W_M / 2, H_M / 2)
 
 BOWTIES = {"BOWTIE_WIDTH_MM": 8.0, "BOWTIE_WAIST_MM": 6.0, "BOWTIE_LENGTH_MM": 8.0, "BOWTIE_WALL_MM": 3.0}
@@ -114,7 +114,7 @@ def make_project(folder, n_workers=1, variant="basic", overrides=None, fine_pain
     island = Point(cx, cy).buffer(11_000.0)
     _save(folder / "land_source.gpkg", [island])
     _save(folder / "ocean_border.gpkg", [box(0, 0, W_M, H_M)])
-    over = 2_500.0                  # tiles reach past the ocean border, so a bullnose has room to grow
+    over = 2_500.0                  # tiles reach past the outermost border, so a bullnose has room to grow
     xs, ys = (-over, W_M / 2, W_M + over), (-over, H_M / 2, H_M + over)
     _save(folder / "tiles.gpkg", [box(xs[i], ys[j], xs[i + 1], ys[j + 1]) for j in (0, 1) for i in (0, 1)], tile_id=[1, 2, 3, 4])
     _save(folder / "all_veg.gpkg", [Point(cx, cy).buffer(8_000.0)])

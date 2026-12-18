@@ -145,7 +145,7 @@ def mesh(tile):
     half = base / 2
 
     def arc(past):
-        """Half the thickness of the tile so many mm past the ocean border, and how much of the radius that is: layout.bullnose_levels."""
+        """Half the thickness of the tile so many mm past the outermost border, and how much of the radius that is: layout.bullnose_levels."""
         if not tile.rim_mm:
             return np.full(np.shape(past), half), 1.0
         radius = (half * half + tile.rim_mm ** 2) / (2 * tile.rim_mm)

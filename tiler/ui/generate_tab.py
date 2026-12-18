@@ -45,7 +45,7 @@ PAINTS = (
 )
 SWITCHES = (                       # (setting, section, text, help)
     ("MARKS_ENABLED", "marks", "Number and north arrow on the back", "Set into the flat back, in a colour of their own"),
-    ("BULLNOSE_ENABLED", "top_edge", "Rounded outer edge", "Grows a little out from the ocean border, also past the edge of the tile grid"),
+    ("BULLNOSE_ENABLED", "top_edge", "Rounded outer edge", "Grows a little out from the outermost border, also past the edge of the tile grid"),
     ("HEIGHTS_FROM_LOWEST_LAND", "terrain", "Heights from the lowest land, not from sea level",
      "Off: what stands above the base is the height above the sea. On: the map's lowest land sits just above the base,\n"
      "the same for every tile, so a high inland map doesn't stand on a thick slab. The sea stays where it is."),

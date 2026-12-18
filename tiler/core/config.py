@@ -201,7 +201,7 @@ def _check(v):
 
 
 def load_config(path, **instead):
-    """Config of the project file `path`. Reads the ocean border too when SCALE has to be worked out from PRINT_SIZE_MM.
+    """Config of the project file `path`. Reads the outermost border too when SCALE has to be worked out from PRINT_SIZE_MM.
     instead: other values than those in the file, e.g. OCEAN_PATH=a copy."""
     path = Path(path).resolve()
     v = read_toml(path)
@@ -215,8 +215,8 @@ def load_config(path, **instead):
     v["SCALE_FROM_SIZE"] = v["SCALE"] is None
     if v["SCALE_FROM_SIZE"]:
         if not v["OCEAN_PATH"] or not Path(v["OCEAN_PATH"]).is_file():
-            raise SystemExit(f"There is no ocean border yet, and the scale depends on it (OCEAN_PATH: {v['OCEAN_PATH'] or 'not set'}). "
-                             f"Run the prep stage Ocean border first, or set OCEAN_PATH to a file of your own.")
+            raise SystemExit(f"There is no outermost border yet, and the scale depends on it (OCEAN_PATH: {v['OCEAN_PATH'] or 'not set'}). "
+                             f"Run the prep stage Outermost border first, or set OCEAN_PATH to a file of your own.")
         v["SCALE"] = print_scale(v["OCEAN_PATH"], v["CRS"], v["PRINT_SIZE_MM"], v["PRINT_SIZE_AXIS"])
     elif not v["SCALE"] > 0:
         raise SystemExit("config: SCALE must be > 0 (or omit it to work it out from PRINT_SIZE_MM)")

@@ -225,7 +225,7 @@ OCEAN_MIN_PART_PERCENT = 0
     assert max(x1 - x0, y1 - y0) / mm == pytest.approx(80) and (cx - 20_000 - x0) / mm == pytest.approx(5, abs=0.05)
     assert (y1 - cy - 10_000) / mm == pytest.approx(5, abs=0.05) and max(x1 - cx, cy - 10_000 - y0) < 0.15 * mm       # half a step of the line half way
     assert g.intersection(theirs.union(abroad)).area < 0.01 * mm ** 2
-    assert "Ocean border: up to date" in run("tiler.core.prep_inputs", prep, "--only", "ocean_border")
+    assert "Outermost border: up to date" in run("tiler.core.prep_inputs", prep, "--only", "ocean_border")
     (tmp_path / "world.gpkg").unlink()
     assert "world.gpkg" in run("tiler.core.prep_inputs", prep, "--status").split("\n")[1]
 

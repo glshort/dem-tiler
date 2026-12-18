@@ -160,7 +160,7 @@ def write_plan(path, plan_):
 # ---------------------------------------------------------------- the area
 def area_points(parts, crs, spacing, margin, within):
     """Longitudes and latitudes of points spread over polygons (in the map's crs), no further apart than `spacing` (m), their outlines included,
-    and the land around them up to `margin`; only those inside `within` (the ocean border, grown by the margin). Every part has points, however
+    and the land around them up to `margin`; only those inside `within` (the outermost border, grown by the margin). Every part has points, however
     small. A buffer of a long coast would take minutes; this takes seconds."""
     import shapely
     from pyproj import Transformer

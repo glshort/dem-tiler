@@ -107,7 +107,7 @@ def tile_tags(labels):
 
 
 def map_extent_m(ocean_path, crs):
-    """(width, height) in projected metres of the ocean border's bounding box (map axes: x east, y north)."""
+    """(width, height) in projected metres of the outermost border's bounding box (map axes: x east, y north)."""
     import geopandas as gpd
     g = gpd.read_file(ocean_path)
     if g.crs is None:
@@ -128,7 +128,7 @@ def check_print_settings(size_mm, axis, nozzle_mm, ratio):
 
 
 def print_scale(ocean_path, crs, size_mm, axis):
-    """SCALE (1 : SCALE) that makes the ocean border's bounding box PRINT_SIZE_MM along `axis`:
+    """SCALE (1 : SCALE) that makes the outermost border's bounding box PRINT_SIZE_MM along `axis`:
     long = the longer of width and height, width = east-west, height = north-south."""
     w, h = map_extent_m(ocean_path, crs)
     real_m = {"long": max(w, h), "width": w, "height": h}[axis]

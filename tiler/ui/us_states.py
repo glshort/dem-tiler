@@ -38,7 +38,7 @@ common), followed by `- key: value` lines:
 - url: https://www2.census.gov/geo/tiger/GENZ2023/shp/cb_2023_us_state_500k.zip
 - page: https://www.census.gov/geographies/mapping-files/time-series/geo/cartographic-boundary.html
 - what: US Census Bureau cartographic boundary file: states, 1:500,000, 2023
-- used by: LAND_SOURCE, with LAND_WHERE; the ocean border is its outline (OCEAN_MARGIN_MM = 0)
+- used by: LAND_SOURCE, with LAND_WHERE; the outermost border is its outline (OCEAN_MARGIN_MM = 0)
 - licence: public domain (US government)
 - size: 3249332
 - sha256: 4a9b4f5cf993cd23738ac49b58fbb556f1f097fcf5e404a9dc10348dd41f7432

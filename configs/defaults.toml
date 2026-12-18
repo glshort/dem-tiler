@@ -22,7 +22,7 @@ FOREST_PATH = ""         # forest painted FOREST_FILAMENT over the all-vegetatio
 CROPS_PATH = ""          # cropland painted CROPS_FILAMENT under all vegetation and forest (see [vegetation]); omit = none
 UNMAPPED_PATH = ""    # unmapped land (e.g. Canada): real DEM terrain, counts as land, painted UNMAPPED_FILAMENT (see [unmapped]); omit = none
 GRID_PATH = ""
-OVERHANG_PATH = ""   # outline of the layout templates, a little inside the ocean border (prep stage layout_border); omit = no layout
+OVERHANG_PATH = ""   # outline of the layout templates, a little inside the outermost border (prep stage layout_border); omit = no layout
 #BOWTIES_PATH = "bowties.gpkg"   # polygon layer: the outline of each key that joins two tiles (prep stage bowties); omit = no connectors
 #MOUNT_POINTS_PATH = "mount_points.gpkg"   # point layer: one mounting hole per point; omit = no mounting holes
 OUTPUT_FOLDER = ""
@@ -34,7 +34,7 @@ OUTPUT_FOLDER = ""
 [print]
 CRS = ""                         # projected CRS in metres everything is reprojected to: an EPSG number, "EPSG:32606",
                                    # a PROJ string ("+proj=laea +lat_0=63 +lon_0=-150 +units=m") or WKT. 3338 = Alaska Albers
-PRINT_SIZE_MM = ""             # size of the whole map (the ocean border's bounding box) on the print, in mm ...
+PRINT_SIZE_MM = ""             # size of the whole map (the outermost border's bounding box) on the print, in mm ...
 PRINT_SIZE_AXIS = "long"           # ... along: "long" (its longer side), "width" (east-west) or "height" (north-south)
 NOZZLE_MM = 0.4                    # nozzle the detail is sized for
 CELL_NOZZLE_RATIO = 0.67           # mesh cell = this x NOZZLE_MM on the print (0.67 x 0.4 = 0.27 mm, the old STEP = 2 x 250 m at 1 : 1,861,616).
@@ -254,11 +254,11 @@ MARK_SEARCH_STEP_MM = 1.0          # position search resolution
 # A full bullnose runs along the whole outer edge: one circular arc centred at mid-height of the BASE_MM wall, meeting the flat top
 # and flat bottom at 45 deg (BULLNOSE_ANGLE_DEG in the script). The arc is cut as BULLNOSE_ROWS straight facets: each row is an exact
 # offset ring of the border, cut with a sloped cutter, so the model itself is smooth-faceted with no stairs.
-# The bullnose is ADDED outside the ocean border: the tiles grow outward by the bullnose depth (BASE_MM = 10 -> ~2.07 mm) and the arc's
-# top edge lies exactly on the ocean border. The added skirt is flat at sea level, so land that runs off the map edge stops in a vertical
+# The bullnose is ADDED outside the outermost border: the tiles grow outward by the bullnose depth (BASE_MM = 10 -> ~2.07 mm) and the arc's
+# top edge lies exactly on the outermost border. The added skirt is flat at sea level, so land that runs off the map edge stops in a vertical
 # cliff on the border. It also grows past grid cells that end on the border or just outside it.
 [top_edge]
-BULLNOSE_ENABLED = false            # false = no bullnose: plain vertical outer wall exactly on the ocean border (the settings below are then ignored); omit = true
+BULLNOSE_ENABLED = false            # false = no bullnose: plain vertical outer wall exactly on the outermost border (the settings below are then ignored); omit = true
 BULLNOSE_ROWS = 10                 # facets across the whole bullnose, half above and half below mid-height (odd numbers round up to even); 2..40
 FILLET_PAD_MM = 2.0                # cutter extends this far outside the border (avoids coplanar slivers)
 CUT_TOP_MM = 60.0                  # cutters reach this height (above any terrain)

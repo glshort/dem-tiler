@@ -307,8 +307,8 @@ def paint_tree_code(state, child0, root):
 @dataclass
 class Job:
     grid: object = None                                    # tile grid (GeoDataFrame in cfg.CRS)
-    ocean_union: object = None                             # ocean border polygon (projected metres, like everything below)
-    outline_union: object = None                           # tile outline: the ocean border, grown by the bullnose if it is on
+    ocean_union: object = None                             # outermost border polygon (projected metres, like everything below)
+    outline_union: object = None                           # tile outline: the outermost border, grown by the bullnose if it is on
     areas: dict = None                                     # {row: what its tile may fill}: the grid cell, and room for the bullnose where that ends too soon
     id_field: object = None                                # grid column holding the tile ID, or None
     tile_tags: dict = field(default_factory=dict)          # tile index -> file stem
@@ -360,7 +360,7 @@ def bullnose_height(dist_mm, d, f):
 
 
 def _signed_border_dist(cfg, ocean_local, minx, miny):
-    """f(x_mm, y_mm) -> signed distance in model mm from tile-local points to the ocean border (negative outside the ocean)."""
+    """f(x_mm, y_mm) -> signed distance in model mm from tile-local points to the outermost border (negative outside the ocean)."""
     segs = []
     for g in shapely.get_parts(ocean_local.boundary):
         c = np.asarray(g.coords)
@@ -408,13 +408,13 @@ BULLNOSE_SKIRT_EPS_MM = 0.001   # the skirt is cut flat this far above sea level
 
 
 def build_bullnose_cutters(cfg, job, tile_area, minx, miny):
-    """Bullnose along the whole outer edge, applied to every tile. It GROWS OUT from the ocean border: the tile outline is the ocean
-    border pushed out by d_c (OUTLINE_UNION), and the arc runs from that outer edge (d = 0) back in to the ocean border itself (d = d_c),
+    """Bullnose along the whole outer edge, applied to every tile. It GROWS OUT from the outermost border: the tile outline is the ocean
+    border pushed out by d_c (OUTLINE_UNION), and the arc runs from that outer edge (d = 0) back in to the outermost border itself (d = d_c),
     where it meets the flat top. So the top edge of the bullnose lies exactly on ocean_border.
-    Each row is an exact OUTWARD offset ring of the ocean border (outward distance d_c - d[j] .. d_c - d[j+1]); its two cutters (one from
+    Each row is an exact OUTWARD offset ring of the outermost border (outward distance d_c - d[j] .. d_c - d[j+1]); its two cutters (one from
     above, one from below) have sloped faces following the arc's facet for that row, so the boolean itself produces the smooth facets.
-    One more cutter flattens the whole skirt (outside the ocean border) to sea level, so terrain that runs off the map edge stops in a
-    vertical cliff on the ocean border and never reaches the bullnose."""
+    One more cutter flattens the whole skirt (outside the outermost border) to sea level, so terrain that runs off the map edge stops in a
+    vertical cliff on the outermost border and never reaches the bullnose."""
     R, d_c, d = bullnose_levels(cfg)
     f = bullnose_profile(cfg, R, d)
     m = (d_c + cfg.FILLET_PAD_MM + 2.0) * cfg.MM_TO_M
@@ -422,8 +422,8 @@ def build_bullnose_cutters(cfg, job, tile_area, minx, miny):
     ocean_local = polys_only(shapely.clip_by_rect(job.ocean_union, bx0 - m, by0 - m, bx1 + m, by1 + m))
     if ocean_local.is_empty or ocean_local.boundary.distance(tile_area) > (d_c + cfg.FILLET_PAD_MM) * cfg.MM_TO_M:
         return []
-    sdist_ocean = _signed_border_dist(cfg, ocean_local, minx, miny)            # + inside the ocean border, - outside
-    sdist = lambda x, y: sdist_ocean(x, y) + d_c                          # d coordinate: 0 at the outer (grown) edge, d_c on the ocean border
+    sdist_ocean = _signed_border_dist(cfg, ocean_local, minx, miny)            # + inside the outermost border, - outside
+    sdist = lambda x, y: sdist_ocean(x, y) + d_c                          # d coordinate: 0 at the outer (grown) edge, d_c on the outermost border
     grown = [ocean_local.buffer((d_c + cfg.FILLET_PAD_MM) * cfg.MM_TO_M, join_style=1)]
     for k in range(1, len(d)):
         out = d_c - d[k]
@@ -2093,10 +2093,10 @@ def _process_tile(cfg, job, idx):
     if row.geometry is None or row.geometry.is_empty:
         return ("skip", tag, "empty grid cell", [], [])
     area = job.areas[idx]
-    ocean_poly = area.intersection(job.ocean_union)   # inside the ocean border: terrain, flat back, marks
+    ocean_poly = area.intersection(job.ocean_union)   # inside the outermost border: terrain, flat back, marks
     if ocean_poly.is_empty:
         return ("skip", tag, "no ocean in tile", [], [])
-    tile_poly = area.intersection(job.outline_union)  # whole tile: ocean border + the bullnose skirt grown out from it
+    tile_poly = area.intersection(job.outline_union)  # whole tile: outermost border + the bullnose skirt grown out from it
 
     minx, miny, maxx, maxy = tile_poly.bounds
     with rasterio.open(cfg.DEM_PATH) as src:
@@ -2145,7 +2145,7 @@ def _process_tile(cfg, job, idx):
     cutters = []
     tile_area = area.buffer(1.0 * cfg.MM_TO_M, join_style=2)   # grown 1 mm: cuts never sit coplanar with a tile wall
 
-    # full bullnose grown out from the ocean border (top edge on the border); off -> the clip prism leaves a plain vertical wall on the ocean border
+    # full bullnose grown out from the outermost border (top edge on the border); off -> the clip prism leaves a plain vertical wall on the outermost border
     if cfg.BULLNOSE_ENABLED:
         cutters.extend(build_bullnose_cutters(cfg, job, tile_area, minx, miny))
 
@@ -2161,7 +2161,7 @@ def _process_tile(cfg, job, idx):
 
     mark_inlay = None
     if cfg.MARKS_ENABLED:
-        mark_cut, mark_inlay, mark_note = build_marks(cfg, job, idx, polys_only(ocean_poly), footprint_mm, rot, shift, minx, miny, label)   # flat back = inside the ocean border
+        mark_cut, mark_inlay, mark_note = build_marks(cfg, job, idx, polys_only(ocean_poly), footprint_mm, rot, shift, minx, miny, label)   # flat back = inside the outermost border
         if mark_cut is not None:
             cutters.append(mark_cut)
         if mark_note:
@@ -2528,22 +2528,22 @@ def _ready_folder(cfg, record):
 
 
 def _load_outline(cfg, job):
-    """Ocean border, tile outline and what each tile may fill -> job. Returns the box around the grid that all layers are cut to."""
-    with step(f"Loading ocean border ({os.path.basename(cfg.OCEAN_PATH)})"):
+    """Outermost border, tile outline and what each tile may fill -> job. Returns the box around the grid that all layers are cut to."""
+    with step(f"Loading outermost border ({os.path.basename(cfg.OCEAN_PATH)})"):
         clip_box = grid_clip_box(cfg, job.grid.total_bounds)
         job.ocean_union = load_outline(cfg, cfg.OCEAN_PATH, clip_box)
-        # Tile outline: the ocean border, grown outward by the bullnose depth d_c when the bullnose is on (its top edge then lies on the border).
+        # Tile outline: the outermost border, grown outward by the bullnose depth d_c when the bullnose is on (its top edge then lies on the border).
         if cfg.BULLNOSE_ENABLED:
             _skirt_mm = bullnose_levels(cfg)[1]
             job.outline_union = job.ocean_union.buffer(_skirt_mm * cfg.MM_TO_M, join_style=1)
-            detail(f"Bullnose: grows {_skirt_mm:.2f} mm out from the ocean border (its top edge sits on the border)")
+            detail(f"Bullnose: grows {_skirt_mm:.2f} mm out from the outermost border (its top edge sits on the border)")
         else:
             job.outline_union = job.ocean_union
         job.areas = tile_areas(cfg, job.grid, job.ocean_union)
         _left = unprinted_parts_mm2(cfg, job.grid, load_outline(cfg, cfg.OCEAN_PATH))
         if _left:
             _sizes = ", ".join(f"{a:,.0f}" for a in _left[:5]) + (", ..." if len(_left) > 5 else "")
-            warn(f"{len(_left)} part{'s' if len(_left) > 1 else ''} of the ocean border ({_sizes} mm2) in no grid cell: not printed. "
+            warn(f"{len(_left)} part{'s' if len(_left) > 1 else ''} of the outermost border ({_sizes} mm2) in no grid cell: not printed. "
                  f"Add cells there to print {'them' if len(_left) > 1 else 'it'}")
     return clip_box
 
@@ -2569,7 +2569,7 @@ def _load_connectors(cfg, job):
         warn(f"{len(lone)} bow-tie connector{'s' if len(lone) > 1 else ''} in {os.path.basename(cfg.BOWTIES_PATH)} in fewer than two tiles: left out")
     past = sum(not k.within(job.ocean_union) for k in used)
     if past:
-        warn(f"{past} bow-tie connector{'s reach' if past > 1 else ' reaches'} past the ocean border: the pocket is open there")
+        warn(f"{past} bow-tie connector{'s reach' if past > 1 else ' reaches'} past the outermost border: the pocket is open there")
     return used
 
 
@@ -2784,7 +2784,7 @@ def build(cfg, rebuild=False, tiles=None):
          + ("  (verbose)" if cfg.VERBOSE else ""))
     _w_mm, _h_mm = (v * 1000.0 / cfg.SCALE for v in map_extent_m(cfg.OCEAN_PATH, cfg.CRS))
     info(f"Map: {crs_label(cfg.CRS)}, scale 1 : {cfg.SCALE:,.0f}" + (f" (from PRINT_SIZE_MM, {cfg.PRINT_SIZE_AXIS})" if cfg.SCALE_FROM_SIZE else " (fixed SCALE)")
-         + f"; ocean border {_w_mm:,.0f} x {_h_mm:,.0f} mm")
+         + f"; outermost border {_w_mm:,.0f} x {_h_mm:,.0f} mm")
     if (with_layout or with_keys) and not wanted:                                       # needs no more than the outlines, and no layer of the tiles
         record = TileRecord(cfg)
         _ready_folder(cfg, record)

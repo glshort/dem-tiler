@@ -1,4 +1,4 @@
-"""The outline of the whole map (the ocean border), made from the land: a smooth line some way off the coast that bridges bays and straits.
+"""The outline of the whole map (the outermost border), made from the land: a smooth line some way off the coast that bridges bays and straits.
 
 Buffer out, buffer part of the way back, simplify, round the corners. That alone also rounds the places where a coast meets a surveyed
 border (Alaska and Canada along 141 W): the outline would cut the corner instead of following the border right up to the sea. So long

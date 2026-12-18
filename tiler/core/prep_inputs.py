@@ -1,5 +1,5 @@
 """prep_inputs.py: rebuild the tiler's input layers (land mask, unmapped land, DEM, vegetation, glaciers, surface water) from the raw source data,
-and make an ocean border, a first tile grid and the places of the connectors and the mounting holes if you have none of your own.
+and make an outermost border, a first tile grid and the places of the connectors and the mounting holes if you have none of your own.
 
 Run from the repository folder:
 
@@ -11,7 +11,7 @@ Run from the repository folder:
 
 Each stage writes its result to INTERIM_FOLDER plus a *_debug.gpkg showing what it changed. A stage is skipped when its inputs,
 settings and the outputs of the stages it depends on are unchanged since its last run (recorded in INTERIM_FOLDER/<stage>.sig.json).
-A result you edited by hand is used as it is; a stage that would have to overwrite it stops (the ocean border, the tile grid, the
+A result you edited by hand is used as it is; a stage that would have to overwrite it stops (the outermost border, the tile grid, the
 connectors and the mounting holes, which are meant to be edited, stay in use instead). Better: draw changes in the edits files
 (OCEAN_EDITS, LAND_EDITS, UNMAPPED_EDITS, ALL_VEG_EDITS, CROPS_EDITS, FOREST_EDITS, ICE_EDITS, WATER_EDITS), which are applied on every run.
 """
@@ -217,7 +217,7 @@ def print_problem(b):
 
 
 def set_scale(C):
-    """Work out what depends on the ocean border: the scale and the DEM's cell size. Both None as long as there is no border yet."""
+    """Work out what depends on the outermost border: the scale and the DEM's cell size. Both None as long as there is no border yet."""
     _OCEAN.clear()
     if C["PRINT_PROBLEM"] or not os.path.isfile(C["OCEAN_PATH"]):
         C["SCALE"] = C["SCALE_FROM"] = C["DEM_RES_M"] = C["RES_FROM"] = None
@@ -623,7 +623,7 @@ READ_FEATURES = 50_000             # polygons held in memory at a time while rea
 def read_union(path, crs, layer=None, where=None, touching=None, min_km2=0.0, in_blocks=False, join_by=None):
     """All polygons of a vector file (or a list of files), reprojected, repaired and dissolved into one geometry.
     layer: one layer's name, or a list of names (their features all count); where: SQL filter on the attributes; touching: only features that intersect this geometry (in crs); min_km2: only features at least
-    this big; in_blocks: faster, but rings may start at another point, and the ocean border's smoothing depends on that (it moved by km).
+    this big; in_blocks: faster, but rings may start at another point, and the outermost border's smoothing depends on that (it moved by km).
     join_by: attribute that says which polygons belong together (a river's name or number): min_km2 counts for all of them as one.
     Returns (geometry, number of features used)."""
     kept, areas, names, lines = [], [], [], 0
@@ -841,12 +841,12 @@ def stage_print(C, force):
     stage_done(C, "print", plan)
 
 
-# ---------------------------------------------------------------- stage 0: ocean border
+# ---------------------------------------------------------------- stage 0: outermost border
 OCEAN_VERSION = "ocean-v2"
 
 
 def ocean_input(C):
-    """(raw files, results of earlier stages) with the ocean border in the right one."""
+    """(raw files, results of earlier stages) with the outermost border in the right one."""
     return ([], [C["OCEAN_PATH"]]) if C["OCEAN_MADE"] else ([C["OCEAN_PATH"]], [])
 
 
@@ -922,13 +922,13 @@ def stage_ocean(C, force):
     """Land polygons -> one smooth outline around them, see outline.py. Its sizes are millimetres on the print, and the print's scale depends
     on the outline: so the scale is worked out from the land and the margin first."""
     if C["OCEAN_MARGIN_MM"] is None:
-        info("Ocean border: your own file (no [ocean_border] section)")
+        info("Outermost border: your own file (no [ocean_border] section)")
         return
     plan = plan_ocean(C, create=True)
-    if stage_is_current(C, "ocean_border", "Ocean border", plan, force):
+    if stage_is_current(C, "ocean_border", "Outermost border", plan, force):
         return
     out, (dbg,), crs = plan.out, plan.others, C["CRS"]
-    info(f"Ocean border around the land in {os.path.basename(C['LAND_SOURCE'])}")
+    info(f"Outermost border around the land in {os.path.basename(C['LAND_SOURCE'])}")
     with step("Reading and dissolving the land polygons"):
         land, _ = read_union(source_path(C, "LAND_SOURCE"), crs, C["LAND_SOURCE_LAYER"], C["LAND_WHERE"])
     if land.is_empty:
@@ -1020,7 +1020,7 @@ def stage_land_mask(C, force):
     crs = C["CRS"]
     with step("Reading and dissolving the land polygons"):
         land, n_src = read_union(source_path(C, "LAND_SOURCE"), crs, C["LAND_SOURCE_LAYER"], C["LAND_WHERE"])
-    with step("Clipping to the ocean border"):
+    with step("Clipping to the outermost border"):
         aoi = ocean_border(C).buffer(C["LAND_CLIP_PAD_KM"] * 1000.0, join_style=2)
         clipped = [p for p in shapely.get_parts(polys_only(shapely.difference(land, aoi))) if not p.is_empty]
         land = polys_only(shapely.intersection(land, aoi))
@@ -1061,7 +1061,7 @@ def stage_land_mask(C, force):
          + edits_note(added, removed))
     if clipped:
         info(f"  left out {len(clipped):,} pieces of land ({sum(p.area for p in clipped) / 1e6:,.0f} km2) more than "
-             f"{C['LAND_CLIP_PAD_KM']:g} km outside the ocean border (clipped_away layer in {dbg.name})")
+             f"{C['LAND_CLIP_PAD_KM']:g} km outside the outermost border (clipped_away layer in {dbg.name})")
     stage_done(C, "land_mask", plan)
 
 
@@ -1102,7 +1102,7 @@ def stage_unmapped(C, force):
         near, n_src = read_union(source_path(C, "UNMAPPED_SOURCE"), crs, C["UNMAPPED_SOURCE_LAYER"], C["UNMAPPED_WHERE"], touching=border)
         near = polys_only(near.intersection(border))
     if near.is_empty:
-        warn("no neighbouring land inside the ocean border: check UNMAPPED_SOURCE and UNMAPPED_WHERE")
+        warn("no neighbouring land inside the outermost border: check UNMAPPED_SOURCE and UNMAPPED_WHERE")
     with step("Fitting it to the land mask"):
         land = polys_only(gpd.read_file(land_path).to_crs(crs).geometry.union_all().intersection(border))
         # islands are judged before the land mask is cut out, so pieces of mainland cut off along the shared border stay
@@ -1126,7 +1126,7 @@ def stage_unmapped(C, force):
         near, joins = ease_coast(near, land, border, C["UNMAPPED_EASE_RATIO"], C["UNMAPPED_EASE_MAX_M"])
         near = polys_only(near)
         edited, added, removed = apply_edits(C, "UNMAPPED_EDITS", near)
-        if not (added.is_empty and removed.is_empty):     # the land mask and the ocean border still win over anything drawn
+        if not (added.is_empty and removed.is_empty):     # the land mask and the outermost border still win over anything drawn
             edited = polys_only(edited.intersection(border).difference(land))
             added, removed, near = polys_only(edited.difference(near)), polys_only(near.difference(edited)), edited
     final = [p for p in shapely.get_parts(near) if not p.is_empty]
@@ -1206,7 +1206,7 @@ def stage_collect(C, force):
         def points(spacing):
             lon, lat = dem_catalog.area_points(parts, C["CRS"], spacing, margin, within)
             if not len(lon):
-                raise SystemExit("Collect source DEMs: there is no land inside the ocean border")
+                raise SystemExit("Collect source DEMs: there is no land inside the outermost border")
             return lon, lat
         found = dem_catalog.plan(points, target, kind, info)
         for w in found["warnings"]:
@@ -1240,7 +1240,7 @@ CHUNK = 2048                       # cells per side of a processing window
 
 
 def dem_grid(C):
-    """(transform, width, height) of the output grid: cell edges on multiples of DEM_RES_M, covering the ocean border."""
+    """(transform, width, height) of the output grid: cell edges on multiples of DEM_RES_M, covering the outermost border."""
     res = float(C["DEM_RES_M"])
     x0, y0, x1, y1 = ocean_border(C).bounds
     x0, y0 = math.floor(x0 / res) * res, math.floor(y0 / res) * res
@@ -1484,7 +1484,7 @@ def stage_dem(C, force):
     else:
         replace_file(tmp, mosaic_path)
 
-    # ---- 2) clip to the ocean border, set everything that is not land to 0 m, then fill the holes that are left (all on land)
+    # ---- 2) clip to the outermost border, set everything that is not land to 0 m, then fill the holes that are left (all on land)
     def cells_in(geoms):
         """Cells with their centre inside, like the tiler. The same rule for the border and the masks: where land runs up to the
         border, a looser border would leave a rim of 0 m cells that drags the filled terrain down."""
@@ -1493,7 +1493,7 @@ def stage_dem(C, force):
             return np.zeros((H, W), dtype=bool)
         return rasterize(shps, out_shape=(H, W), transform=transform, fill=0, dtype="uint8").astype(bool)
 
-    with step("Rasterizing the ocean border and the land masks"):
+    with step("Rasterizing the outermost border and the land masks"):
         border = cells_in(shapely.get_parts(ocean_border(C)))
         land = cells_in([g for p in masks for g in shapely.get_parts(gpd.read_file(p).to_crs(crs).geometry.values)])
     dist_px = max(1, int(math.ceil(C["DEM_FILL_MAX_DIST_KM"] * 1000.0 / res)))
@@ -1721,7 +1721,7 @@ def stage_cover_collect(C, force):
             parts = [g for p in dem_masks(C) for g in gpd.read_file(p).to_crs(C["CRS"]).geometry.values if g is not None]
             lon, lat = dem_catalog.area_points(parts, C["CRS"], 3000.0, margin, ocean_border(C).buffer(margin))
         if not len(lon):
-            raise SystemExit("Collect land cover: there is no land inside the ocean border")
+            raise SystemExit("Collect land cover: there is no land inside the outermost border")
         found = cover_catalog.plan((lon, lat), C["COVER_PROVIDER"], C["CROPS_SOURCE"] is not None, info, year=C["COVER_YEAR"])
         for text in found["warnings"]:
             warn(f"  {text}")
@@ -2358,7 +2358,7 @@ def plan_layout(C, create=False):
 
 
 def stage_layout(C, force):
-    """The ocean border, moved inward: the outline of the layout templates, which have to stay out of sight behind the tiles."""
+    """The outermost border, moved inward: the outline of the layout templates, which have to stay out of sight behind the tiles."""
     if C["LAYOUT_SETBACK_MM"] is None:
         info("Layout border: " + ("your own file" if C["BUILD"].get("OVERHANG_PATH") else "none") + " (no [layout_border] section)")
         return
@@ -2366,17 +2366,17 @@ def stage_layout(C, force):
     if stage_is_current(C, "layout_border", "Layout border", plan, force):
         return
     mm = C["SCALE"] / 1000.0
-    info(f"Layout border {C['LAYOUT_SETBACK_MM']:g} mm inside the ocean border")
+    info(f"Layout border {C['LAYOUT_SETBACK_MM']:g} mm inside the outermost border")
     ocean = ocean_border(C)
     inner = polys_only(ocean.buffer(-C["LAYOUT_SETBACK_MM"] * mm, quad_segs=16))
     parts = [p for p in shapely.get_parts(inner) if not p.is_empty]
     if not parts:
-        raise SystemExit("config: nothing is left of the ocean border: lower LAYOUT_SETBACK_MM")
+        raise SystemExit("config: nothing is left of the outermost border: lower LAYOUT_SETBACK_MM")
     with step(f"Writing {plan.out.name}"):
         write_result(C, "layout_border", plan, parts)
     lost = sum(not p.intersects(inner) for p in shapely.get_parts(ocean))
     if lost:
-        warn(f"{lost} part{'s' if lost > 1 else ''} of the ocean border too narrow for it: no layout there")
+        warn(f"{lost} part{'s' if lost > 1 else ''} of the outermost border too narrow for it: no layout there")
     stage_done(C, "layout_border", plan)
 
 
@@ -2391,7 +2391,7 @@ class Stage(NamedTuple):
 
 
 STAGES = [Stage("print", "Print and printer", stage_print, plan_print, "PRINT_SIZE_AXIS", ()),          # always there
-          Stage("ocean_border", "Ocean border", stage_ocean, plan_ocean, "OCEAN_MARGIN_MM", ("print",)),
+          Stage("ocean_border", "Outermost border", stage_ocean, plan_ocean, "OCEAN_MARGIN_MM", ("print",)),
           Stage("land_mask", "Land mask", stage_land_mask, plan_land_mask, "LAND_SOURCE", ("ocean_border",)),
           Stage("unmapped", "Unmapped land", stage_unmapped, plan_unmapped, "UNMAPPED_SOURCE", ("ocean_border", "land_mask")),
           Stage("dem_collect", "Collect source DEMs", stage_collect, plan_collect, "DEM_KIND", ("ocean_border", "land_mask", "unmapped")),
@@ -2508,7 +2508,7 @@ def main():
 
     def tell_map():
         w, h = (v * 1000.0 / C["SCALE"] for v in map_extent_m(C["OCEAN_PATH"], C["CRS"]))
-        info(f"Map: {crs_label(C['CRS'])}, scale 1 : {C['SCALE']:,.0f} from {C['SCALE_FROM']}; ocean border {w:,.0f} x {h:,.0f} mm")
+        info(f"Map: {crs_label(C['CRS'])}, scale 1 : {C['SCALE']:,.0f} from {C['SCALE_FROM']}; outermost border {w:,.0f} x {h:,.0f} mm")
     if C["STEP"] != 1 and (not EVENTS or "dem" in only):
         warn(f"STEP = {C['STEP']} in {os.path.basename(C['BUILD_CONFIG'])}: this DEM is already at the mesh cell size, so set STEP = 1 "
              f"(otherwise the tiler averages it down another {C['STEP']}x)")

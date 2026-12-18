@@ -399,7 +399,7 @@ class Connector(NamedTuple):
 
 
 def place_bowties(mm, b, grid, ocean, each=iter):
-    """A connector, or two, for every edge that two cells of the grid share, inside the ocean border. mm: how long that is on the map;
+    """A connector, or two, for every edge that two cells of the grid share, inside the outermost border. mm: how long that is on the map;
     b: Bowtie; each = progress bar. Returns ([Connector], pairs of rows where none fits, number of shared edges)."""
     sizes = [("full", 1.0)] + [(f"{f:g}x", float(f)) for f in b.smaller]
     keys = {name: bowtie_points_mm(b, f) for name, f in sizes}
@@ -498,7 +498,7 @@ def key_shapes(cfg, keys):
 
 
 # ---------------------------------------------------------------- the rounded edge where the cells end too soon
-EDGE_TOL_MM = 0.05             # cells drawn along the ocean border may miss it by this much
+EDGE_TOL_MM = 0.05             # cells drawn along the outermost border may miss it by this much
 EDGE_EXTRA_MM = 1.0            # an area reaches this far past the rounded edge, so only the tile outline itself cuts there
 
 
@@ -544,7 +544,7 @@ def _share(cfg, overlap, a, b):
 
 
 def tile_areas(cfg, grid, ocean):
-    """{row of the grid: the area its tile may fill}: the cell itself and, where it ends too close to the ocean border for the rounded edge
+    """{row of the grid: the area its tile may fill}: the cell itself and, where it ends too close to the outermost border for the rounded edge
     (bullnose), the room for that edge. Edges shared with another tile stay where they are. Cells that reach far enough are returned as they are."""
     areas = dict(grid.geometry.items())
     if not cfg.BULLNOSE_ENABLED:
@@ -589,7 +589,7 @@ def tile_areas(cfg, grid, ocean):
 
 
 def unprinted_parts_mm2(cfg, grid, ocean):
-    """Size of each part of the ocean border that lies in no cell, the largest first."""
+    """Size of each part of the outermost border that lies in no cell, the largest first."""
     tol = EDGE_TOL_MM * cfg.MM_TO_M
     cells = shapely.union_all([c for c in grid.geometry if c is not None and not c.is_empty])
     parts = [p for p in shapely.get_parts(ocean.difference(cells)) if not p.buffer(-tol).is_empty]
@@ -598,7 +598,7 @@ def unprinted_parts_mm2(cfg, grid, ocean):
 
 # ---------------------------------------------------------------- the whole grid, before building
 class GridCheck(NamedTuple):
-    fits: dict                     # {row of the grid: True, False, or None for a cell the tiler leaves out, outside the ocean border}
+    fits: dict                     # {row of the grid: True, False, or None for a cell the tiler leaves out, outside the outermost border}
     why: dict                      # {row: what is wrong} of those that don't fit
 
 

@@ -31,7 +31,7 @@ class NewProjectDialog(QDialog):
         self.size.setToolTip("Length of the map's longer side on the print. It can be changed later.")
         self.sea = QDoubleSpinBox(minimum=0, maximum=100, decimals=0, value=0, singleStep=5, suffix=" mm", specialValueText="none")
         self.sea.setToolTip("Width on the print. For states on the sea or a Great Lake: none = the map ends at the shore. The strip stops where a neighbour's\n"
-                            "coast begins. It can be changed later, in the Prep tab (Ocean border).")
+                            "coast begins. It can be changed later, in the Prep tab (Outermost border).")
         self.about = QLabel()
         self.about.setWordWrap(True)
         self.states_part = QWidget()

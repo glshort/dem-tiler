@@ -44,15 +44,15 @@ class TilePicture(NamedTuple):
     heights: np.ndarray            # of the land in metres, at the points of the tiler's lattice, north up; goes on past the coast
     lattice: np.ndarray            # x, y of its first point (north-west), distance between its columns and rows
     walls: np.ndarray              # along the edge of the land, n x 2 ends x (x, y, metres); the land is on the left
-    sides: np.ndarray              # along the edge of the tile, n x 2 ends x (x, y, mm past the ocean border); the tile is on the left
-    rim: np.ndarray                # points of the rounded edge: x, y, mm past the ocean border, direction away from it (x, y)
+    sides: np.ndarray              # along the edge of the tile, n x 2 ends x (x, y, mm past the outermost border); the tile is on the left
+    rim: np.ndarray                # points of the rounded edge: x, y, mm past the outermost border, direction away from it (x, y)
     rim_squares: np.ndarray        # n x 4 numbers of such points
     sea: np.ndarray                # triangles of all that is flat at sea level, under the land too: n x 3 x (x, y)
     back: np.ndarray               # triangles of the underside, n x 3 x (x, y, z): the flat back, and the ends of holes and pockets
     back_walls: np.ndarray         # of holes and pockets, and above a pocket that is open at the side: n x 2 corners x (x, y, z), opposite ones
     marks: np.ndarray              # triangles of number and north arrow on the back: n x 3 x (x, y); there whether they are switched on or not
-    others: np.ndarray             # pieces of line along the ocean border and between the tiles, without this one's own: n x 2 ends x (x, y)
-    posts: np.ndarray              # where a seam between two tiles ends, at the ocean border or at other seams, not on this tile: n x (x, y)
+    others: np.ndarray             # pieces of line along the outermost border and between the tiles, without this one's own: n x 2 ends x (x, y)
+    posts: np.ndarray              # where a seam between two tiles ends, at the outermost border or at other seams, not on this tile: n x (x, y)
     base_mm: float                 # thickness up to the sea
     rim_mm: float                  # width of the rounded edge, 0 = none
     wall_colour_mm: float          # how far the colour on top runs down a wall
@@ -165,7 +165,7 @@ def _nearest(edge, p):
 
 
 def _rim(tile, ocean, mm):
-    """(points, squares) of the rounded edge, the part of the tile outside the ocean border: squares whose corners are moved onto its outlines where
+    """(points, squares) of the rounded edge, the part of the tile outside the outermost border: squares whose corners are moved onto its outlines where
     they lie past them. Points: x, y, distance from the border, direction away from it."""
     ring = tile.difference(ocean)
     if ring.is_empty or ring.area < (0.01 * mm) ** 2:
@@ -244,7 +244,7 @@ def read_tile(cfg, name):
     tiler._load_outline(cfg, job)
     tile = job.areas[idx].intersection(job.outline_union) if job.areas.get(idx) is not None else None
     if tile is None or tile.is_empty or not job.areas[idx].intersects(job.ocean_union):
-        raise SystemExit("There is nothing to build in this tile: it lies outside the ocean border")
+        raise SystemExit("There is nothing to build in this tile: it lies outside the outermost border")
     x0, y0, x1, y1 = tile.bounds
     with rasterio.open(cfg.DEM_PATH) as src:
         z, any_valid, xs, ys, z_land, land_ok = tiler.read_dem_lattice(cfg, src, x0, y0, x1, y1)

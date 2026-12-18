@@ -160,7 +160,7 @@ class Project:
         self.add_missing_stages()
 
     def add_missing_stages(self):
-        """Have an ocean border and a tile grid made, if the project has none."""
+        """Have an outermost border and a tile grid made, if the project has none."""
         for stage in MADE_UNLESS_GIVEN:
             if not self.get(STAGE_RESULTS[stage][0]):
                 self.add_stage(stage)

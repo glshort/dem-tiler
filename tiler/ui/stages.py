@@ -90,14 +90,14 @@ STAGES = (
           "print size counts in the list at once, even before it is saved.",
           "print.json", "",
           (Setting("CRS", "Projection", "crs", "A projected coordinate system in metres that suits the area: an EPSG number or a PROJ string", section="print"),
-           Setting("PRINT_SIZE_MM", "Print size", "number", "Of the whole map (the ocean border's bounding box)", "mm", "not set", section="print"),
+           Setting("PRINT_SIZE_MM", "Print size", "number", "Of the whole map (the outermost border's bounding box)", "mm", "not set", section="print"),
            Setting("PRINT_SIZE_AXIS", "Along the", "axis", "The longer side, the width (east-west) or the height (north-south)", section="print"),
            Setting("TARGET_PRINTER", "Target printer", "printer", "Sets the size of the plate the tiles have to fit", section="plate_fitting"),
            Setting("NOZZLE_MM", "Nozzle", "number", "The detail is sized for it", "mm", section="print"),
            Setting("BAMBU_TEMPLATE_3MF", "Slicer template", "template", "A project saved in Bambu Studio; empty = the one that comes with this app for the "
                    "target printer", section="plate_fitting")),
           after=(), optional=False),
-    Stage("ocean_border", "Ocean border", "The outline of the whole map: a smooth line around the land polygons of the land mask, which bridges bays "
+    Stage("ocean_border", "Outermost border", "The outline of the whole map: a smooth line around the land polygons of the land mask, which bridges bays "
           "and follows straight land borders exactly. You can change the result by hand. Sizes are on the print.",
           "ocean_border.gpkg", "ocean_border_debug.gpkg",
           (Setting("OCEAN_MARGIN_MM", "Distance from the coast", "number",
@@ -120,13 +120,13 @@ STAGES = (
            Setting("OCEAN_MIN_PART_PERCENT", "Leave out parts below", "number", "Far-off islands with less than this share of the land are left out",
                    "% of the land", "keep all", maximum=100),
            _edits("OCEAN")), after=("print",), own="OCEAN_PATH", meant_to_be_edited=True),
-    Stage("land_mask", "Land mask", "What is land and what is sea: the land polygons, clipped to the ocean border.",
+    Stage("land_mask", "Land mask", "What is land and what is sea: the land polygons, clipped to the outermost border.",
           "land_mask.gpkg", "land_mask_debug.gpkg",
           (Setting("LAND_SOURCE", "Land polygons", "vector", "A coastline file, or the area itself for a map without a coast"),
            _layer("LAND"), _where("LAND", "SQL filter on the attributes, e.g. STUSPS = 'IA' for one state of a national file; empty = everything"),
            Setting("LAND_MIN_ISLAND_KM2", "Smallest island", "number", "Smaller islands are dropped", "km²", "keep all"),
            Setting("LAND_FILL_HOLES_KM2", "Fill holes below", "number", "Smaller holes (lagoons, lakes) are filled", "km²", "none"),
-           Setting("LAND_CLIP_PAD_KM", "Margin", "number", "Land is kept up to this far outside the ocean border", "km"),
+           Setting("LAND_CLIP_PAD_KM", "Margin", "number", "Land is kept up to this far outside the outermost border", "km"),
            _edits("LAND")), after=("ocean_border",), optional=False),
     Stage("unmapped", "Unmapped land", "Neighbouring land that is on the map but not its subject: real terrain in one plain colour. It is fitted "
           "to the land mask, which wins where the two overlap.",
@@ -228,9 +228,9 @@ STAGES = (
            Setting("MOUNT_OVERHANG_MM", "Biggest overhang", "number", "How far a part of a tile may stick out beyond its holes. Lower = more holes", "mm",
                    default=40)),
           after=("ocean_border", "tile_grid", "bowties"), own="MOUNT_POINTS_PATH", own_needed=False, meant_to_be_edited=True),
-    Stage("layout_border", "Layout border", "The ocean border, moved inward: the outline of the layout templates, flat sheets that show where the tiles and "
+    Stage("layout_border", "Layout border", "The outermost border, moved inward: the outline of the layout templates, flat sheets that show where the tiles and "
           "their screws go on the wall. They are built in the Generate tab (Layout, in the list of tiles).", "layout_border.gpkg", "",
-          (Setting("LAYOUT_SETBACK_MM", "Setback", "number", "Distance from the ocean border, on the print: how far the layout stays behind the edge of the tiles",
+          (Setting("LAYOUT_SETBACK_MM", "Setback", "number", "Distance from the outermost border, on the print: how far the layout stays behind the edge of the tiles",
                    "mm", "none", default=5),),
           after=("ocean_border",), own="OVERHANG_PATH", own_needed=False),
 )

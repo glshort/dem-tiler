@@ -27,7 +27,7 @@ VERBOSE = false
 
 
 # ---------------------------------------------------------------- stage 1: land mask
-# Source polygons -> reprojected, repaired, dissolved, clipped to the ocean border (+ pad), small islands dropped, small holes filled.
+# Source polygons -> reprojected, repaired, dissolved, clipped to the outermost border (+ pad), small islands dropped, small holes filled.
 # Output: interim/land_mask.gpkg (one feature per polygon, with area_km2), interim/land_mask_debug.gpkg (land clipped away,
 # dropped islands, filled holes).
 [land_mask]
@@ -36,15 +36,15 @@ LAND_SOURCE = ""                   # land polygons (a coastline file)
 # LAND_WHERE = ""                  # SQL filter on the attributes, e.g. "STUSPS = 'IA'" for one state of a national file; omit = every feature
 LAND_MIN_ISLAND_KM2 = 0.0          # drop land polygons smaller than this (km2); 0 = keep all
 LAND_FILL_HOLES_KM2 = 0.0          # fill holes (lagoons, lakes cut out of the coastline) smaller than this (km2); 0 = keep all holes
-LAND_CLIP_PAD_KM = 20.0            # clip to the ocean border grown by this much (the tiler never looks further out)
+LAND_CLIP_PAD_KM = 20.0            # clip to the outermost border grown by this much (the tiler never looks further out)
 LAND_EDITS = "land_mask_edits.gpkg"   # your own changes, applied on every run: polygons in its "add" and "remove" layers ("remove" wins);
                                    # created empty if it doesn't exist; omit = none
 
 
 # ---------------------------------------------------------------- stage 3: DEM
-# 1. Source rasters -> warped onto one north-up grid in CRS (cell edges on multiples of the cell size, covering the ocean border).
+# 1. Source rasters -> warped onto one north-up grid in CRS (cell edges on multiples of the cell size, covering the outermost border).
 #    Several sources: the first one with data wins per cell, later ones fill its gaps.
-# 2. Clipped to the ocean border: no data outside it.
+# 2. Clipped to the outermost border: no data outside it.
 # 3. Everything outside the land mask and the unmapped land (stages 1 and 2) becomes 0 m (sea).
 # 4. The holes that are left (all on land) are filled by interpolation from their edges (GDAL FillNodata), out to
 #    DEM_FILL_MAX_DIST_KM. Cells farther than that from any data stay empty and are reported.

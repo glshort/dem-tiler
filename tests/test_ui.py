@@ -437,7 +437,7 @@ def test_queue_runs_side_by_side_in_the_right_order(queue):
     tab = queue
     tab.run()
     tab.wait(lambda: tab.running)
-    assert tab.going() == {"print"} and tab.items["dem"].text(1) == "Queued pending Print and printer, Ocean border, Land mask, Unmapped land, Collect source DEMs"
+    assert tab.going() == {"print"} and tab.items["dem"].text(1) == "Queued pending Print and printer, Outermost border, Land mask, Unmapped land, Collect source DEMs"
     tab.end("print")
     assert tab.going() == {"ocean_border"}
     tab.end("ocean_border")
@@ -690,7 +690,7 @@ def test_prep_of_a_new_project(window, app, tmp_path):
     assert window.save()
     wait()
     assert tab.items["ocean_border"].text(1) == "LAND_SOURCE is not set in the prep config" and tab.note.isHidden()
-    assert tab.items["tile_grid"].text(1) == "Waiting for Ocean border"
+    assert tab.items["tile_grid"].text(1) == "Waiting for Outermost border"
 
     (window.project.folder / "prep.toml").unlink()
     window.open_project(window.project.folder)
