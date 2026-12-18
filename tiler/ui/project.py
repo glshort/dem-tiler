@@ -29,7 +29,7 @@ STAGE_RESULTS = {"outer_border": ("BORDER_PATH", "outer_border.gpkg"), "tile_gri
                  "mount_points": ("MOUNT_POINTS_PATH", "mount_points.gpkg"),
                  "layout_border": ("OVERHANG_PATH", "layout_border.gpkg")}
 STAGE_ORDER = ("outer_border", "land_mask", "unmapped", "dem_collect", "dem", "cover_collect", "all_veg", "forest", "crops", "ice", "water", "tile_grid", "bowties", "mount_points",
-               "layout_border")
+               "layout_border", "info")
 
 # what a new project starts with besides the defaults: the prep stages write these files, so their names are known
 NEW_PROJECT_VALUES = {"DEM_PATH": "interim/dem.tif", "LAND_MASK_PATH": "interim/land_mask.gpkg"}

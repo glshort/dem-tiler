@@ -28,9 +28,12 @@ def qgis_program(settings):
     return chosen if chosen and Path(chosen).exists() else find_qgis()
 
 
+GEO = (".gpkg", ".tif", ".tiff", ".shp", ".geojson", ".vrt")   # what goes to QGIS; anything else (info.md, print.json) to the system's own program
+
+
 def open_file(path, settings):
     """True if a program was started for it."""
-    program = qgis_program(settings)
+    program = qgis_program(settings) if Path(path).suffix.lower() in GEO else None
     if program and program.endswith(".app"):              # macOS: a folder, not a program
         return QProcess.startDetached("open", ["-a", program, str(path)])[0]
     if program:

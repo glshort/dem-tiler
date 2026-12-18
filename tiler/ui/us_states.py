@@ -160,6 +160,7 @@ def fill(project, states, print_mm, sea_mm=0):
     def source(path):
         return project.to_setting(shared_folder(project.folder) / path)
     codes = ", ".join(f"'{s}'" for s in states)
+    prep("info", REGION=in_words(states), REGION_TEMPLATE="US states")
     prep("outer_border", BORDER_MARGIN_MM=0.0, BORDER_JOIN_ISLANDS_MM=2.0, BORDER_MIN_PART_MM2=25.0)
     if sea_mm:
         prep("outer_border", BORDER_SEA_MM=float(sea_mm), BORDER_NEIGHBOURS=source(COUNTRIES), BORDER_NEIGHBOURS_WHERE="ADM0_A3 <> 'USA'")

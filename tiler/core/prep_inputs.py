@@ -83,13 +83,14 @@ _OPTIONAL_STAGES = {"outer_border": ("BORDER_MARGIN_MM", "BORDER_CLOSE_GAPS_MM",
                     "crops": tuple(f"CROPS_{k}" for k in _COVER_NEEDED),
                     "forest": tuple(f"FOREST_{k}" for k in _COVER_NEEDED),
                     "ice": ("ICE_SOURCE",),
-                    "water": ("WATER_SOURCE",)}
+                    "water": ("WATER_SOURCE",),
+                    "info": ()}                                      # always used; its settings are all optional
 _OPTIONAL = ("VERBOSE", "BORDER_JOIN_ISLANDS_MM", "BORDER_MIN_PART_MM2", "BORDER_SEA_MM", "BORDER_NEIGHBOURS", "BORDER_NEIGHBOURS_WHERE", "BORDER_EDITS", "LAND_SOURCE_LAYER", "LAND_WHERE", "LAND_EDITS", "UNMAPPED_SOURCE_LAYER", "UNMAPPED_WHERE", "UNMAPPED_EASE_RATIO", "UNMAPPED_EASE_MAX_M",
              "UNMAPPED_EDITS", "DEM_RES_M", "COVER_YEAR",
              "ALL_VEG_EDITS", "CROPS_EDITS", "FOREST_EDITS", "ICE_SOURCE_LAYER", "ICE_EDITS",
              "WATER_SOURCE_LAYER", "WATER_WHERE", "WATER_JOIN_BY", "WATER_EDITS",
              "WATER_LINES_SOURCE", "WATER_LINES_SOURCE_LAYER", "WATER_LINES_WHERE",
-             "BOWTIE_SMALLER_SIZES", "BOWTIE_TWO_FROM_WIDTHS", "BOWTIE_TWO_INSET", *print_sizes.KEYS)
+             "BOWTIE_SMALLER_SIZES", "BOWTIE_TWO_FROM_WIDTHS", "BOWTIE_TWO_INSET", "REGION", "REGION_TEMPLATE", *print_sizes.KEYS)
 _PATH_KEYS = ("BUILD_CONFIG", "INTERIM_FOLDER", "BORDER_NEIGHBOURS", "BORDER_EDITS", "LAND_SOURCE", "LAND_EDITS", "UNMAPPED_SOURCE", "UNMAPPED_EDITS",
               "ALL_VEG_SOURCE", "ALL_VEG_EDITS", "CROPS_SOURCE", "CROPS_EDITS", "FOREST_SOURCE", "FOREST_EDITS", "ICE_SOURCE", "ICE_EDITS",
               "WATER_LINES_SOURCE", "WATER_EDITS")
@@ -2386,6 +2387,73 @@ def stage_layout(C, force):
     stage_done(C, "layout_border", plan)
 
 
+# ---------------------------------------------------------------- last stage: citations and info
+INFO_VERSION = "info-v1"
+
+
+def _info_inputs(C):
+    """(tiler config path, DEM, grid) as paths, for the signature and the text; None where not set."""
+    b, folder = C["BUILD"], Path(C["BUILD_CONFIG"]).parent
+    dem, grid = ((folder / b[k]).resolve() if b.get(k) else None for k in ("DEM_PATH", "GRID_PATH"))
+    return dem, grid
+
+
+def plan_info(C, create=False):
+    """Citations & Info: a page about the map (see about.py). Waits for the border (the scale) and the DEM (the heights); everything else is
+    used as far as it is there."""
+    out = Path(C["INTERIM_FOLDER"]) / "info.md"
+    need_border(C, "Citations & Info")
+    if not C["SCALE"]:
+        raise Waiting("Citations & Info needs the outermost border: run that stage first", "outer_border")
+    dem, grid = _info_inputs(C)
+    if dem is not None and not dem.exists():
+        raise Waiting(f"Citations & Info needs {dem.name}: run the DEM stage first", "dem")
+    plans = [(p.name, json.dumps(found, sort_keys=True)) for p, found in fetch.plan_files(C["_PROJECT"])]
+    listed = Path(C["_PROJECT"]) / fetch.LIST
+    tpl = slicer_template(C)
+    paths = {*_PATH_KEYS, *_PATH_LIST_KEYS, "WATER_SOURCE", "BORDER_PATH"}
+
+    def plain(k, v):                                      # file names, not where the project lies
+        return ([Path(p).name for p in v] if isinstance(v, list) else v and Path(v).name) if k in paths else v
+    simple = {k: plain(k, v) for k, v in C.items() if not k.startswith("_") and k not in ("OVERWRITE_EDITS", "VERBOSE")      # how it is run, not what
+              and isinstance(v, (str, int, float, bool, list, type(None)))}
+    params = {"prep": simple, "build": C["BUILD"], "plans": plans, "list": listed.read_text(encoding="utf-8-sig") if listed.is_file() else None,
+              "template": tpl and tpl.is_file() and file_bytes_id(tpl)}
+    own = [p for p in (dem, grid, Path(C["BORDER_PATH"])) if p is not None and p.exists()]
+    return Plan(stage_signature("info", INFO_VERSION, params, own), out, [])
+
+
+def stage_info(C, force):
+    """Writes info.md: citations for every source the map uses, and a short description of how it was made, with its colours, scale and
+    exaggeration."""
+    from tiler.core import about
+    plan = plan_info(C, create=True)
+    if stage_is_current(C, "info", "Citations & Info", plan, force):
+        return
+    cfg = load_tiler_config(C["BUILD_CONFIG"])
+    dem, grid = _info_inputs(C)
+    heights = (relief.lowest_land(dem, cfg.SEA_THRESHOLD_M), relief.highest_land(dem, cfg.SEA_THRESHOLD_M)) if dem else None
+    tiles = len(gpd.read_file(grid)) if grid and grid.exists() else None
+    w, h = (v * 1000.0 / C["SCALE"] for v in map_extent_m(C["BORDER_PATH"], C["CRS"]))
+    tpl = slicer_template(C)
+    template = parse_template_settings(read_template_raw(tpl)) if tpl and tpl.is_file() else {}
+    plans, dates = {}, {}
+    for path, found in fetch.plan_files(C["_PROJECT"]):
+        key = "dem" if path.name == fetch.DEM_PLAN else "cover"
+        plans[key], dates[key] = found, time.strftime("%Y-%m-%d", time.localtime(path.stat().st_mtime))
+    C2 = {**C, "PROJECTION_LABEL": crs_label(C["CRS"]), "HAS_SEA": not (C["BORDER_MARGIN_MM"] == 0 and not C["BORDER_SEA_MM"])}
+    with step("Gathering the facts"):
+        found = about.facts(C2, cfg, tiles, heights, template, plans.get("dem"), plans.get("cover"), dates, (w, h))
+    tmp = plan.out.with_name(plan.out.name + ".part")
+    tmp.write_text(about.markdown(found), encoding="utf-8", newline="\n")
+    put_result(C, "info", tmp, plan.out)
+    own = [e["name"] for e in found["sources"] if e.get("own")]
+    info(f"Citations & Info: {len(found['sources'])} data sources, {len(found['colours'])} colours -> {plan.out.name}")
+    if own:
+        warn(f"no source recorded for {', '.join(own)}: add {'them' if len(own) > 1 else 'it'} to {fetch.LIST} to have {'them' if len(own) > 1 else 'it'} cited")
+    stage_done(C, "info", plan)
+
+
 # ---------------------------------------------------------------- main
 class Stage(NamedTuple):
     name: str
@@ -2411,7 +2479,10 @@ STAGES = [Stage("print", "Print and printer", stage_print, plan_print, "PRINT_SI
           Stage("tile_grid", "Tile grid", stage_grid, plan_grid, "GRID_TILE_MARGIN_MM", ("outer_border",)),
           Stage("bowties", "Bow-tie connectors", stage_bowties, plan_bowties, "BOWTIE_WIDTH_MM", ("outer_border", "tile_grid")),
           Stage("mount_points", "Mounting holes", stage_mount, plan_mount, "MOUNT_EDGE_MM", ("outer_border", "tile_grid", "bowties")),
-          Stage("layout_border", "Layout border", stage_layout, plan_layout, "LAYOUT_SETBACK_MM", ("outer_border",))]
+          Stage("layout_border", "Layout border", stage_layout, plan_layout, "LAYOUT_SETBACK_MM", ("outer_border",)),
+          Stage("info", "Citations & Info", stage_info, plan_info, "BUILD_CONFIG",                   # always there; last, as it tells of all the others
+                ("print", "outer_border", "land_mask", "unmapped", "dem_collect", "dem", "cover_collect", "all_veg", "crops", "forest", "ice", "water",
+                 "tile_grid", "bowties", "mount_points", "layout_border"))]
 
 
 def stage_status(C):

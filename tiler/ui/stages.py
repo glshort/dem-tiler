@@ -234,6 +234,14 @@ STAGES = (
           (Setting("LAYOUT_SETBACK_MM", "Setback", "number", "Distance from the outermost border, on the print: how far the layout stays behind the edge of the tiles",
                    "mm", "none", default=5),),
           after=("outer_border",), own="OVERHANG_PATH", own_needed=False),
+    Stage("info", "Citations & Info", "A page about the map, to start a label, caption or web page from: citations for every data source it uses (from "
+          "SOURCES.md and the collect stages), the colours and what they show, scale, size, exaggeration and heights, and a short account of how the "
+          "model was made, with a few blurbs. Boilerplate, meant to be reworded; runs in seconds.",
+          "info.md", "",
+          (Setting("REGION", "Region name", "text", "What the map shows, in words, e.g. Iowa or Southeast Alaska; empty = the project's name"),
+           Setting("REGION_TEMPLATE", "Made from template", "text", "The template the project was started from, e.g. US states; empty = none")),
+          after=("print", "outer_border", "land_mask", "unmapped", "dem_collect", "dem", "cover_collect", "all_veg", "crops", "forest", "ice", "water",
+                 "tile_grid", "bowties", "mount_points", "layout_border"), optional=False),
 )
 BY_NAME = {s.name: s for s in STAGES}
 BEFORE = {}                        # {stage: every stage that has to be ready first, directly or through another one}

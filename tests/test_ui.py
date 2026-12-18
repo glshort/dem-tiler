@@ -445,12 +445,12 @@ def test_queue_runs_side_by_side_in_the_right_order(queue):
     tab.end("layout_border")
     tab.window_.app_tab.stages.setValue(3)
     tab.end("land_mask")
-    assert tab.going() == {"tile_grid", "unmapped", "cover_collect"} and tab.progress_text.text() == "3 running, 9 waiting"
+    assert tab.going() == {"tile_grid", "unmapped", "cover_collect"} and tab.progress_text.text() == "3 running, 10 waiting"
     tab.window_.app_tab.stages.setValue(4)                                          # takes effect at once
     assert tab.going() == {"tile_grid", "unmapped", "cover_collect", "ice"}
     tab.end("unmapped")
     assert "dem_collect" in tab.going()
-    for name in ("tile_grid", "cover_collect", "ice", "dem_collect", "water", "all_veg", "crops", "dem", "forest", "bowties", "mount_points"):
+    for name in ("tile_grid", "cover_collect", "ice", "dem_collect", "water", "all_veg", "crops", "dem", "forest", "bowties", "mount_points", "info"):
         assert tab.running
         tab.end(name)
     tab.wait(tab.idle)
@@ -515,17 +515,17 @@ def test_a_stage_others_are_reading(queue):
     tab.window_.app_tab.stages.setValue(2)
     tab.run()
     tab.wait(lambda: tab.running)
-    assert tab.going() == {"forest", "ice"} and set(tab._queue) == {"water"}
+    assert tab.going() == {"forest", "ice"} and set(tab._queue) == {"water", "info"}         # info tells of all the others: always last
 
     def answer(choice):
         window.choose = lambda *a: asked.append(a[0]) or choice
     answer(None)
     tab.run("land_mask")
-    assert tab.going() == {"forest", "ice"} and set(tab._queue) == {"water"} and tab.items["dem"].text(1) == "Current"
+    assert tab.going() == {"forest", "ice"} and set(tab._queue) == {"water", "info"} and tab.items["dem"].text(1) == "Current"
     assert asked == ["Forest and Glaciers are running, and read the result of Land mask."]
     answer(1)                                                        # let them finish
     tab.run("land_mask")
-    assert tab.going() == {"forest", "ice"} and set(tab._queue) == {"water", "land_mask"}
+    assert tab.going() == {"forest", "ice"} and set(tab._queue) == {"water", "land_mask", "info"}
     assert tab.items["dem"].text(1) == "Out of date with the new Land mask" and tab.items["outer_border"].text(1) == "Current"
     tab.end("ice")
     assert tab.going() == {"forest"} and tab.items["ice"].text(1) == "Out of date with the new Land mask"      # water has to wait, too
@@ -537,9 +537,9 @@ def test_a_stage_others_are_reading(queue):
     answer(0)                                                        # stop, and again afterwards
     stopped = tab._runs["water"]
     tab.run("land_mask")
-    assert stopped.stopped and tab.going() == {"land_mask"} and set(tab._queue) == {"water"}
+    assert stopped.stopped and tab.going() == {"land_mask"} and set(tab._queue) == {"water", "info"}
     tab.run()                                                        # the rest that is out of date joins the queue
-    assert set(tab._queue) == {"unmapped", "dem_collect", "dem", "cover_collect", "all_veg", "crops", "forest", "ice", "water"}
+    assert set(tab._queue) == {"unmapped", "dem_collect", "dem", "cover_collect", "all_veg", "crops", "forest", "ice", "water", "info"}
     tab.run("water")
     assert "Surface water is in the queue already" in tab.log.toPlainText()
 
@@ -550,7 +550,7 @@ def test_a_question_holds_the_queue(queue):
     FakeCore.states = dict.fromkeys(FakeCore.states, "current") | {"unmapped": "outdated"}
     tab.run()
     tab.wait(lambda: tab.running)
-    assert tab.going() == {"unmapped"} and set(tab._queue) == {"dem_collect", "dem"}
+    assert tab.going() == {"unmapped"} and set(tab._queue) == {"dem_collect", "dem", "info"}
 
     def choose(*a):
         tab.end("unmapped")
@@ -558,7 +558,7 @@ def test_a_question_holds_the_queue(queue):
         return 0
     window.choose = choose
     tab.run("land_mask")
-    assert tab.going() == {"land_mask"} and set(tab._queue) == {"unmapped", "dem_collect", "dem"}
+    assert tab.going() == {"land_mask"} and set(tab._queue) == {"unmapped", "dem_collect", "dem", "info"}
     window.ask = lambda *a: True                                     # running itself: all over
     old = tab._runs["land_mask"]
     tab.run("land_mask")
