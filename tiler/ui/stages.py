@@ -97,8 +97,9 @@ STAGES = (
            Setting("BAMBU_TEMPLATE_3MF", "Slicer template", "template", "A project saved in Bambu Studio; empty = the one that comes with this app for the "
                    "target printer", section="plate_fitting")),
           after=(), optional=False),
-    Stage("outer_border", "Outermost border", "The outline of the whole map: a smooth line around the land polygons of the land mask, which bridges bays "
-          "and follows straight land borders exactly. You can change the result by hand. Sizes are on the print.",
+    Stage("outer_border", "Outermost border", "The outline of the whole map: a smooth line around the land polygons of the land mask's source file (not the land "
+          "mask itself), which bridges bays and follows straight land borders exactly. You can change the result by hand. Sizes are on the print. "
+          "The print is scaled so that this outline has the size set in Print and printer: a bigger or smaller border changes the scale of everything.",
           "outer_border.gpkg", "outer_border_debug.gpkg",
           (Setting("BORDER_MARGIN_MM", "Distance from the coast", "number",
                    "None: the land's own outline is the border (a state, a country without a coast); of the settings below only those that start with Outline count then",
