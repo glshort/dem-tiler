@@ -183,6 +183,7 @@ SURFACE_WATER_MIN_WIDTH_MM = 0.0   # parts of the water polygons narrower than t
 # Changing anything in this section or re-saving BAMBU_TEMPLATE_3MF re-fits the existing tile files on the next run (fast: the
 # geometry and paint are reused, nothing is rebuilt).
 [plate_fitting]
+SLICER = "bambu"                   # "bambu" (Bambu Studio) or "prusa" (PrusaSlicer: no Studio template, TARGET_PRINTER unused, bed = BED_W_MM x BED_D_MM). Omit = bambu
 TARGET_PRINTER = "H2D"             # decides which built-in slicer template is used; the app fills in the sizes below when you pick a printer there. Omit = H2D
 BED_W_MM = 350.0                   # fallback bed size, used only when the template has no printable_area (H2D: 350 x 320 mm)
 BED_D_MM = 320.0

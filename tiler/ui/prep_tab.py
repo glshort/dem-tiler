@@ -467,7 +467,7 @@ class PrepTab(QWidget):
 
     def _print_changed(self, key):
         self.changed.emit()
-        if key in ("CRS", "BAMBU_TEMPLATE_3MF", "TARGET_PRINTER", "DUAL_W_MM", "DUAL_D_MM", "DUAL_X_MM", "BED_W_MM", "BED_D_MM"):
+        if key in ("CRS", "SLICER", "BAMBU_TEMPLATE_3MF", "TARGET_PRINTER", "DUAL_W_MM", "DUAL_D_MM", "DUAL_X_MM", "BED_W_MM", "BED_D_MM"):
             self.window_.generate_tab.settings_changed()            # its colours come from the template; the map's red tiles from the plate
 
     def _set(self, key, value, section=""):

@@ -5,6 +5,7 @@ from PySide6.QtWidgets import (QComboBox, QDoubleSpinBox, QFileDialog, QFormLayo
                                QVBoxLayout, QWidget)
 
 from tiler.core.common import crs_label, parse_crs
+from tiler.core.config import SLICERS
 from tiler.core.sources import split
 from tiler.ui.printers import PRINTERS, current_printer, template_printer
 
@@ -78,6 +79,15 @@ class PrintSettings(QWidget):
         self.nozzle = QDoubleSpinBox(decimals=2, minimum=0.05, maximum=2, singleStep=0.1, suffix=" mm")
         for box in (self.size, self.nozzle):
             box.setLocale(QLocale.c())                              # decimal point on every system, like the TOML files
+        self.slicer = QComboBox()
+        for value, text in SLICERS.items():
+            self.slicer.addItem(text, value)
+        self.slicer.setToolTip("The slicer the tile files are meant for. With Bambu Studio you pick the printer, and its settings go into every tile file;\n"
+                               "with PrusaSlicer you type in the size of the bed.")
+        self.bed_x, self.bed_y = (QDoubleSpinBox(decimals=1, minimum=50, maximum=2000, singleStep=10, suffix=" mm") for _ in "xy")
+        for box in (self.bed_x, self.bed_y):
+            box.setToolTip("The bed's printable area: every tile has to fit it, with room for the wipe tower")
+            box.setLocale(QLocale.c())
         self.printer = QComboBox()
         self.printer_note = QLabel()
         self.printer_note.setWordWrap(True)
@@ -94,17 +104,29 @@ class PrintSettings(QWidget):
         nozzle_row = QHBoxLayout()
         nozzle_row.addWidget(self.nozzle)
         nozzle_row.addStretch(1)
-        printer_row = QHBoxLayout()
+        self.printer_box, self.bed_box, slicer_box = QWidget(), QWidget(), QWidget()
+        printer_row = QHBoxLayout(self.printer_box)
         printer_row.addWidget(self.printer)
-        printer_row.addStretch(1)
-        form = QFormLayout()
+        bed_row = QHBoxLayout(self.bed_box)
+        bed_row.addWidget(QLabel("x"))
+        bed_row.addWidget(self.bed_x)
+        bed_row.addWidget(QLabel("y"))
+        bed_row.addWidget(self.bed_y)
+        slicer_row = QHBoxLayout(slicer_box)
+        slicer_row.addWidget(self.slicer)
+        for row in (printer_row, bed_row, slicer_row):
+            row.setContentsMargins(0, 0, 0, 0)
+            row.addStretch(1)
+        self.form = form = QFormLayout()
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         form.addRow("Projection", self.crs)
         form.addRow("", self.crs_note)
         form.addRow("Print size", size_row)
         form.addRow("", self.size_note)
-        form.addRow("Target printer", printer_row)
+        form.addRow("Slicer", slicer_box)
+        form.addRow("Target printer", self.printer_box)
         form.addRow("", self.printer_note)
+        form.addRow("Bed size", self.bed_box)
         form.addRow("Nozzle", nozzle_row)
         form.addRow("Slicer template", self.template)
         page = QVBoxLayout(self)
@@ -114,6 +136,9 @@ class PrintSettings(QWidget):
         self.crs.textChanged.connect(self._crs_edited)
         self.size.valueChanged.connect(lambda v: self._set("PRINT_SIZE_MM", v or "", "print"))
         self.axis.currentIndexChanged.connect(lambda: self._set("PRINT_SIZE_AXIS", self.axis.currentData(), "print"))
+        self.slicer.currentIndexChanged.connect(self._slicer_picked)
+        self.bed_x.valueChanged.connect(self._bed_edited)
+        self.bed_y.valueChanged.connect(self._bed_edited)
         self.printer.currentIndexChanged.connect(self._printer_picked)
         self.nozzle.valueChanged.connect(lambda v: self._set("NOZZLE_MM", v, "print"))
         self.template.changed.connect(self._template_edited)
@@ -127,11 +152,60 @@ class PrintSettings(QWidget):
             self.size.setValue(_number(project.get("PRINT_SIZE_MM")))
             self.axis.setCurrentIndex(max(0, self.axis.findData(project.get("PRINT_SIZE_AXIS", "long"))))
             self.size_note.setVisible(bool(project.get("SCALE")))
+            self.slicer.setCurrentIndex(max(0, self.slicer.findData(project.get("SLICER") or "bambu")))
             self._list_printers()
+            self._show_bed()
             self.nozzle.setValue(_number(project.get("NOZZLE_MM")) or 0.4)
             self.template.show_setting(project, project.get("BAMBU_TEMPLATE_3MF"))
+            self._show_slicer()
         finally:
             self._loading = False
+
+    @property
+    def bambu(self):
+        return self.slicer.currentData() == "bambu"
+
+    def _show_slicer(self):
+        """Bambu Studio: the printer and the template; another slicer: the bed's size."""
+        for row in (self.printer_box, self.template):
+            self.form.setRowVisible(row, self.bambu)
+        self.form.setRowVisible(self.bed_box, not self.bambu)
+        self._check_printer()
+
+    def _show_bed(self):
+        for box, key in ((self.bed_x, "BED_W_MM"), (self.bed_y, "BED_D_MM")):
+            box.setValue(_number(self.project.get(key)) or box.minimum())
+
+    def _slicer_picked(self):
+        if self._loading:
+            return
+        self._set("SLICER", self.slicer.currentData(), "plate_fitting")
+        if self.bambu:                                              # back to the printer named before, if it is one we know
+            printer = next((p for p in PRINTERS if p.name == self.project.get("TARGET_PRINTER")), None)
+            if printer:
+                self._loading = True
+                try:
+                    self.printer.setCurrentIndex(self.printer.findText(printer.label))
+                finally:
+                    self._loading = False
+                self._apply_printer(printer)
+            else:
+                self._loading = True
+                try:
+                    self._list_printers()
+                finally:
+                    self._loading = False
+        else:                                                      # TARGET_PRINTER stays, unused, for a way back
+            self._bed_edited()
+        self._show_slicer()
+
+    def _bed_edited(self):
+        """Another slicer than Bambu Studio: the whole bed is the tiles' zone (one nozzle, or the slicer's own business)."""
+        if self._loading or self.bambu:
+            return
+        w, d = self.bed_x.value(), self.bed_y.value()
+        for key, value in (("BED_W_MM", w), ("BED_D_MM", d), ("DUAL_W_MM", w), ("DUAL_D_MM", d), ("DUAL_X_MM", "")):
+            self._set(key, value, "plate_fitting")
 
     def _set(self, key, value, section):
         if not self._loading and self.project:
@@ -158,6 +232,9 @@ class PrintSettings(QWidget):
         printer = self.printer.currentData()
         if self._loading or printer is None:
             return
+        self._apply_printer(printer)
+
+    def _apply_printer(self, printer):
         for key, value in {**printer.settings, "TARGET_PRINTER": printer.name}.items():
             self._set(key, value, "plate_fitting")
         self._check_printer()
@@ -166,7 +243,7 @@ class PrintSettings(QWidget):
         """The template brings its own printer settings into every tile file, so it has to be for the same printer."""
         printer, template = self.printer.currentData(), self.project.get("BAMBU_TEMPLATE_3MF")
         made_for = template_printer(self.project.slicer_template)
-        wrong = printer is not None and made_for is not None and made_for != printer.name
+        wrong = self.bambu and printer is not None and made_for is not None and made_for != printer.name
         self.printer_note.setText(f"{template or 'The built-in slicer template'} was saved for the {made_for}. Save a project for the {printer.name} in Bambu "
                                   f"Studio and pick it below (Slicer template), or leave that empty: its printer settings go into every tile file." if wrong else "")
         self.printer_note.setVisible(wrong)

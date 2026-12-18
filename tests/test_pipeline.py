@@ -539,6 +539,25 @@ def test_print_and_printer(tmp_path):
         run("tiler.core.prep_inputs", prep, "--only", "land_mask")
 
 
+def test_print_for_prusaslicer(tmp_path):
+    """PrusaSlicer: no Studio template and no printer, the bed as typed in; only the print stage goes out of date."""
+    cfg, prep = make_project(tmp_path)
+    run("tiler.core.prep_inputs", prep)
+    text = cfg.read_text(encoding="utf-8")
+    prusa = text.replace('SLICER = "bambu"', 'SLICER = "prusa"')
+    for key, value in (("BED_W_MM", 250.0), ("BED_D_MM", 210.0), ("DUAL_W_MM", 250.0), ("DUAL_D_MM", 210.0)):
+        prusa = re.sub(rf"(?m)^{key} = [0-9.]+", f"{key} = {value}", prusa)
+    cfg.write_text(prusa, encoding="utf-8")
+    assert load_config(cfg).BAMBU_TEMPLATE_3MF is None
+    assert states(prep)["print"] == ("outdated", False) and states(prep)["land_mask"] == ("current", False)
+    run("tiler.core.prep_inputs", prep, "--only", "print")
+    found = json.loads((tmp_path / "interim" / "print.json").read_text(encoding="utf-8"))
+    assert (found["slicer"], found["printer"], found["slicer_template"], found["tile_zone_mm"]) == ("PrusaSlicer", None, None, [250, 210])
+    cfg.write_text(prusa.replace('SLICER = "prusa"', 'SLICER = "cura"'), encoding="utf-8")
+    with pytest.raises(SystemExit, match="SLICER must be one of"):
+        load_config(cfg)
+
+
 @pytest.mark.parametrize("moment", ["before the result is in place", "after the result is in place"])
 def test_stopped_run(tmp_path, monkeypatch, moment):
     """A stage stopped at its worst moments runs again next time, and what it left is not taken for a hand edit. Hand edits still are."""

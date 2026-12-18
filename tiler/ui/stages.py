@@ -99,6 +99,7 @@ STAGES = (
           (Setting("CRS", "Projection", "crs", "A projected coordinate system in metres that suits the area: an EPSG number or a PROJ string", section="print"),
            Setting("PRINT_SIZE_MM", "Print size", "number", "Of the whole map (the outermost border's bounding box)", "mm", "not set", section="print"),
            Setting("PRINT_SIZE_AXIS", "Along the", "axis", "The longer side, the width (east-west) or the height (north-south)", section="print"),
+           Setting("SLICER", "Slicer", "slicer", "Bambu Studio (pick the printer) or PrusaSlicer (type in the bed's size)", section="plate_fitting"),
            Setting("TARGET_PRINTER", "Target printer", "printer", "Sets the size of the plate the tiles have to fit", section="plate_fitting"),
            Setting("NOZZLE_MM", "Nozzle", "number", "The detail is sized for it", "mm", section="print"),
            Setting("BAMBU_TEMPLATE_3MF", "Slicer template", "template", "A project saved in Bambu Studio; empty = the one that comes with this app for the "

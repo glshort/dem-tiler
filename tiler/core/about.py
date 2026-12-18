@@ -8,6 +8,7 @@ import math
 from pathlib import Path
 
 from tiler.core import fetch, sources
+from tiler.core.config import SLICERS
 
 REPOSITORY = "https://github.com/glshort/dem-tiler"
 
@@ -198,7 +199,8 @@ def facts(C, cfg, tiles=None, heights=None, template=None, dem_plan=None, cover_
         "vert_exag": cfg.VERT_EXAG, "from_lowest": bool(cfg.HEIGHTS_FROM_LOWEST_LAND), "height_curve": cfg.HEIGHT_CURVE,
         "lowest_m": heights and heights[0], "highest_m": heights and heights[1],
         "top_mm": top_m and top_m * cfg.VERT_EXAG * mm_per_m, "true_top_mm": top_m and top_m * mm_per_m, "base_mm": cfg.BASE_MM,
-        "dem_cell_m": C.get("DEM_RES_M"), "nozzle_mm": C.get("NOZZLE_MM"), "printer": C["BUILD"].get("TARGET_PRINTER") or template.get("printer_model") or "",
+        "dem_cell_m": C.get("DEM_RES_M"), "nozzle_mm": C.get("NOZZLE_MM"), "printer": (C["BUILD"].get("TARGET_PRINTER") or template.get("printer_model") or "") if getattr(cfg, "SLICER", "bambu") == "bambu" else
+            f"{cfg.BED_W_MM:g} x {cfg.BED_D_MM:g} mm bed ({SLICERS[cfg.SLICER]})",
         "layer_mm": getattr(cfg, "LAYER_HEIGHT_ABOVE_SEA_MM", None), "colours": colour_rows,
         "dem_kind": (dem_plan or {}).get("kind", "") if C.get("DEM_FROM_PLAN") else "",
         "cover": cover_plan and {"label": cover_plan["sources"][0].get("label", ""), "year": cover_plan.get("year")} if cover_plan and cover_plan.get("sources") else None,

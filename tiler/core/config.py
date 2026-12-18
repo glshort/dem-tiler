@@ -38,8 +38,9 @@ OPTIONAL_KEYS = (                  # may be omitted in the file -> None (or the 
     "SURFACE_WATER_MIN_WIDTH_MM", "BULLNOSE_ENABLED", "UNMAPPED_PATH", "UNMAPPED_FILAMENT", "SURFACE_ICE_FILAMENT",
     "ALL_VEG_PATH", "ALL_VEG_FILAMENT", "FOREST_PATH", "FOREST_FILAMENT", "CROPS_PATH", "CROPS_FILAMENT", "WALL_COLOR_DEPTH_MM",
     "TARGET_PRINTER", "DUAL_X_MM", "OVERHANG_PATH", "BOWTIES_PATH", "HEIGHTS_FROM_LOWEST_LAND", "HEIGHT_CURVE",
-    "MARKS_ENABLED", "MARK_ID_ENABLED", "MARK_ARROW_ENABLED", *UNUSED_KEYS,
+    "MARKS_ENABLED", "MARK_ID_ENABLED", "MARK_ARROW_ENABLED", "SLICER", *UNUSED_KEYS,
 )
+SLICERS = {"bambu": "Bambu Studio", "prusa": "PrusaSlicer"}       # SLICER; omitted = bambu
 CURVE_RANGE = (0.2, 2.0)          # HEIGHT_CURVE
 PATH_KEYS = (                    # relative paths are resolved against the config file's folder
     "DEM_PATH", "GRID_PATH", "BORDER_PATH", "OVERHANG_PATH", "OUTPUT_FOLDER", "BAMBU_TEMPLATE_3MF",
@@ -61,8 +62,11 @@ def built_in_template(key, printer):
     return PRINTER_TEMPLATES / f"{printer}{' layout' if key.startswith('TEMPLATES') else ''}.3mf"
 
 
-def template_file(key, value, folder, printer):
-    """The Studio template a setting stands for: the built-in one for the printer if it is empty, None for "none", else the file it names (seen from `folder`)."""
+def template_file(key, value, folder, printer, slicer=None):
+    """The Studio template a setting stands for: the built-in one for the printer if it is empty, None for "none", else the file it names (seen from `folder`).
+    None whatever the setting says for a slicer other than Bambu Studio: its printer and settings would be the wrong ones."""
+    if (slicer or "bambu") != "bambu":
+        return None
     if not value:
         return built_in_template(key, printer)
     return None if value == "none" else Path(folder) / value
@@ -130,7 +134,7 @@ def read_toml(path):
         if flat.get(key) in (None, ""):
             flat[key] = None
     for key in TEMPLATES:
-        file = template_file(key, flat[key], path.parent, flat["TARGET_PRINTER"])
+        file = template_file(key, flat[key], path.parent, flat["TARGET_PRINTER"], flat["SLICER"])
         flat[key] = file and str(file)
     for key in PATH_KEYS:
         if flat[key] and key not in TEMPLATES:
@@ -142,6 +146,7 @@ def _fill_defaults(v):
     """Values for optional keys that were left out."""
     for key, default in (
             ("VERBOSE", False),                                    # short output
+            ("SLICER", "bambu"),
             ("MARK_DEPTH_MM", v["OCEAN_LAYER_MM"]),                # inlay depth = exactly 1 layer
             ("MOUNT_HOLE_DEPTH_MM", v["DOVETAIL_HEIGHT_MM"]),      # mounting holes as deep as the bow-tie pockets
             ("PAINT_LEAF_MM", 0.05),                               # target size of the smallest painted sub-triangle (mm)
@@ -166,6 +171,8 @@ def _is_slot(x):
 
 def _check(v):
     """Stop with a clear message on values that cannot work."""
+    if v["SLICER"] not in SLICERS:
+        raise SystemExit(f"config: SLICER must be one of {', '.join(map(repr, SLICERS))}, got {v['SLICER']!r}.")
     for key in TEMPLATES:
         if v[key] and Path(v[key]).parent == PRINTER_TEMPLATES and not Path(v[key]).is_file():
             known = sorted(["H2D", *(f.stem for f in PRINTER_TEMPLATES.glob("*.3mf") if not f.stem.endswith(" layout"))])

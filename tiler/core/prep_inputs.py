@@ -51,7 +51,7 @@ from tiler.core.coast import ease_coast
 from tiler.core import relief
 from tiler.core.outline import joined_outline, map_outline, with_sea
 from tiler.core.tile_grid import largest_tile_mm, make_grid
-from tiler.core.config import check_old_names, load_config as load_tiler_config, template_file, template_printer
+from tiler.core.config import SLICERS, check_old_names, load_config as load_tiler_config, template_file, template_printer
 from tiler.core.layout import (EDGE_TOL_MM, Bowtie, bowtie_pockets, check_grid, exclude_tag, grid_clip_box, load_bowties, load_outline,
                                parse_template_settings, place_bowties, plate_check, read_template_raw, template_bed_size, tower_box)
 from tiler.core.mount_holes import place_holes
@@ -935,7 +935,7 @@ _PRINTER_KEYS = ("TARGET_PRINTER", "BED_W_MM", "BED_D_MM", "DUAL_W_MM", "DUAL_D_
 def slicer_template(C):
     """The Studio template the tiles get their settings from (see config.template_file); None = none."""
     b = C["BUILD"]
-    return template_file("BAMBU_TEMPLATE_3MF", b.get("BAMBU_TEMPLATE_3MF"), Path(C["BUILD_CONFIG"]).parent, b.get("TARGET_PRINTER"))
+    return template_file("BAMBU_TEMPLATE_3MF", b.get("BAMBU_TEMPLATE_3MF"), Path(C["BUILD_CONFIG"]).parent, b.get("TARGET_PRINTER"), b.get("SLICER"))
 
 
 def plan_print(C, create=False):
@@ -945,6 +945,12 @@ def plan_print(C, create=False):
     if C["PRINT_PROBLEM"]:
         raise SystemExit(C["PRINT_PROBLEM"])
     b, tpl = C["BUILD"], slicer_template(C)
+    slicer = b.get("SLICER") or "bambu"
+    if slicer != "bambu":                                   # no Studio printer: the bed as typed in
+        if not all(isinstance(b.get(k), (int, float)) and b[k] > 0 for k in ("BED_W_MM", "BED_D_MM")):
+            raise SystemExit("the bed size is not set: x and y in mm")
+        params = {k: C[k] for k in _PRINT_KEYS} | {k: b.get(k) for k in _PRINTER_KEYS if k != "TARGET_PRINTER"} | {"SLICER": slicer}
+        return Plan(stage_signature("print", PRINT_VERSION, params, []), out, [])
     if tpl is not None and not tpl.is_file():
         raise SystemExit(f"the slicer template {tpl.name} is not there" + ("" if b.get("BAMBU_TEMPLATE_3MF") else
                                                                          f": none comes with this app for the {b.get('TARGET_PRINTER')}"))
@@ -968,10 +974,11 @@ def stage_print(C, force):
     except AttributeError:                                  # an old config without the prime tower's settings
         tower = None
     zone = [b.get("DUAL_W_MM"), b.get("DUAL_D_MM")]
-    found = {"projection": crs_label(C["CRS"]), "CRS": b["CRS"],
+    slicer = b.get("SLICER") or "bambu"
+    found = {**({} if slicer == "bambu" else {"slicer": SLICERS[slicer]}), "projection": crs_label(C["CRS"]), "CRS": b["CRS"],
              "print_size_mm": None if C["FIXED_SCALE"] else C["PRINT_SIZE_MM"], "along": None if C["FIXED_SCALE"] else C["PRINT_SIZE_AXIS"],
              "scale": C["FIXED_SCALE"], "nozzle_mm": C["NOZZLE_MM"], "mesh_cell_mm": round(C["NOZZLE_MM"] * C["CELL_NOZZLE_RATIO"], 4),
-             "printer": b.get("TARGET_PRINTER") or template_printer(tpl) if tpl else b.get("TARGET_PRINTER"),
+             "printer": None if slicer != "bambu" else b.get("TARGET_PRINTER") or template_printer(tpl) if tpl else b.get("TARGET_PRINTER"),
              "bed_mm": list(template_bed_size(settings, b.get("BED_W_MM"), b.get("BED_D_MM"))), "tile_zone_mm": zone, "tile_zone_from_left_mm": b.get("DUAL_X_MM") or None,
              "slicer_template": None if tpl is None else tpl.name if b.get("BAMBU_TEMPLATE_3MF") else f"built in ({tpl.name})",
              "template_saved_for": tpl and template_printer(tpl), "prime_tower_mm": tower and list(tower)}
@@ -981,7 +988,8 @@ def stage_print(C, force):
     along = {"long": "longer side", "width": "width (east-west)", "height": "height (north-south)"}[C["PRINT_SIZE_AXIS"]]
     size = f"scale 1 : {C['FIXED_SCALE']:,.0f}" if C["FIXED_SCALE"] else f"{C['PRINT_SIZE_MM']:g} mm along the {along}"
     tiles = f", tiles up to {zone[0]:g} x {zone[1]:g} mm" if all(isinstance(v, (int, float)) for v in zone) else ""
-    info(f"Print and printer: {found['projection']}; {size}; {C['NOZZLE_MM']:g} mm nozzle; {found['printer'] or 'printer not named'}{tiles}; "
+    printer = found["printer"] or "printer not named" if slicer == "bambu" else f"{SLICERS[slicer]}, bed {b['BED_W_MM']:g} x {b['BED_D_MM']:g} mm"
+    info(f"Print and printer: {found['projection']}; {size}; {C['NOZZLE_MM']:g} mm nozzle; {printer}{tiles}; "
          f"slicer template {found['slicer_template'] or 'none'}")
     stage_done(C, "print", plan)
 

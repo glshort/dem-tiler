@@ -163,6 +163,29 @@ def test_target_printer(window, tmp_path):
     assert box.currentText() == "Not chosen (256 x 256)"
 
 
+def test_slicer(window, tmp_path):
+    """Bambu Studio at first, with its printers; PrusaSlicer asks for the bed's size instead and uses no Studio template; back again, the printer returns."""
+    window.new_project("a")
+    form, project = print_form(window), window.project
+    assert form.slicer.currentData() == "bambu" and not form.printer_box.isHidden() and form.bed_box.isHidden()
+    form.printer.setCurrentIndex(form.printer.findText("P1S (256 x 256)"))
+    form.slicer.setCurrentIndex(form.slicer.findData("prusa"))
+    assert form.printer_box.isHidden() and form.template.isHidden() and not form.bed_box.isHidden()
+    assert project.get("SLICER") == "prusa" and project.slicer_template is None
+    form.bed_x.setValue(250)
+    form.bed_y.setValue(210)
+    assert [project.get(k) for k in ("BED_W_MM", "BED_D_MM", "DUAL_W_MM", "DUAL_D_MM", "DUAL_X_MM")] == [250, 210, 250, 210, ""]
+    assert window.save()
+    cfg = read_toml(project.folder / "project.toml")
+    assert cfg["SLICER"] == "prusa" and cfg["BAMBU_TEMPLATE_3MF"] is None and cfg["TEMPLATES_BAMBU_TEMPLATE_3MF"] is None
+    window.prep_tab._show_stage()
+    form = window.prep_tab.print_form
+    assert (form.slicer.currentData(), form.bed_x.value(), form.bed_y.value()) == ("prusa", 250, 210) and form.printer_box.isHidden()
+    form.slicer.setCurrentIndex(form.slicer.findData("bambu"))
+    assert form.printer.currentText() == "P1S (256 x 256)" and project.get("DUAL_W_MM") == 256 and template_printer(project.slicer_template) == "P1S"
+    assert not form.printer_box.isHidden() and form.bed_box.isHidden() and window.errors == []
+
+
 def test_printer_of_an_older_project(window, tmp_path):
     """Without TARGET_PRINTER the Studio template tells which one it is; another choice is added to the right section, with a warning."""
     cfg, _ = make_project(tmp_path / "projects" / "old", variant="full")

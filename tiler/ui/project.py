@@ -322,7 +322,7 @@ class Project:
     @property
     def slicer_template(self):
         """The Studio project the tiles take their printer settings from: the built-in one for its printer unless the project names another; None = none."""
-        return template_file("BAMBU_TEMPLATE_3MF", self.get("BAMBU_TEMPLATE_3MF"), self.folder, self.get("TARGET_PRINTER"))
+        return template_file("BAMBU_TEMPLATE_3MF", self.get("BAMBU_TEMPLATE_3MF"), self.folder, self.get("TARGET_PRINTER"), self.get("SLICER"))
 
     def to_path(self, setting):
         """The file a path setting points to (None if empty)."""
