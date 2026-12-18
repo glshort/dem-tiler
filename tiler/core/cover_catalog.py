@@ -19,7 +19,7 @@ from pyproj import Transformer
 
 from tiler.core.dem_catalog import Tile, at, sizes
 
-VERSION = 2                        # of the rule, the providers and their roles: a new one puts plans out of date
+VERSION = 3                        # of the rule, the providers and their roles: a new one puts plans out of date
 LATEST = "latest"
 ROLES = ("forest", "all_veg", "crops")
 COVERED = 0.98                     # automatic: a national source is taken when it has data at this share of the points (the margin may reach abroad)
@@ -161,7 +161,7 @@ class WorldCover(Provider):
     def __init__(self, year):
         v = self.VERSIONS[year]
         super().__init__(f"esa_worldcover_{year}", "worldcover", f"ESA WorldCover {year}", 10.0,
-                         {"forest": [10, 95], "all_veg": [20, 30, 90, 100], "crops": [40]},
+                         {"forest": [10, 95], "all_veg": [20, 30, 90], "crops": [40]},      # 100 moss and lichen counts as bare (user, 2026-12-18)
                          {"what": f"ESA WorldCover {year} {v}, 10 m, EPSG:4326, 3 x 3 degree tiles (10 trees, 20 shrubs, 30 grass, 40 crops, 50 built up, "
                                   "60 bare, 70 snow and ice, 80 water, 90 wetland, 95 mangroves, 100 moss and lichen)",
                           "page": "https://esa-worldcover.org/en/data-access", "licence": "CC BY 4.0",

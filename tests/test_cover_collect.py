@@ -57,6 +57,7 @@ def test_the_provider_and_year(monkeypatch):
     nlcd = cover_catalog.NLCD(2021)
     assert cover_catalog.roles(nlcd, crops_used=True)["all_veg"] == [51, 52, 71, 72, 74, 95]
     assert cover_catalog.roles(nlcd, crops_used=False)["all_veg"] == [51, 52, 71, 72, 74, 81, 82, 95]
+    assert 100 not in cover_catalog.roles(cover_catalog.WorldCover(2021), crops_used=False)["all_veg"]    # moss and lichen: bare rock
     tiles = nlcd.tiles(*iowa, say=lambda *a: None)
     assert tiles[0].path.startswith("land_cover/nlcd_2021/nlcd_2021_") and "subset=X(" in tiles[0].url and tiles[0].size == 25_000_000
     assert "NLCD_2016_Land_Cover_AK" in cover_catalog.NLCD(2016, "AK").tiles(np.array([-150.0]), np.array([61.2]), say=lambda *a: None)[0].url
