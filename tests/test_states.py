@@ -27,16 +27,15 @@ from tiler.ui.project import Project
 # ---------------------------------------------------------------- the recipe
 def test_every_state(tmp_path):
     """Its settings load, everything on its list can be downloaded, and every source setting points at something on the list."""
-    assert len(us_states.names()) == 49 and not {"AK", "HI", "PR"} & set(us_states.names())
+    assert len(us_states.names()) == 51 and {"AK", "HI"} < set(us_states.names()) and "PR" not in us_states.names()
     project = Project.create("x", tmp_path)
     for code, name in us_states.names().items():
         datasets = fetch.parse(us_states.sources_list("x", [code]))
         files = [f for ds in datasets for f in ds.files]
-        assert len(files) >= 3 and not any(f.by_hand for f in files), name
+        assert len(files) >= (2 if code == "HI" else 3) and not any(f.by_hand for f in files), name
         assert sum(f.about_size for f in files) == us_states.download_bytes([code]), name
         west, south, east, north = us_states.data()["states"][code]["bounds"]
-        dem = us_states.data()["states"][code]["dem"]
-        assert len(dem) <= (east - west + 2.1) * (north - south + 2.1), name
+        assert -190 < west < east < -60 and 18 < south < north < 72, name
     us_states.fill(project, ["IA"], 300)
     read_toml(project.folder / "project.toml")
     C = load_config(project.folder / "prep.toml")
@@ -46,6 +45,20 @@ def test_every_state(tmp_path):
         assert fetch.not_there(project.folder, C[key]), key                           # so the stages say what to do
     assert C["DEM_SOURCES"] == [] and C["DEM_KIND"] == "automatic" and not project.modified     # heights from the stage Collect source DEMs
     assert C["COVER_PROVIDER"] == "automatic" and all(C[f"{pre}_SOURCE"] == "" and C[f"{pre}_CLASSES"] == [] for pre in ("ALL_VEG", "CROPS", "FOREST"))
+
+
+def test_alaska_and_hawaii(tmp_path):
+    """Alaska reaches past 180 degrees, and its rivers are in two HydroRIVERS files; Hawaii's are in none. NLCD's lower-48 map isn't asked there."""
+    assert "+lon_0=-158.76" in us_states.projection(["AK"])                  # the middle of Alaska, not of the world
+    assert us_states.rough_scale(["AK"], 300) == pytest.approx(13_000_000, rel=0.1)
+    ak, hi = Project.create("ak", tmp_path), Project.create("hi", tmp_path)
+    us_states.fill(ak, ["AK"], 300)
+    us_states.fill(hi, ["HI"], 300)
+    shared = tmp_path / "sources" / "water" / "hydrorivers"
+    assert load_config(ak.folder / "prep.toml")["WATER_LINES_SOURCE"] == [str(shared / f"HydroRIVERS_v10_{r}_shp.zip") for r in ("na", "ar")]
+    assert not load_config(hi.folder / "prep.toml")["WATER_LINES_SOURCE"] and "hydrorivers" not in (hi.folder / "SOURCES.md").read_text(encoding="utf-8")
+    from tiler.core.cover_catalog import NLCD
+    assert not NLCD(2021).covers([-150.0, -157.8], [61.2, 21.3]).any()
 
 
 def test_iowa_as_made_by_hand():
@@ -230,6 +243,28 @@ BORDER_MIN_PART_PERCENT = 0
     assert "world.gpkg" in run("tiler.core.prep_inputs", prep, "--status").split("\n")[1]
 
 
+def test_small_parts_are_judged_at_the_final_scale(tmp_path):
+    """A speck far off sets the scale at first and makes a near island look too small; once the speck is left out, the island is big enough."""
+    _, prep = make_project(tmp_path, overrides={"paths": {"BORDER_PATH": "interim/outer_border.gpkg"}})
+    (tmp_path / "outer_border.gpkg").unlink()
+    cx, cy = CENTRE
+    main, near, speck = box(cx - 20_000, cy - 10_000, cx, cy + 10_000), box(cx + 5_000, cy, cx + 6_000, cy + 1_000), box(cx + 200_000, cy, cx + 200_100, cy + 100)
+    gpd.GeoDataFrame({"name": ["main", "near", "speck"]}, geometry=[main, near, speck], crs=CRS).to_file(tmp_path / "land_source.gpkg", driver="GPKG")
+    prep.write_text(prep.read_text(encoding="utf-8") + """
+[outer_border]
+BORDER_MARGIN_MM = 0
+BORDER_CLOSE_GAPS_MM = 2.0
+BORDER_SMOOTH_MM = 0.5
+BORDER_SMOOTH_PASSES = 3
+BORDER_STRAIGHT_MIN_MM = 60.0
+BORDER_MIN_PART_PERCENT = 0
+BORDER_MIN_PART_MM2 = 1.0
+""", encoding="utf-8")
+    run("tiler.core.prep_inputs", prep, "--only", "outer_border")
+    g = gpd.read_file(tmp_path / "interim" / "outer_border.gpkg").union_all()
+    assert g.contains(near.centroid) and not g.intersects(speck) and g.bounds[2] == pytest.approx(cx + 6_000)
+
+
 def test_several_water_files(tmp_path):
     """Lakes spread over two files, one of them in both, give what one file gives."""
     _, prep = make_project(tmp_path, variant="veg")
@@ -244,3 +279,20 @@ def test_several_water_files(tmp_path):
     assert "a.gpkg and b.gpkg" in out
     assert gpd.read_file(tmp_path / "interim" / "water_mask.gpkg").union_all().symmetric_difference(whole).area < 1
     assert "Surface water: up to date" in run("tiler.core.prep_inputs", prep, "--only", "water")
+
+
+def test_several_files_of_rivers_as_lines(tmp_path):
+    """Rivers drawn as lines spread over two files give what one file gives."""
+    _, prep = make_project(tmp_path, variant="veg")
+    lines = gpd.GeoDataFrame({"UPLAND_SKM": [5000, 5000]}, geometry=[shapely.LineString([(CENTRE[0] - 3000, CENTRE[1] + d), (CENTRE[0] + 3000, CENTRE[1] + d)])
+                                                                     for d in (-2000, 2000)], crs=CRS)
+    lines.to_file(tmp_path / "rivers.gpkg")
+    lines.iloc[:1].to_file(tmp_path / "r1.gpkg")
+    lines.iloc[1:].to_file(tmp_path / "r2.gpkg")
+    set_line(prep, "WATER_SOURCE", '""\nWATER_LINES_SOURCE = "rivers.gpkg"\nWATER_LINES_WIDTH_M = 200.0')
+    run("tiler.core.prep_inputs", prep, "--only", "land_mask,water")
+    whole = gpd.read_file(tmp_path / "interim" / "water_mask.gpkg").union_all()
+    assert len(shapely.get_parts(whole)) == 2
+    set_line(prep, "WATER_LINES_SOURCE", '["r1.gpkg", "r2.gpkg"]')
+    assert "r1.gpkg and r2.gpkg" in run("tiler.core.prep_inputs", prep, "--only", "water")
+    assert gpd.read_file(tmp_path / "interim" / "water_mask.gpkg").union_all().symmetric_difference(whole).area < 1

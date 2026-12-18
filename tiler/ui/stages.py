@@ -193,7 +193,8 @@ STAGES = (
            *_size("WATER_GROW_M", "Widen", "On each side, so rivers show on the print"),
            *_size("WATER_MIN_WIDTH_M", "Narrowest river", "Narrower stretches are widened to this", "off"),
            *_size("WATER_MIN_LAND_M", "Narrowest land between water", "Narrower strips of land are filled", "off"),
-           Setting("WATER_LINES_SOURCE", "Rivers drawn as lines", "vector", "Most river data of the world comes as lines. Optional"),
+           Setting("WATER_LINES_SOURCE", "Rivers drawn as lines", "vectors", "Most river data of the world comes as lines; several files with the same "
+                   "attributes count as one. Optional"),
            _layer("WATER_LINES"),
            Setting("WATER_LINES_WHERE", "Filter for the lines", "text", "SQL filter that keeps the rivers that suit the scale, e.g. ORD_STRA >= 5; empty = everything"),
            *_size("WATER_LINES_WIDTH_M", "Width of the lines", "Rivers drawn as lines are painted this wide", "not painted"),

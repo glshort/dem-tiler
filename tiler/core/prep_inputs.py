@@ -93,8 +93,9 @@ _OPTIONAL = ("VERBOSE", "BORDER_JOIN_ISLANDS_MM", "BORDER_MIN_PART_MM2", "BORDER
              "BOWTIE_SMALLER_SIZES", "BOWTIE_TWO_FROM_WIDTHS", "BOWTIE_TWO_INSET", "REGION", "REGION_TEMPLATE", *print_sizes.KEYS)
 _PATH_KEYS = ("BUILD_CONFIG", "INTERIM_FOLDER", "BORDER_NEIGHBOURS", "BORDER_EDITS", "LAND_SOURCE", "LAND_EDITS", "UNMAPPED_SOURCE", "UNMAPPED_EDITS",
               "ALL_VEG_SOURCE", "ALL_VEG_EDITS", "CROPS_SOURCE", "CROPS_EDITS", "FOREST_SOURCE", "FOREST_EDITS", "ICE_SOURCE", "ICE_EDITS",
-              "WATER_LINES_SOURCE", "WATER_EDITS")
+              "WATER_EDITS")
 _PATH_LIST_KEYS = ("DEM_SOURCES",)
+_ONE_OR_MORE = ("WATER_SOURCE", "WATER_LINES_SOURCE")       # a path, or a list of them
 
 
 # ---------------------------------------------------------------- config
@@ -157,10 +158,11 @@ def load_config(path, **changes):
         C["COVER_YEAR"] = int(C["COVER_YEAR"])
     if C["COVER_YEAR"] != cover_catalog.LATEST and C["COVER_YEAR"] not in cover_catalog.ALL_YEARS:
         raise SystemExit(f"config: COVER_YEAR must be \"latest\" or one of the years there is land cover for: {', '.join(map(str, cover_catalog.ALL_YEARS))}")
-    if C["WATER_SOURCE"]:                                 # one file, or a list of them (one per state, for instance)
-        one = isinstance(C["WATER_SOURCE"], str)
-        found = [str((path.parent / p).resolve()) for p in ([C["WATER_SOURCE"]] if one else C["WATER_SOURCE"])]
-        C["WATER_SOURCE"] = found[0] if one else found
+    for k in _ONE_OR_MORE:                                # one file, or a list of them (one per state, or per region of HydroRIVERS)
+        if C[k]:
+            one = isinstance(C[k], str)
+            found = [str((path.parent / p).resolve()) for p in ([C[k]] if one else C[k])]
+            C[k] = found[0] if one else found
     try:
         C["_RESAMPLING"] = Resampling[C["DEM_RESAMPLING"]]
     except KeyError:
@@ -909,6 +911,8 @@ def plan_border(C, create=False):
     extra = ("BORDER_JOIN_ISLANDS_MM", "BORDER_MIN_PART_MM2", "BORDER_SEA_MM")
     need_numbers(C, [k for k in extra if C[k] is not None])
     params |= {k: C[k] for k in extra if C[k] and not C["BORDER_MARGIN_MM"]}          # only when used: borders made before these came stay up to date
+    if C["BORDER_MIN_PART_MM2"] and not C["BORDER_MARGIN_MM"] and not sea_strip_mm(C):
+        params["small_parts"] = "at-the-final-scale"      # see stage_border; a strip of sea did this all along
     raw = [C["LAND_SOURCE"]]
     if sea_strip_mm(C):
         if not C["FIXED_SCALE"] and C["PRINT_SIZE_MM"] <= 2 * C["BORDER_SEA_MM"]:
@@ -949,16 +953,19 @@ def stage_border(C, force):
             line, report = land, {"straight": [], "dropped": []}
             sea = sea_strip_mm(C)
             others = None
-            for _ in range(5 if sea else 1):              # again with a strip of sea: the same print size then covers more
+            # again with a strip of sea (the same print size then covers more), or when small far-off land is left out (it then covers less, and
+            # what is small has to be judged again: the NW Hawaiian Islands at first make Kauai look too small)
+            for _ in range(5):
                 line, mm = land, scale / 1000.0
                 join, smallest = (C["BORDER_JOIN_ISLANDS_MM"] or 0) * mm, (C["BORDER_MIN_PART_MM2"] or 0) * mm ** 2
                 if others is None:                        # land of the neighbours, not water to bridge
                     others = read_neighbours(C, land, 4 * sea * mm) if join or sea else Polygon()
                 if join or smallest:
                     line, report["dropped"] = joined_outline(land, others, join, 0 if sea else smallest)
-                if not sea:
+                if sea:
+                    line, report["dropped"] = with_sea(line, land, others, sea * mm, smallest)
+                elif not smallest:
                     break
-                line, report["dropped"] = with_sea(line, land, others, sea * mm, smallest)
                 before, scale = scale, scale_of(line)
                 if abs(scale / before - 1) < 0.001:
                     break
@@ -2004,9 +2011,9 @@ def _line_sizes():
     return [s.ground for s in print_sizes.SIZES["water"] if s.ground.startswith("WATER_LINES_")]
 
 
-def water_sources(C):
-    """The files of WATER_SOURCE, as a list."""
-    return [C["WATER_SOURCE"]] if isinstance(C["WATER_SOURCE"], str) and C["WATER_SOURCE"] else C["WATER_SOURCE"] or []
+def water_sources(C, key="WATER_SOURCE"):
+    """The files of WATER_SOURCE (or WATER_LINES_SOURCE), as a list."""
+    return [C[key]] if isinstance(C[key], str) and C[key] else C[key] or []
 
 
 def plan_water(C, create=False):
@@ -2024,14 +2031,16 @@ def plan_water(C, create=False):
         params["WATER_JOIN_BY"] = C["WATER_JOIN_BY"]
     if C["WATER_LINES_SOURCE"]:
         params.update({k: C[k] for k in (*_line_sizes(), "WATER_LINES_SOURCE_LAYER", "WATER_LINES_WHERE")})
-    sources = [*water_sources(C), *([C["WATER_LINES_SOURCE"]] if C["WATER_LINES_SOURCE"] else [])]
+    sources = [*water_sources(C), *water_sources(C, "WATER_LINES_SOURCE")]
     return Plan(stage_signature("water", WATER_VERSION, params, [*sources, *own], [land_path, *made]),
                 folder / "water_mask.gpkg", [folder / "water_mask_debug.gpkg"])
 
 
 def river_lines(C, land):
     """The lines of WATER_LINES_SOURCE on land that belong to something long enough, and how many lines there were."""
-    lines = read_lines(source_path(C, "WATER_LINES_SOURCE"), C["CRS"], C["WATER_LINES_SOURCE_LAYER"], C["WATER_LINES_WHERE"], touching=outer_border(C))
+    border, shared = outer_border(C), sources.shared_folder(C["_PROJECT"])
+    lines = np.concatenate([read_lines(sources.local(p, unpacked(C), info=info, shared=shared), C["CRS"], C["WATER_LINES_SOURCE_LAYER"],
+                                       C["WATER_LINES_WHERE"], touching=border) for p in water_sources(C, "WATER_LINES_SOURCE")])
     n = len(lines)
     # a river comes in many pieces, from one confluence to the next: what counts is the length of everything that hangs together
     group = connected(lines)
@@ -2054,7 +2063,7 @@ def stage_water(C, force):
         return
     out, (dbg,), crs = plan.out, plan.others, C["CRS"]
     land_path = out.with_name("land_mask.gpkg")
-    info("Surface water from " + " and ".join(os.path.basename(p) for p in (*water_sources(C), C["WATER_LINES_SOURCE"]) if p))
+    info("Surface water from " + " and ".join(os.path.basename(p) for p in (*water_sources(C), *water_sources(C, "WATER_LINES_SOURCE"))))
     info(size_note(C, *(s.ground for s in print_sizes.SIZES["water"] if C["WATER_LINES_SOURCE"] or s.ground not in _line_sizes())))
     with step("Reading and dissolving the lakes and rivers"):
         water, n_src, lines, n_lines = Polygon(), 0, [], 0
@@ -2412,7 +2421,7 @@ def plan_info(C, create=False):
     plans = [(p.name, json.dumps(found, sort_keys=True)) for p, found in fetch.plan_files(C["_PROJECT"])]
     listed = Path(C["_PROJECT"]) / fetch.LIST
     tpl = slicer_template(C)
-    paths = {*_PATH_KEYS, *_PATH_LIST_KEYS, "WATER_SOURCE", "BORDER_PATH"}
+    paths = {*_PATH_KEYS, *_PATH_LIST_KEYS, *_ONE_OR_MORE, "BORDER_PATH"}
 
     def plain(k, v):                                      # file names, not where the project lies
         return ([Path(p).name for p in v] if isinstance(v, list) else v and Path(v).name) if k in paths else v

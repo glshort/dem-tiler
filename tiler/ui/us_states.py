@@ -1,4 +1,4 @@
-"""New projects for one or more US states (the lower 48 and DC): their list of source data and the settings that go with it. No Qt in here.
+"""New projects for one or more US states (all 50 and DC): their list of source data and the settings that go with it. No Qt in here.
 
 One recipe for all of them; what differs from state to state is in configs/us_states.json, made by tools/make_us_states.py."""
 import json
@@ -14,11 +14,29 @@ from tiler.ui.project import ROOT, ProjectError
 
 # places in the folder all projects share
 OUTLINES = "outlines/us_states/cb_2023_us_state_500k.zip"
-RIVERS = "water/hydrorivers/HydroRIVERS_v10_na_shp.zip"
 COUNTRIES = "outlines/natural_earth/ne_10m_admin_0_countries_lakes.zip"
 RIVER_MM2 = 630                    # rivers drawn as lines: those that drain at least this much on the print (judged on Iowa: 2,000 km2 at 1 : 1.78 million)
 USGS = "https://prd-tnm.s3.amazonaws.com/StagedProducts"
-FIXED_BYTES = 3_249_332 + 66_335_898                  # outlines and rivers, the same for every state
+FIXED_BYTES = 3_249_332                               # the outlines, the same for every state
+
+
+def rivers(region):
+    return f"water/hydrorivers/HydroRIVERS_v10_{region}_shp.zip"
+
+
+# HydroRIVERS regions: bytes and what to check them with (the Arctic one's sha256 is written in after its first download)
+RIVER_FILES = {"na": ("North America", 66_335_898, "size: 66335898\n- sha256: 47c2e30041b1a6e07ba3c1d82f07c70f2bfdd376a263153699902cf96ea006ea"),
+               "ar": ("Arctic (North America north of about 60 N, Alaska's Yukon and Kuskokwim)", 22_048_523, "about: 22048523")}
+
+
+def rivers_entry(region):
+    what, _, check = RIVER_FILES[region]
+    return (f"## {rivers(region)}\n- url: https://data.hydrosheds.org/file/HydroRIVERS/HydroRIVERS_v10_{region}_shp.zip\n"
+            f"- page: https://www.hydrosheds.org/products/hydrorivers\n"
+            f"- what: HydroRIVERS v1.0, {what}: rivers as lines, with UPLAND_SKM (catchment, km2) and ORD_STRA\n"
+            f"- used by: WATER_LINES_SOURCE, with WATER_LINES_WHERE\n"
+            f"- licence: HydroSHEDS licence: free, with attribution (see its technical documentation)\n"
+            f"- cite: Lehner, B., Grill G. (2013). Hydrological Processes, 27(15): 2171-2186\n- {check}\n")
 
 HEAD = """# Sources: {name}
 
@@ -42,16 +60,6 @@ common), followed by `- key: value` lines:
 - licence: public domain (US government)
 - size: 3249332
 - sha256: 4a9b4f5cf993cd23738ac49b58fbb556f1f097fcf5e404a9dc10348dd41f7432
-
-## water/hydrorivers/HydroRIVERS_v10_na_shp.zip
-- url: https://data.hydrosheds.org/file/HydroRIVERS/HydroRIVERS_v10_na_shp.zip
-- page: https://www.hydrosheds.org/products/hydrorivers
-- what: HydroRIVERS v1.0, North America: rivers as lines, with UPLAND_SKM (catchment, km2) and ORD_STRA
-- used by: WATER_LINES_SOURCE, with WATER_LINES_WHERE
-- licence: HydroSHEDS licence: free, with attribution (see its technical documentation)
-- cite: Lehner, B., Grill G. (2013). Hydrological Processes, 27(15): 2171-2186
-- size: 66335898
-- sha256: 47c2e30041b1a6e07ba3c1d82f07c70f2bfdd376a263153699902cf96ea006ea
 
 Heights and land cover are not listed here: the stages "Collect source DEMs" and "Collect land cover" find them for the map (`interim/dem_plan.json`
 and `interim/cover_plan.json` say which).
@@ -89,9 +97,16 @@ def in_words(states):
     return " and ".join([", ".join(words[:-1]), words[-1]] if len(words) > 1 else words)
 
 
+def river_regions(states):
+    """The HydroRIVERS regions these states' rivers are in, in a fixed order."""
+    wanted = {r for s in states for r in data()["states"][s]["rivers"]}
+    return [r for r in RIVER_FILES if r in wanted]
+
+
 def download_bytes(states, sea=False):
     """Without heights and land cover: the stages that collect them find those for the map."""
-    return FIXED_BYTES + (COUNTRIES_BYTES if sea else 0) + sum(data()["states"][s]["water_bytes"] for s in states)
+    return (FIXED_BYTES + (COUNTRIES_BYTES if sea else 0) + sum(RIVER_FILES[r][1] for r in river_regions(states))
+            + sum(data()["states"][s]["water_bytes"] for s in states))
 
 
 def bytes_here(states, sea=False):
@@ -129,7 +144,7 @@ def smallest_river_km2(scale):
 
 def sources_list(name, states, sea=False):
     """The text of SOURCES.md. sea: with what a strip of sea needs."""
-    out = [HEAD.format(name=name, states=in_words(states))] + ([COUNTRIES_ENTRY] if sea else [])
+    out = [HEAD.format(name=name, states=in_words(states)), *map(rivers_entry, river_regions(states))] + ([COUNTRIES_ENTRY] if sea else [])
     for s in states:
         state = data()["states"][s]
         out.append(f"## {_water(s)}\n- url: {USGS}/Hydrography/NHD/State/GPKG/NHD_H_{state['water']}_State_GPKG.zip\n"
@@ -167,8 +182,11 @@ def fill(project, states, print_mm, sea_mm=0):
     prep("land_mask", LAND_SOURCE=source(OUTLINES), LAND_WHERE=f"STUSPS IN ({codes})")
     water = [source(_water(s)) for s in states]
     prep("water", WATER_SOURCE=water[0] if len(water) == 1 else water, WATER_SOURCE_LAYER=["NHDWaterbody", "NHDArea"],
-         WATER_WHERE="FType IN (390, 436, 460)", WATER_LINES_SOURCE=source(RIVERS),
-         WATER_LINES_WHERE=f"UPLAND_SKM >= {smallest_river_km2(rough_scale(states, print_mm))}")
+         WATER_WHERE="FType IN (390, 436, 460)")
+    lines = [source(rivers(r)) for r in river_regions(states)]
+    if lines:                                             # Hawaii: none
+        prep("water", WATER_LINES_SOURCE=lines[0] if len(lines) == 1 else lines,
+             WATER_LINES_WHERE=f"UPLAND_SKM >= {smallest_river_km2(rough_scale(states, print_mm))}")
     try:
         (project.folder / fetch.LIST).write_text(sources_list(project.name, states, bool(sea_mm)), encoding="utf-8", newline="\n")
     except OSError as e:

@@ -82,7 +82,7 @@ class NLCD(Provider):
                                                f"{'Alaska Albers' if alaska else 'EPSG:5070'}, in squares of 150 km"}, year)
         self.coverage, self.crs = f"NLCD_{year}_Land_Cover_{region}", 3338 if alaska else 5070
         self.axes = ("x", "y") if alaska else ("X", "Y")              # as the service names them
-        self.boxes = ([(-180, 51, -129, 72), (171, 51, 180, 54)] if alaska else [s["bounds"] for s in _states()["states"].values()])
+        self.boxes = ([(-180, 51, -129, 72), (171, 51, 180, 54)] if alaska else [s["bounds"] for s in _states()["states"].values() if s["lower_48"]])
 
     def url(self, x0, x1, y0, y1, extra=""):
         ax, ay = self.axes

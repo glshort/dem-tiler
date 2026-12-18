@@ -120,7 +120,7 @@ class NewProjectDialog(QDialog):
                                + f" besides heights and land cover, which the stages find for the map (scale about 1 : {scale:,.0f}). "
                                + (f"The map ends {sea:g} mm off the coast, and elsewhere at the outline." if sea else "The map ends at the outline."))
         else:
-            self.about.setText("Tick one or more. The lower 48 and DC are here: the land cover used ends there.")
+            self.about.setText("Tick one or more: all 50 states and DC.")
         problem = "" if states or self.kind.currentIndex() == 0 else "No state is picked yet."
         if not problem and self.name.text().strip():
             try:
