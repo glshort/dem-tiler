@@ -290,12 +290,12 @@ def status(root, ds):
         return out | {"state": "problem", "text": f"{PurePosixPath(f.path).name} has {n:,} bytes instead of {f.size:,}{more}"}
     if not gone:
         return out | {"state": "current", "text": "Ready"}
-    count = f", {len(gone)} of {len(ds.files)} files" if len(ds.files) > 1 else ""
+    count = f", {len(gone)}/{len(ds.files)} remaining" if len(ds.files) > 1 else ""
     load = [f for f in gone if not f.by_hand]
     if not load:
         return out | {"state": "manual", "text": f"Manual download{count}"}
     part = sum(_size(part_of(root, f)) or 0 for f in load)
-    return out | {"state": "new", "text": f"Needs download{count}" + (f", {size_text(part)} already downloaded" if part else "")}
+    return out | {"state": "new", "text": f"Pending{count}" + (f", {size_text(part)} already downloaded" if part else "")}
 
 
 def file_status(root, f):
@@ -308,7 +308,7 @@ def file_status(root, f):
     if f.by_hand:
         return {"state": "manual", "text": "Manual download"}
     part = _size(part_of(root, f))
-    return {"state": "new", "text": "Needs download" + (f", {size_text(part)} already downloaded" if part else "")}
+    return {"state": "new", "text": "Pending" + (f", {size_text(part)} already downloaded" if part else "")}
 
 
 def split_page(page):

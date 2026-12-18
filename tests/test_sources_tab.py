@@ -41,7 +41,7 @@ def test_inventory(tmp_path, shared_sources):
     assert list(entries) == ["dem/", "water.zip", "ice/", "old/", "(top of the folder)/"]
     dem = entries["dem/"]
     assert dem.used_by == ["a", "b"] and sorted(dem.files) == ["dem/1.tif", "dem/2.tif", "dem/3.tif"] and dem.info["what"] == "Heights"
-    assert archive.status(shared_sources, dem)["text"] == "Needs download, 1 of 3 files" and archive.size_on_disk(shared_sources, dem) == 2 * len(DATA) + 3
+    assert archive.status(shared_sources, dem)["text"] == "Pending, 1/3 remaining" and archive.size_on_disk(shared_sources, dem) == 2 * len(DATA) + 3
     assert dem.unlisted == ["dem/readme.txt"]
     assert archive.status(shared_sources, entries["ice/"])["state"] == "manual" and entries["ice/"].used_by == ["b"]
     assert entries["old/"].unlisted == ["old/arcticdem.tif"] and not entries["old/"].listed and archive.size_on_disk(shared_sources, entries["old/"]) == 10
@@ -85,7 +85,7 @@ def test_tab_with_and_without_a_project(tmp_path, shared_sources):
     w.tabs.setCurrentWidget(tab)
     app.processEvents()
     assert list(tab.items) == ["dem/", "water.zip", "ice/", "old/", "(top of the folder)/"] and tab.timer.isActive()
-    assert [tab.items["dem/"].text(c) for c in (1, 2, 3)] == ["2.0 MB", "a, b", "Needs download, 1 of 3 files"]
+    assert [tab.items["dem/"].text(c) for c in (1, 2, 3)] == ["2.0 MB", "a, b", "Pending, 1/3 remaining"]
     assert tab.items["old/"].text(3) == "No project lists it" and str(shared_sources) in tab.summary.text()
     tab.list.setCurrentItem(tab.items["ice/"])
     assert "the stage's panel in the Prep tab says how" in tab.details.toPlainText() and "Used by: b" in tab.details.toPlainText()
@@ -98,9 +98,9 @@ def test_tab_with_and_without_a_project(tmp_path, shared_sources):
     dem.setExpanded(True)
     rows = tab.rows["dem/"]
     assert [rows["dem/1.tif"].text(c) for c in (2, 3)] == ["a", "Ready"] and rows["dem/2.tif"].text(2) == ""      # 2.tif: both, like the dataset
-    assert rows["dem/3.tif"].text(3) == "Needs download" and rows["dem/readme.txt"].text(3) == "No project lists it"
+    assert rows["dem/3.tif"].text(3) == "Pending" and rows["dem/readme.txt"].text(3) == "No project lists it"
     tab.list.setCurrentItem(rows["dem/3.tif"])
-    assert "dem/3.tif: Needs download" in tab.details.toPlainText() and "https://example.org/3" in tab.details.toPlainText()
+    assert "dem/3.tif: Pending" in tab.details.toPlainText() and "https://example.org/3" in tab.details.toPlainText()
 
     part = shared_sources / "dem" / "3.tif.part"
     part.write_bytes(DATA[:1000])
@@ -213,7 +213,7 @@ def test_check_and_remove_in_the_tab(tmp_path, shared_sources):
     tab.list.setCurrentItem(tab.rows["dem/"]["dem/2.tif"])
     tab.remove()
     assert trashed == [shared_sources / "dem" / "2.tif"] and "a, b still use it" in asked[-1][1]
-    assert tab.rows["dem/"]["dem/2.tif"].text(3) == "Needs download"
+    assert tab.rows["dem/"]["dem/2.tif"].text(3) == "Pending"
     tab.remove_unused()
     assert set(trashed[1:]) == {shared_sources / "dem" / "readme.txt", shared_sources / "old", shared_sources / "stray.zip"}
     assert not tab.unused_button.isEnabled() and list(tab.items) == ["dem/", "water.zip", "ice/"]

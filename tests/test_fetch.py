@@ -197,7 +197,7 @@ def test_goes_on_in_the_next_run(tmp_path, server):
     server.files = {"/a": DATA}
     datasets = write_list(tmp_path, entry("a.zip", f"{server.url}/a", DATA))
     (tmp_path / "a.zip.part").write_bytes(DATA[:1000])
-    assert fetch.status(tmp_path, datasets[0])["text"] == "Needs download, 1000 bytes already downloaded"
+    assert fetch.status(tmp_path, datasets[0])["text"] == "Pending, 1000 bytes already downloaded"
     assert run(tmp_path, datasets)[0] == {} and server.asked == [("/a", "bytes=1000-")]
 
     (tmp_path / "a.zip").unlink()
@@ -314,7 +314,7 @@ def test_command_line(tmp_path, server):
 
     def command(*args):
         return subprocess.run([sys.executable, "-m", "tiler.core.fetch", str(tmp_path), *args], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
-    assert "a.zip: Needs download (1,000 KB)" in command("--status").stdout and server.asked == []
+    assert "a.zip: Pending (1,000 KB)" in command("--status").stdout and server.asked == []
     done = command()
     assert done.returncode == 0 and "a.zip: done" in done.stdout and "1. Open https://example.org/ice" in done.stdout, done.stdout + done.stderr
     assert "not in SOURCES.md" in command("--only", "b").stderr
