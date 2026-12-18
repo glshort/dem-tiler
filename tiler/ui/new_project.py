@@ -1,11 +1,13 @@
-"""The New project dialog: an empty project, or one for US states with its source data and settings filled in."""
+"""The New project dialog: an empty project, or one for US states or for Greenland with its source data and settings filled in."""
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QVBoxLayout, QWidget)
 
 from tiler.core.fetch import size_text
-from tiler.ui import us_states
+from tiler.ui import greenland, us_states
 from tiler.ui.project import ProjectError, check_name
+
+EMPTY, STATES, GREENLAND = range(3)                                 # what the project starts with
 
 
 class NewProjectDialog(QDialog):
@@ -17,7 +19,7 @@ class NewProjectDialog(QDialog):
         self.name = QLineEdit()
         self.name.setPlaceholderText("becomes the folder name")
         self.kind = QComboBox()
-        self.kind.addItems(["Empty project", "US states"])
+        self.kind.addItems(["Empty project", "US states", "Greenland"])
 
         self.search = QLineEdit(placeholderText="Search", clearButtonEnabled=True)
         self.list = QListWidget()
@@ -44,11 +46,14 @@ class NewProjectDialog(QDialog):
         column.setContentsMargins(0, 0, 0, 0)
         column.addWidget(self.search)
         column.addWidget(self.list, 1)
-        form = QFormLayout()
-        form.addRow("Print size", self.size)
-        form.addRow("Edge of the map", self.edge)
-        form.addRow("Strip of sea", self.sea)
-        column.addLayout(form)
+        self.map_part = QWidget()                                   # what US states and Greenland have in common
+        column = QVBoxLayout(self.map_part)
+        column.setContentsMargins(0, 0, 0, 0)
+        self.form = QFormLayout()
+        self.form.addRow("Print size", self.size)
+        self.form.addRow("Edge of the map", self.edge)
+        self.form.addRow("Strip of sea", self.sea)
+        column.addLayout(self.form)
         column.addWidget(self.about)
 
         self.problem = QLabel()
@@ -65,6 +70,7 @@ class NewProjectDialog(QDialog):
         form.addRow("Name", self.name)
         column.addLayout(form)
         column.addWidget(self.states_part, 1)
+        column.addWidget(self.map_part)
         column.addStretch(0)
         column.addWidget(self.problem)
         column.addWidget(self.buttons)
@@ -83,12 +89,17 @@ class NewProjectDialog(QDialog):
     def _kind_changed(self):
         self._update()
         self.layout().activate()
-        self.resize(460, 560 if self.kind.currentIndex() else self.minimumSizeHint().height())
+        self.resize(460, 560 if self.kind.currentIndex() == STATES else self.minimumSizeHint().height())
+
+    @property
+    def region(self):
+        """The template the project is filled in from: "US states", "Greenland", or None for an empty project."""
+        return {STATES: "US states", GREENLAND: greenland.NAME}.get(self.kind.currentIndex())
 
     @property
     def states(self):
-        """Codes of the ticked ones; none for an empty project."""
-        if self.kind.currentIndex() == 0:
+        """Codes of the ticked ones; none unless the project is for US states."""
+        if self.kind.currentIndex() != STATES:
             return []
         items = (self.list.item(i) for i in range(self.list.count()))
         return [i.data(Qt.ItemDataRole.UserRole) for i in items if i.checkState() == Qt.CheckState.Checked]
@@ -114,16 +125,31 @@ class NewProjectDialog(QDialog):
             found = text.strip().lower() in item.text().lower() or text.strip().upper() == item.data(Qt.ItemDataRole.UserRole)
             item.setHidden(not found and item.checkState() != Qt.CheckState.Checked)
 
-    def _update(self):
-        states, sea, around = self.states, self.sea_mm, self.around
-        self.sea.setEnabled(bool(states) and us_states.on_a_coast(states) and not around)
-        self.states_part.setVisible(self.kind.currentIndex() == 1)
+    def _suggest(self, name):
+        """The name follows the choice until the user types one."""
         if self.name.text() == self._suggested:
-            self._suggested = (us_states.in_words(states) if len(states) < 4 else f"{len(states)} states") if states else ""
+            self._suggested = name
             self.name.blockSignals(True)
-            self.name.setText(self._suggested)
+            self.name.setText(name)
             self.name.blockSignals(False)
-        if states:
+
+    def _update(self):
+        kind, states, sea, around = self.kind.currentIndex(), self.states, self.sea_mm, self.around
+        self.sea.setEnabled(bool(states) and us_states.on_a_coast(states) and not around)
+        self.states_part.setVisible(kind == STATES)
+        self.map_part.setVisible(kind != EMPTY)
+        for row in (self.edge, self.sea):
+            self.form.setRowVisible(row, kind == STATES)
+        if kind == GREENLAND:
+            self._suggest(greenland.NAME)
+            left = max(0, greenland.download_bytes() - greenland.bytes_here())
+            self.about.setText((f"About {size_text(left)} to download" if left else "Nothing to download")
+                               + " besides heights and land cover, which the stages find for the map. Coast and glaciers come from GIMP's 2020 "
+                               "masks, at the cell size the print needs (90 m for all of Greenland; 30 or 15 m for a small part of it, up to "
+                               f"{size_text(greenland.BYTES[15])}). The map goes on past the coast, with Canada in one plain colour and sea all round. "
+                               f"By hand, when its stage asks: {', '.join(greenland.by_hand())}.")
+        elif states:
+            self._suggest(us_states.in_words(states) if len(states) < 4 else f"{len(states)} states")
             scale = float(f"{us_states.rough_scale(states, self.size.value()):.2g}")
             here = us_states.bytes_here(states, sea > 0, around)
             left = max(0, us_states.download_bytes(states, sea > 0, around) - here)
@@ -136,8 +162,9 @@ class NewProjectDialog(QDialog):
                                   else f"The map ends {sea:g} mm off the coast, and elsewhere at the outline." if sea else "The map ends at the outline.")
                                + (f" By hand, when its stage asks: {', '.join(hand)}." if hand else ""))
         else:
+            self._suggest("")
             self.about.setText("Tick one or more: all 50 states and DC.")
-        problem = "" if states or self.kind.currentIndex() == 0 else "No state is picked yet."
+        problem = "No state is picked yet." if kind == STATES and not states else ""
         if not problem and self.name.text().strip():
             try:
                 check_name(self.name.text().strip(), self.projects)

@@ -6,7 +6,7 @@ from PySide6.QtGui import QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
                                QPushButton, QTabWidget, QVBoxLayout, QWidget)
 
-from tiler.ui import us_states
+from tiler.ui import greenland as greenland_recipe, us_states
 from tiler.ui.app_tab import AppTab
 from tiler.ui.generate_tab import GenerateTab
 from tiler.ui.new_project import NewProjectDialog
@@ -106,17 +106,20 @@ class MainWindow(QMainWindow):
     def ask_new(self):
         dialog = NewProjectDialog(self.projects_folder, self)
         if dialog.exec():
-            self.new_project(dialog.name.text().strip(), dialog.states, dialog.size.value(), dialog.sea_mm, dialog.around)
+            self.new_project(dialog.name.text().strip(), dialog.states, dialog.size.value(), dialog.sea_mm, dialog.around,
+                             greenland=dialog.region == "Greenland")
         dialog.deleteLater()
 
-    def new_project(self, name, states=(), print_mm=None, sea_mm=0, around=False):
+    def new_project(self, name, states=(), print_mm=None, sea_mm=0, around=False, greenland=False):
         """states: codes of US states to fill it in for; print_mm: how long the map's longer side gets; sea_mm: strip of sea along its coasts;
-        around: the map goes on past the state line."""
+        around: the map goes on past the state line; greenland: a map of Greenland instead."""
         if not self.may_leave():
             return
         try:
             project = Project.create(name, self.projects_folder)
-            if states:
+            if greenland:
+                greenland_recipe.fill(project, print_mm)
+            elif states:
                 us_states.fill(project, states, print_mm, sea_mm, around)
             self._show_project(project)
         except (ProjectError, OSError) as e:

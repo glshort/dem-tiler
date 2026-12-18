@@ -138,7 +138,9 @@ CROPS_EDITS = "crops_edits.gpkg"   # your own changes, like LAND_EDITS. Nothing 
 # Leave out this section if the map has no glaciers.
 # Output: interim/ice_mask.gpkg, interim/ice_mask_debug.gpkg (ice outside the land mask, dropped small glaciers).
 [ice]
-ICE_SOURCE = ""                    # glacier polygons
+ICE_SOURCE = ""                    # glacier polygons, or a raster / folder of raster tiles whose cells say what is ice; or a list of them
+# ICE_SOURCE_VALUES = [1]          # only for a raster: the cell values that are ice
+# ICE_SOURCE_CELLS = [90, 30, 15]  # only with {cell} in ICE_SOURCE: the sizes it comes in (m); the coarsest fine enough is used
 # ICE_SOURCE_LAYER = ""            # layer name inside a multi-layer gpkg; omit = first layer
 ICE_CLOSE_GAPS_MM = ""             # join glaciers across gaps up to twice this wide (mm; 0); 0 = none, so thin ridges of bare rock stay
 ICE_MIN_AREA_MM2 = ""              # drop glaciers smaller than this (mm2; 0.125), together with those less than the thinnest line apart; 0 = keep all

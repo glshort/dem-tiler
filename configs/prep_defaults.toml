@@ -31,7 +31,9 @@ VERBOSE = false
 # Output: interim/land_mask.gpkg (one feature per polygon, with area_km2), interim/land_mask_debug.gpkg (land clipped away,
 # dropped islands, filled holes).
 [land_mask]
-LAND_SOURCE = ""                   # land polygons (a coastline file)
+LAND_SOURCE = ""                   # land polygons (a coastline file), or a raster / folder of raster tiles whose cells say what is land
+# LAND_SOURCE_VALUES = [0]         # only for a raster: the cell values that are land (a cell counts when half of it has one)
+# LAND_SOURCE_CELLS = [90, 30, 15] # only with {cell} in LAND_SOURCE (e.g. ".../{cell}m/"): the sizes it comes in (m); the coarsest fine enough is used
 # LAND_SOURCE_LAYER = ""           # layer name inside a multi-layer gpkg; omit = first layer
 # LAND_WHERE = ""                  # SQL filter on the attributes, e.g. "STUSPS = 'IA'" for one state of a national file; omit = every feature
 LAND_MIN_ISLAND_KM2 = 0.0          # drop land polygons smaller than this (km2); 0 = keep all
