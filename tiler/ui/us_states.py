@@ -228,8 +228,14 @@ def _bounds(states):
     return min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes)
 
 
+STANDARD = {("AK",): "EPSG:3338"}                         # a standard projection where there is one for the area: Alaska Albers
+
+
 def projection(states):
-    """An equal-area conic projection centred on the area: north is up in its middle, and nothing is stretched much."""
+    """The area's standard projection if it has one (STANDARD); else an equal-area conic projection centred on the area: north is up in its
+    middle, and nothing is stretched much."""
+    if standard := STANDARD.get(tuple(sorted(states))):
+        return standard
     x0, y0, x1, y1 = _bounds(states)
     sixth = (y1 - y0) / 6
     return (f"+proj=aea +lat_1={y0 + sixth:.2f} +lat_2={y1 - sixth:.2f} +lat_0={(y0 + y1) / 2:.2f} +lon_0={(x0 + x1) / 2:.2f} "

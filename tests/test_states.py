@@ -54,7 +54,8 @@ def test_every_state(tmp_path):
 
 def test_alaska_and_hawaii(tmp_path):
     """Alaska reaches past 180 degrees, and its rivers are in two HydroRIVERS files; Hawaii's are in none. NLCD's lower-48 map isn't asked there."""
-    assert "+lon_0=-158.76" in us_states.projection(["AK"])                  # the middle of Alaska, not of the world
+    assert us_states.projection(["AK"]) == "EPSG:3338"                       # its standard projection, Alaska Albers
+    assert "+lon_0=-158.76" in us_states.projection(["AK", "HI"])             # made to measure across 180: their middle, not the world's
     assert us_states.rough_scale(["AK"], 300) == pytest.approx(13_000_000, rel=0.1)
     ak, hi = Project.create("ak", tmp_path), Project.create("hi", tmp_path)
     us_states.fill(ak, ["AK"], 300)
