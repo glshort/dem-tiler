@@ -2,6 +2,7 @@
 
 The tiles are ticked in the list; the one picked there is shown as it will look. What is built runs as one process, the same as on the command line, with workers of its own."""
 import re
+from pathlib import Path
 from typing import NamedTuple
 
 from PySide6.QtCore import Qt, QUrl, Signal
@@ -464,9 +465,11 @@ class GenerateTab(QWidget):
         self._show_running()
 
     def _file(self, tag):
-        if tag == KEYS:
-            return self._folder() / (self.project.get("DOVETAIL_KEYS_FILE") or "dovetail_keys.3mf")
-        ending = ".stl" if self.project.get("OUTPUT_FORMAT") == "stl" and tag != LAYOUT else ".3mf"
+        """As build_tiles.output_path: for PrusaSlicer the keys and the layout are folders, a file per plate."""
+        if tag in (KEYS, LAYOUT):
+            name = Path(self.project.get("DOVETAIL_KEYS_FILE") or "dovetail_keys.3mf") if tag == KEYS else Path(LAYOUT + ".3mf")
+            return self._folder() / (name.stem if self.project.get("SLICER") == "prusa" else name.name)
+        ending = ".stl" if self.project.get("OUTPUT_FORMAT") == "stl" else ".3mf"
         return self._folder() / (tag + ending)
 
     def _folder(self):
@@ -505,7 +508,7 @@ class GenerateTab(QWidget):
         self.stop_button.setEnabled(busy)
         self.check_button.setEnabled(self.project is not None and not busy and self._check is None)
         item = self.list.currentItem()
-        self.open_button.setEnabled(item is not None and self._file(item.data(0, Qt.ItemDataRole.UserRole)).is_file())
+        self.open_button.setEnabled(item is not None and self._file(item.data(0, Qt.ItemDataRole.UserRole)).exists())
         self.folder_button.setEnabled(self.project is not None and self._folder().is_dir())
         working = busy or self._check is not None
         self.progress.setVisible(working)
@@ -635,7 +638,7 @@ class GenerateTab(QWidget):
                     tags = [t for t in tags if t not in done]
                 else:
                     options = ["--rebuild"]
-        old = [t for t in by_state.get("outdated", ()) if self._file(t).is_file()]
+        old = [t for t in by_state.get("outdated", ()) if self._file(t).exists()]
         if old and not self.window_.ask(f"{names(old)} there already, built with other settings or input files.",
                                         "Replace? To keep the old ones, change the output folder first.", "Replace"):
             return

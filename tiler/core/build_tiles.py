@@ -1261,9 +1261,7 @@ def write_keys_project(cfg, path, groups):
     bed_w, bed_d, key_plates = _plates_of_keys(cfg, groups, cfg.BAMBU_TEMPLATE_3MF)
     plates = [dict(name="dovetail_keys" if len(key_plates) == 1 else f"dovetail_keys_{i + 1}", items=items)
               for i, items in enumerate(key_plates)]
-    tmp = path + ".part"
-    write_bambu_project(cfg, tmp, plates, bed_w, bed_d, bar_label=None)
-    os.replace(tmp, path)
+    write_plates(cfg, path, plates, bed_w, bed_d, bar_label=None)
     return len(plates)
 
 
@@ -1679,9 +1677,7 @@ def build_templates(cfg, job, ov, pockets, key_groups, path):
         for i, items in enumerate(key_plates):
             plates.append(dict(name="template_keys" if len(key_plates) == 1 else f"template_keys_{i + 1}", items=items))
         n_key_plates, n_tpl_keys = len(key_plates), sum(c for _, _, c in key_groups)
-    tmp = path + ".part"
-    write_bambu_project(cfg, tmp, plates, bed_w, bed_d, template=tpl_path, profile=False, tower=False, bar_label="Templates")
-    os.replace(tmp, path)
+    write_plates(cfg, path, plates, bed_w, bed_d, template=tpl_path, profile=False, tower=False, bar_label="Templates")
     if n_tpl_keys:
         detail(f"  {n_tpl_keys} template keys ({cfg.TEMPLATES_HEIGHT_MM:g} mm thick) on {n_key_plates} extra plate(s)")
     detail(f"  templates: {cfg.TEMPLATES_HEIGHT_MM:g} mm tall, {n_cut} bow-tie cut-outs, {n_holes} mounting holes, {n_marks} ID/arrow cut-outs (all through)")
@@ -1706,22 +1702,53 @@ def export_tile(cfg, mesh, out_base, inlay=None, paint=None):
 
 
 def output_path(cfg, tag):
-    if tag == KEYS:
-        return os.path.join(cfg.OUTPUT_FOLDER, cfg.DOVETAIL_KEYS_FILE)
-    return os.path.join(cfg.OUTPUT_FOLDER, tag + (".3mf" if cfg.OUTPUT_FORMAT == "3mf" or tag == LAYOUT else ".stl"))
+    """The file of a tile, the keys or the layout. For PrusaSlicer, which keeps no plates apart in one file, the keys and the layout are
+    folders instead, with a file per plate (`write_plates`)."""
+    if tag in (KEYS, LAYOUT):
+        name = cfg.DOVETAIL_KEYS_FILE if tag == KEYS else LAYOUT + ".3mf"
+        return os.path.join(cfg.OUTPUT_FOLDER, os.path.splitext(name)[0] if is_prusa(cfg) else name)
+    return os.path.join(cfg.OUTPUT_FOLDER, tag + (".3mf" if cfg.OUTPUT_FORMAT == "3mf" else ".stl"))
 
 
 def output_exists(cfg, tag):
     return os.path.exists(output_path(cfg, tag))
 
 
+def remove_output(path):
+    if os.path.isdir(path):
+        shutil.rmtree(path)
+    elif os.path.exists(path):
+        os.remove(path)
+
+
+def output_bytes(path):
+    """Size of a file, or of all the files in a folder of them."""
+    return sum(f.stat().st_size for f in Path(path).iterdir()) if os.path.isdir(path) else os.path.getsize(path)
+
+
+def write_plates(cfg, path, plates, bed_w, bed_d, **kw):
+    """write_bambu_project into `path` by way of a .part. PrusaSlicer: `path` is a folder with one project per plate, each on its first bed:
+    where it puts the other beds depends on the printer's bed model, which isn't known here."""
+    tmp = path + ".part"
+    remove_output(tmp)
+    if is_prusa(cfg):
+        os.makedirs(tmp)
+        for plate in plates:
+            write_bambu_project(cfg, os.path.join(tmp, plate["name"] + ".3mf"), [plate], bed_w, bed_d, **(kw | {"bar_label": None}))
+    else:
+        write_bambu_project(cfg, tmp, plates, bed_w, bed_d, **kw)
+    remove_output(path)
+    os.replace(tmp, path)
+
+
 def check_replaceable(path):
     """Windows doesn't let go of a file another program has open: better said now than after an hour's work."""
-    try:
-        if os.path.exists(path):
-            os.replace(path, path)
-    except OSError as e:
-        raise SystemExit(f"{path} can't be replaced: {e.strerror}. Close the program that has it open and run again.")
+    for p in [path, *(map(str, Path(path).iterdir()) if os.path.isdir(path) else ())]:
+        try:
+            if os.path.exists(p):
+                os.replace(p, p)
+        except OSError as e:
+            raise SystemExit(f"{p} can't be replaced: {e.strerror}. Close the program that has it open and run again.")
 
 
 class TileRecord:
@@ -1761,7 +1788,8 @@ class TileRecord:
 
     def there(self, tags):
         """Files of tiles in the folder: of these tiles, and those of other grids built before."""
-        return sorted(n for n in {*self.files, *map(self.name, tags)} - {self.name(LAYOUT), self.name(KEYS)} if self._stamp(n))
+        apart = {f(n) for n in (LAYOUT + ".3mf", self.cfg.DOVETAIL_KEYS_FILE) for f in (str, lambda n: os.path.splitext(n)[0])}     # either slicer's
+        return sorted(n for n in {*self.files, *map(self.name, tags)} - apart if self._stamp(n))
 
     def starts(self, tags, sig, fit):
         for name in map(self.name, tags):
@@ -1774,8 +1802,7 @@ class TileRecord:
 
     def empty(self, tag, sig, why):
         """Nothing to build here. A file from before is of no use any more."""
-        if output_exists(self.cfg, tag):
-            os.remove(output_path(self.cfg, tag))
+        remove_output(output_path(self.cfg, tag))
         self.files[self.name(tag)] = {"sig": sig, "empty": why}
         self.save()
 
@@ -2889,7 +2916,7 @@ def _make_layout(cfg, job):
         n = build_templates(cfg, job, ov, pockets, keys, path)
     if not n:
         return ("skip", LAYOUT, "the layout border is in no grid cell", warns, details)
-    return ("ok", LAYOUT, f"{n} plates, {os.path.getsize(path) / 1e6:.1f} MB, {_fmt_dur(time.time() - t0)}", warns, details)
+    return ("ok", LAYOUT, f"{n} plates, {output_bytes(path) / 1e6:.1f} MB, {_fmt_dur(time.time() - t0)}", warns, details)
 
 
 def build_layout(cfg, job, record, rebuild=False):

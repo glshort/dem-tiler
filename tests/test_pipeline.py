@@ -579,6 +579,14 @@ def test_tiles_for_prusaslicer(tmp_path):
     V, F, inlay, paint = build_tiles.read_tile_3mf(tile)
     assert isinstance(inlay, tuple) and paint is not None and len(paint) == len(F) and F.max() == len(V) - 1
     assert inlay[1].min() == 0 and inlay[1].max() == len(inlay[0]) - 1
+    build(load_config(cfg), tiles=[LAYOUT])                           # several plates: a folder with a project per plate, each on the first bed
+    sheets = sorted(p.name for p in (tmp_path / "tiles" / "layout").iterdir())
+    assert sheets == [f"tile_0{i}_template.3mf" for i in range(1, 5)] and not (tmp_path / "tiles" / "layout.3mf").exists()
+    assert all(zipfile.ZipFile(tmp_path / "tiles" / "layout" / s).read("3D/3dmodel.model").count(b"<item ") == 1 for s in sheets)
+    states, _ = build_tiles.tile_status(load_config(cfg))
+    assert states[-1].tag == LAYOUT and states[-1].state == "current"
+    build(load_config(cfg), tiles=[LAYOUT], rebuild=True)             # replaced as a whole
+    assert sorted(p.name for p in (tmp_path / "tiles" / "layout").iterdir()) == sheets
 
     text = cfg.read_text(encoding="utf-8")
     cfg.write_text(text.replace('SLICER = "prusa"', 'SLICER = "bambu"'), encoding="utf-8")
