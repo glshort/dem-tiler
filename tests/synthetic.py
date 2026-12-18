@@ -35,7 +35,7 @@ VARIANTS = {
     "full": {
         "paths": {"UNMAPPED_PATH": "interim/unmapped_mask.gpkg", "MOUNT_POINTS_PATH": "mount_points.gpkg", "BOWTIES_PATH": "interim/bowties.gpkg"},
         "bambu": {"BAMBU_TEMPLATE_3MF": "template.3mf"},
-        "marks": {"MARKS_ENABLED": True, "ID_TEXT_HEIGHT_MM": 6.0, "ARROW_LENGTH_MM": 8.0, "ARROW_WIDTH_MM": 5.0},
+        "marks": {"MARK_ID_ENABLED": True, "MARK_ARROW_ENABLED": True, "ID_TEXT_HEIGHT_MM": 6.0, "ARROW_LENGTH_MM": 8.0, "ARROW_WIDTH_MM": 5.0},
         "top_edge": {"BULLNOSE_ENABLED": True},
         "surface_water": {"SURFACE_WATER_MIN_WIDTH_MM": 0.4},
         "mounting_templates": {"TEMPLATES_BAMBU_TEMPLATE_3MF": "template.3mf"},
@@ -44,7 +44,7 @@ VARIANTS = {
     # vegetation, glaciers and water made by the prep stages instead of ready-made masks
     "veg": {"paths": {"ALL_VEG_PATH": "interim/all_veg_mask.gpkg", "FOREST_PATH": "interim/forest_mask.gpkg",
                       "SURFACE_ICE_PATH": "interim/ice_mask.gpkg", "SURFACE_WATER_PATH": "interim/water_mask.gpkg"}},
-    "stl": {"colours": {"OUTPUT_FORMAT": "stl"}, "marks": {"MARKS_ENABLED": True}},
+    "stl": {"colours": {"OUTPUT_FORMAT": "stl"}, "marks": {"MARK_ID_ENABLED": True, "MARK_ARROW_ENABLED": True}},
 }
 
 

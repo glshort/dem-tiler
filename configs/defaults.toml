@@ -239,7 +239,8 @@ TEMPLATES_MOUNT_HOLE_DIAMETER_MM = 4.5   # template hole diameter (through)
 # Each mark is a recess in the back that is filled flush by a separate mesh (its own part in the 3MF, printed in filament MARK_FILAMENT),
 # so the back stays flat and the marks show in that colour. The tile itself stays one mesh. (OUTPUT_FORMAT "stl": the inlay is merged into the one uncoloured file.)
 [marks]
-MARKS_ENABLED = false
+MARK_ID_ENABLED = false            # the tile ID
+MARK_ARROW_ENABLED = false         # the north arrow (older files: MARKS_ENABLED, both at once; the two above win where given)
 MARK_FILAMENT = 2                  # filament slot of the inlay part (ID + arrow); must exist in the Studio template
 # TILE_ID_FIELD = "tile_id"        # column in the tile gpkg holding the tile ID; omit = auto-detect (tile_id, id, ...)
 # MARK_DEPTH_MM = 0.20             # inlay depth; omit = exactly 1 layer (OCEAN_LAYER_MM)

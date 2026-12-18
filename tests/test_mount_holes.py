@@ -62,7 +62,7 @@ def test_clear_of_the_connectors():
 def test_stage_and_tiler(tmp_path, capsys):
     """Made after the grid and the connectors, clear of them, again when they change, never over moved points; the tiler drills them."""
     path, prep = make_project(tmp_path, variant="stl", overrides={
-        "paths": {"MOUNT_POINTS_PATH": "interim/mount_points.gpkg", "BOWTIES_PATH": "interim/bowties.gpkg"}, "marks": {"MARKS_ENABLED": False}})
+        "paths": {"MOUNT_POINTS_PATH": "interim/mount_points.gpkg", "BOWTIES_PATH": "interim/bowties.gpkg"}, "marks": {"MARK_ID_ENABLED": False, "MARK_ARROW_ENABLED": False}})
     prep.write_text(prep.read_text(encoding="utf-8") + "\n[mount_points]\nMOUNT_EDGE_MM = 8.0\nMOUNT_OVERHANG_MM = 10.0\n"
                     "\n[bowties]\nBOWTIE_WIDTH_MM = 5.0\nBOWTIE_WAIST_MM = 3.0\nBOWTIE_LENGTH_MM = 5.0\nBOWTIE_WALL_MM = 3.0\n", encoding="utf-8")
     assert "16 holes in 4 tiles" in run("tiler.core.prep_inputs", prep)

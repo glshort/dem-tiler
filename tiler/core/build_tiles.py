@@ -761,16 +761,24 @@ def marks_mm(cfg, job, idx, footprint, footprint_mm, rot, shift, minx, miny, lab
         return None, " [no solid back area for ID/arrow]"
     shapely.prepare(zone)
     c = to_final(footprint_mm, rot, shift).centroid
-    ref = (c.x, c.y)
-    text = place_mark(cfg, lambda f: id_text_mm(label, cfg.ID_TEXT_HEIGHT_MM * f), zone, ref)
-    arrow_zone = polys_only(zone.difference(text.envelope.buffer(cfg.MARK_GAP_MM))) if text is not None else zone
-    if not arrow_zone.is_empty:
-        shapely.prepare(arrow_zone)
-    arrow = place_mark(cfg, lambda f: north_arrow_mm(cfg, f, rot), arrow_zone, ref)
-    missing = [n for n, g in (("ID", text), ("arrow", arrow)) if g is None]
+    placed, missing = place_id_and_arrow(cfg, zone, (c.x, c.y), lambda f: id_text_mm(label, cfg.ID_TEXT_HEIGHT_MM * f), rot)
     note = f" [no room for {' + '.join(missing)} on back]" if missing else ""
+    return (from_final(placed, rot, shift) if placed is not None else None), note
+
+
+def place_id_and_arrow(cfg, zone, ref, number, rot):
+    """(polygon or None, names of the marks that found no room): those of tile ID and north arrow that are switched on (MARK_ID_ENABLED,
+    MARK_ARROW_ENABLED), the ID first, the arrow beside it, both near `ref`."""
+    text = place_mark(cfg, number, zone, ref) if cfg.MARK_ID_ENABLED else None
+    arrow = None
+    if cfg.MARK_ARROW_ENABLED:
+        arrow_zone = polys_only(zone.difference(text.envelope.buffer(cfg.MARK_GAP_MM))) if text is not None else zone
+        if not arrow_zone.is_empty:
+            shapely.prepare(arrow_zone)
+        arrow = place_mark(cfg, lambda f: north_arrow_mm(cfg, f, rot), arrow_zone, ref)
+    missing = [n for n, on, g in (("ID", cfg.MARK_ID_ENABLED, text), ("arrow", cfg.MARK_ARROW_ENABLED, arrow)) if on and g is None]
     placed = [g for g in (text, arrow) if g is not None]
-    return (from_final(shapely.union_all(placed), rot, shift) if placed else None), note
+    return (shapely.union_all(placed) if placed else None), missing
 
 
 def build_marks(cfg, job, idx, footprint, footprint_mm, rot, shift, minx, miny, label):
@@ -796,15 +804,9 @@ def template_marks_mm(cfg, area_mm, rot, label):
     def number(f):
         height = cfg.ID_TEXT_HEIGHT_MM * f
         return stencil(id_text_mm(label, height, mirror=False), max(STENCIL_BRIDGE * height, 2.5 * cfg.NOZZLE_MM))
-    text = place_mark(cfg, number, zone, ref)
-    arrow_zone = polys_only(zone.difference(text.envelope.buffer(cfg.MARK_GAP_MM))) if text is not None else zone
-    if not arrow_zone.is_empty:
-        shapely.prepare(arrow_zone)
-    arrow = place_mark(cfg, lambda f: north_arrow_mm(cfg, f, rot), arrow_zone, ref)
-    missing = [n for n, g in (("ID", text), ("arrow", arrow)) if g is None]
+    placed, missing = place_id_and_arrow(cfg, zone, ref, number, rot)
     note = f" [no room for {' + '.join(missing)}]" if missing else ""
-    placed = [g for g in (text, arrow) if g is not None]
-    return (shapely.union_all(placed) if placed else None), note
+    return placed, note
 
 
 def _to_manifold(verts, faces):
@@ -1511,7 +1513,7 @@ def build_templates(cfg, job, ov, pockets, key_groups, path):
             continue
         n_cut += len(pockets.get(idx, [])) if cfg.TEMPLATES_DOVETAILS else 0
         n_holes += len(mount_circles(cfg, job.mount_points, cell, cfg.TEMPLATES_MOUNT_HOLE_DIAMETER_MM))
-        n_marks += cfg.MARKS_ENABLED and " + " not in mnote           # unless there is room for neither
+        n_marks += cfg.MARKS_ENABLED and not (mnote and (" + " in mnote or "/" in mnote or cfg.MARK_ID_ENABLED != cfg.MARK_ARROW_ENABLED))   # unless none found room
 
         def load(g=area_mm):
             m = extrude_local_mm(g, cfg.TEMPLATES_HEIGHT_MM, 0.0)
@@ -2340,6 +2342,8 @@ def tile_signature(cfg):
         parts += ("bowties-v1", cfg.DOVETAIL_HEIGHT_MM, cfg.DOVETAIL_CLEARANCE_MM)
     if cfg.HEIGHTS_FROM_LOWEST_LAND:                       # only then: tiles from sea level keep their signature
         parts += ("from-lowest-land-v1",)
+    if cfg.MARK_ID_ENABLED != cfg.MARK_ARROW_ENABLED:      # only one of the marks: both or neither keep their signature
+        parts += ("one-mark-v1", cfg.MARK_ID_ENABLED)
     if cfg.HEIGHT_CURVE != 1:                              # only then: straight tiles keep their signature
         parts += ("height-curve-v1", cfg.HEIGHT_CURVE)
     if cfg.CROPS_PATH:                                     # only then: tiles without cropland keep their signature
@@ -2370,7 +2374,7 @@ def layout_signature(cfg):
         cfg.SIMPLIFY_MM, cfg.BULLNOSE_ENABLED, cfg.BASE_MM, cfg.DOVETAIL_CLEARANCE_MM,
         cfg.MARKS_ENABLED, cfg.TILE_ID_FIELD, cfg.ID_TEXT_HEIGHT_MM, cfg.ARROW_LENGTH_MM, cfg.ARROW_WIDTH_MM, cfg.MARK_EDGE_MARGIN_MM, cfg.MARK_GAP_MM,
         cfg.MARK_SCALES, cfg.MARK_SEARCH_STEP_MM, cfg.BED_W_MM, cfg.BED_D_MM, cfg.PLATE_MARGIN_MM, cfg.KEYS_SPACING_MM,
-        cfg.BAMBU_APP_VERSION) + layout.exclude_tag(parse_template_settings(read_template_raw(cfg, tpl)))).encode("utf-8", "replace")).hexdigest()
+        cfg.BAMBU_APP_VERSION) + (("one-mark-v1", cfg.MARK_ID_ENABLED) if cfg.MARK_ID_ENABLED != cfg.MARK_ARROW_ENABLED else ()) + layout.exclude_tag(parse_template_settings(read_template_raw(cfg, tpl)))).encode("utf-8", "replace")).hexdigest()
 
 
 def keys_files(cfg):

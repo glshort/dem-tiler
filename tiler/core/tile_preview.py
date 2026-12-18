@@ -51,7 +51,7 @@ class TilePicture(NamedTuple):
     sea: np.ndarray                # triangles of all that is flat at sea level, under the land too: n x 3 x (x, y)
     back: np.ndarray               # triangles of the underside, n x 3 x (x, y, z): the flat back, and the ends of holes and pockets
     back_walls: np.ndarray         # of holes and pockets, and above a pocket that is open at the side: n x 2 corners x (x, y, z), opposite ones
-    marks: np.ndarray              # triangles of number and north arrow on the back: n x 3 x (x, y); there whether they are switched on or not
+    marks: np.ndarray              # triangles of those of number and north arrow on the back that are switched on: n x 3 x (x, y)
     others: np.ndarray             # pieces of line along the outermost border and between the tiles, without this one's own: n x 2 ends x (x, y)
     posts: np.ndarray              # where a seam between two tiles ends, at the outermost border or at other seams, not on this tile: n x (x, y)
     base_mm: float                 # thickness up to the sea

@@ -44,8 +44,20 @@ PAINTS = (
     Colour("UNMAPPED_FILAMENT", "Unmapped land", "unmapped", "UNMAPPED_PATH", "LAND_BASE_FILAMENT"),
     Colour("MARK_FILAMENT", "Marks on the back", "marks", "MARKS_ENABLED"),
 )
+
+
+def mark_on(project, key):
+    """Whether a mark on the back (MARKS) is switched on; left out = as the older single switch says."""
+    value = project.get(key)
+    return bool(project.get("MARKS_ENABLED") if value is None else value)
+
+
+def marks_on(project):
+    return any(mark_on(project, k) for k in MARKS)
+MARKS = ("MARK_ID_ENABLED", "MARK_ARROW_ENABLED")                   # each left out: as MARKS_ENABLED, the one switch of older projects
 SWITCHES = (                       # (setting, section, text, help)
-    ("MARKS_ENABLED", "marks", "Number and north arrow on the back", "Set into the flat back, in a colour of their own"),
+    ("MARK_ID_ENABLED", "marks", "Tile number on the back", "Set into the flat back, in a colour of its own"),
+    ("MARK_ARROW_ENABLED", "marks", "North arrow on the back", "Set into the flat back, in a colour of its own"),
     ("BULLNOSE_ENABLED", "top_edge", "Rounded outer edge", "Grows a little out from the outermost border, also past the edge of the tile grid"),
 )
 REFERENCE = (                      # HEIGHTS_FROM_LOWEST_LAND: (value, text, help)
@@ -72,7 +84,7 @@ def tile_colours(project):
         known = isinstance(slot, int) and 0 < slot <= len(filaments)
         colour = QColor(filaments[slot - 1][:7] if known else on_map["BORDER_PATH"] if c.key == "BAMBU_SEA_FILAMENT" else on_map.get(c.file, "#808080"))
         out[c.key] = colour.red(), colour.green(), colour.blue()
-    if not project.get("MARKS_ENABLED"):                            # then the back is plain
+    if not marks_on(project):                                       # then the back is plain
         out["MARK_FILAMENT"] = out["BAMBU_SEA_FILAMENT"]
     return out
 
@@ -278,7 +290,7 @@ class GenerateTab(QWidget):
             for key, section, text, tip in SWITCHES:
                 value = p.get(key)
                 box = self.fields[key] = QCheckBox(text)
-                box.setChecked(key == "BULLNOSE_ENABLED" if value is None else bool(value))
+                box.setChecked(mark_on(p, key) if key in MARKS else key == "BULLNOSE_ENABLED" if value is None else bool(value))
                 box.setToolTip(tip)
                 box.toggled.connect(lambda on, key=key, section=section: self._switched(key, on, section))
                 form.addRow("", box)
@@ -328,6 +340,10 @@ class GenerateTab(QWidget):
             self.heights_button.setEnabled(bool(self.heights) and self.fields["VERT_EXAG"].value() != self.heights["factor"])
 
     def _switched(self, key, on, section):
+        if key in MARKS and self.project and not self._filling:
+            for other in MARKS:                                     # an older project's single switch stays, but no longer counts
+                if other != key and self.project.get(other) is None:
+                    self.project.set(other, mark_on(self.project, other), section=section)
         self._set(key, on, section)
         self._enable_colours()
         if key in NOT_SAVED_YET:                                    # the previews show it at once; those on their way with the old value are stopped
@@ -348,7 +364,7 @@ class GenerateTab(QWidget):
             self.fields[key].setEnabled(used)
             self.fields[key].setToolTip(self.fields[key].tip if used else "No mounting holes in this project: add them in the Prep tab")
         for c in PAINTS:
-            used = not c.file or bool(self.project.get(c.file))
+            used = not c.file or (marks_on(self.project) if c.file == "MARKS_ENABLED" else bool(self.project.get(c.file)))
             self.fields[c.key].setEnabled(used)
             self.fields[c.key].setToolTip("" if used else "Not used in this project")
 

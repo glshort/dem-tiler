@@ -311,7 +311,7 @@ def test_the_keys_of_the_connectors(project, layout_border):
 def test_the_layout(project, layout_border):
     """All sheets where they belong, with the shapes of the layout that is built, under the lines of all tiles."""
     solid = pytest.importorskip("tiler.ui.solid")
-    cfg = load_config(project, OVERHANG_PATH=layout_border, MARKS_ENABLED=True, OUTPUT_FOLDER=str(project.parent / "tiles_layout"))
+    cfg = load_config(project, OVERHANG_PATH=layout_border, MARK_ID_ENABLED=True, MARK_ARROW_ENABLED=True, OUTPUT_FOLDER=str(project.parent / "tiles_layout"))
     layout = tile_preview.read_layout(cfg)
     assert layout.sheets == 4 and layout.size_mm == pytest.approx((80, 60), abs=0.3)
     assert layout.faces.min(axis=(0, 1)) == pytest.approx([2, 2], abs=0.2) and layout.faces.max(axis=(0, 1)) == pytest.approx([78, 58], abs=0.2)
@@ -326,8 +326,13 @@ def test_the_layout(project, layout_border):
     build_tiles.build(cfg, tiles=["layout"])
     built = sorted((v / cfg.TEMPLATES_HEIGHT_MM for v in volumes(build_tiles.output_path(cfg, "layout"))), reverse=True)[:4]          # the rest are the keys
     assert sorted(map(quarter, range(4)), reverse=True) == pytest.approx(built, rel=0.002)
-    plain = tile_preview.read_layout(load_config(project, OVERHANG_PATH=layout_border, MARKS_ENABLED=False))
+    plain = tile_preview.read_layout(load_config(project, OVERHANG_PATH=layout_border, MARK_ID_ENABLED=False, MARK_ARROW_ENABLED=False))
     assert area(plain.faces) > area(layout.faces) + 10               # number and arrow are cut through
+    alone = {key: area(tile_preview.read_layout(load_config(project, OVERHANG_PATH=layout_border, **{key: True, other: False})).faces)
+             for key, other in (("MARK_ID_ENABLED", "MARK_ARROW_ENABLED"), ("MARK_ARROW_ENABLED", "MARK_ID_ENABLED"))}
+    assert all(area(layout.faces) + 1 < a < area(plain.faces) - 1 for a in alone.values())       # each switch on its own
+    cut = area(plain.faces) - area(layout.faces)
+    assert sum(area(plain.faces) - a for a in alone.values()) >= 0.99 * cut                    # alone, each at least as big as together
 
     m = solid.mesh(layout)                                           # as drawn: from its thickness below the tiles up to them, closed all round
     assert set(m[:, 2]) == {0} and set(m[:, 3]) == {0, -1}

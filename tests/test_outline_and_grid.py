@@ -294,7 +294,7 @@ def test_tiles_with_cells_on_the_border(tmp_path, capsys):
     """Built and checked for the plate as if the cells reached past the border."""
     made = {}
     for name, past in (("far", 2_500), ("on", 0)):
-        path, _ = make_project(tmp_path / name, variant="stl", overrides={"top_edge": {"BULLNOSE_ENABLED": True}, "marks": {"MARKS_ENABLED": False}})
+        path, _ = make_project(tmp_path / name, variant="stl", overrides={"top_edge": {"BULLNOSE_ENABLED": True}, "marks": {"MARK_ID_ENABLED": False, "MARK_ARROW_ENABLED": False}})
         run("tiler.core.prep_inputs", tmp_path / name / "prep.toml")
         gpd.GeoDataFrame({"tile_id": [1, 2, 3, 4]}, geometry=quarters(past), crs=CRS).to_file(tmp_path / name / "tiles.gpkg", driver="GPKG")
         cfg = load_config(path)

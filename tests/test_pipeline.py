@@ -470,7 +470,7 @@ def test_moved_project_and_rebuild(tmp_path, capsys):
 def test_projects_do_not_affect_each_other(tmp_path):
     """Build A, then B (other scale and settings), then A again from scratch, in ONE process: both A builds must be identical."""
     a, _ = project(tmp_path / "a")
-    b, _ = project(tmp_path / "b", overrides={"print": {"PRINT_SIZE_MM": 60.0}, "terrain": {"BASE_MM": 6.0}, "marks": {"MARKS_ENABLED": True}})
+    b, _ = project(tmp_path / "b", overrides={"print": {"PRINT_SIZE_MM": 60.0}, "terrain": {"BASE_MM": 6.0}, "marks": {"MARK_ID_ENABLED": True, "MARK_ARROW_ENABLED": True}})
     cfg_a, cfg_b = load_config(a), load_config(b)
     assert (cfg_a.SCALE, cfg_b.SCALE) == pytest.approx((500_000, 666_667), rel=1e-5)
     build(cfg_a)

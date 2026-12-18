@@ -1231,8 +1231,8 @@ def test_settings_of_the_tiler(window, generate):
     assert tab.fields["FOREST_FILAMENT"].count() == 6 and tab.colours_note.isHidden()
     tab.fields["LAND_BASE_FILAMENT"].setCurrentIndex(4)
     assert project.get("LAND_BASE_FILAMENT") == 5 and tab.fields["UNMAPPED_FILAMENT"].currentData() == 5 and project.get("UNMAPPED_FILAMENT") is None
-    tab.fields["MARKS_ENABLED"].setChecked(True)
-    assert tab.fields["MARK_FILAMENT"].isEnabled()
+    tab.fields["MARK_ARROW_ENABLED"].setChecked(True)
+    assert tab.fields["MARK_FILAMENT"].isEnabled() and project.get("MARK_ID_ENABLED") is False and project.get("MARK_ARROW_ENABLED") is True
     sea, lowest = tab.reference.buttons()                            # Reference altitude: one of two
     assert [b.text() for b in (sea, lowest)] == ["Sea level", "Lowest terrain"] and sea.isChecked()
     lowest.click()
@@ -1330,18 +1330,24 @@ def test_tile_previews(window, generate, monkeypatch):
     tab.wait(lambda: previews_done(tab))
     assert started == [] and view.tile is first                      # colours and heights are no reason
 
-    marks = tab.fields["MARKS_ENABLED"]
+    number, arrow = tab.fields["MARK_ID_ENABLED"], tab.fields["MARK_ARROW_ENABLED"]
+    assert not number.isChecked() and not arrow.isChecked()
     window.project.set("MARK_FILAMENT", 2)
     seen = []
     with monkeypatch.context() as m:
         m.setattr("tiler.ui.generate_tab.template_colours", lambda project: ["#0000ff", "#ffffff"])
-        for on in (True, False):                                     # number and arrow are put on when it is drawn
-            marks.setChecked(on)
+        for on in (True, False):
+            number.setChecked(on)
+            arrow.setChecked(on)
             colours = view.look()[0]
             seen.append(colours["MARK_FILAMENT"] == colours["BAMBU_SEA_FILAMENT"])
-    assert seen == [False, True] and set(view._runs) <= {"layout"}   # those are cut through the layout, so that is worked out again
-    marks.setChecked(True)
+    assert seen == [False, True]
     tab.wait(lambda: previews_done(tab))
+    number.setChecked(True)                                          # at once, unsaved: each mark has its own switch
+    assert len(view._runs) == 4 and window.project.get("MARK_ID_ENABLED") is True and window.project.get("MARK_ARROW_ENABLED") is False
+    tab.wait(lambda: previews_done(tab))
+    assert len(view.tile.marks) and view.tile is not first
+    first = view.tile
     edge, runs = tab.fields["BULLNOSE_ENABLED"], []
     for on in (True, False, True):                                   # at once, without saving; each time those on their way are stopped
         edge.setChecked(on)
