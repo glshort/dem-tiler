@@ -240,8 +240,14 @@ RIB_TOWER_MM = 60.0                # room for a ribbed prime tower: in the Savin
 RIB_TOWER_MM3 = 30.0               # ... in the Default one 5, if each needs this much (filament_prime_volume). Measured in Studio 02.09.02
 
 
+PRUSA_TOWER_MM, PRUSA_TOWER_BRIM_MM = 60.0, 2.0      # PrusaSlicer's default wipe tower width and brim: no settings of its own are in the files to read
+
+
 def tower_box(cfg, tpl):
-    """(width, depth, brim) in mm of the prime tower to make room for; None if the template has none or it stays where the template has it."""
+    """(width, depth, brim) in mm of the prime tower to make room for; None if the template has none or it stays where the template has it.
+    PrusaSlicer (no template): its default wipe tower."""
+    if getattr(cfg, "SLICER", "bambu") == "prusa":
+        return (PRUSA_TOWER_MM, max(cfg.PRIME_TOWER_DEPTH_MM, PRUSA_TOWER_MM), PRUSA_TOWER_BRIM_MM) if cfg.PRIME_TOWER_AUTOPLACE else None
     if not (cfg.PRIME_TOWER_AUTOPLACE and tpl) or str(tpl.get("enable_prime_tower", "1")).lower() in ("0", "false"):
         return None
     w = (_tpl_values(tpl, "prime_tower_width") or [35.0])[0]

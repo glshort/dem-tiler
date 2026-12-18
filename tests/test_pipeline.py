@@ -558,6 +558,38 @@ def test_print_for_prusaslicer(tmp_path):
         load_config(cfg)
 
 
+PRUSA_BED = {"SLICER": "prusa", "BED_W_MM": 250.0, "BED_D_MM": 210.0, "DUAL_W_MM": 250.0, "DUAL_D_MM": 210.0, "DUAL_X_MM": ""}
+
+
+def test_tiles_for_prusaslicer(tmp_path):
+    """PrusaSlicer's way: one mesh per object with its parts as triangle ranges, its paint attribute, its layer-height file, settings on the object,
+    no printer settings. Switching to Bambu Studio only re-fits the tiles, with the same shape and paint."""
+    cfg, _ = project(tmp_path, overrides={"plate_fitting": PRUSA_BED, "marks": {"MARK_ID_ENABLED": True, "MARK_ARROW_ENABLED": True}})
+    build(load_config(cfg))
+    tile = tmp_path / "tiles" / "tile_02.3mf"
+    with zipfile.ZipFile(tile) as z:
+        names, model = z.namelist(), z.read("3D/3dmodel.model").decode()
+        settings = z.read("Metadata/Slic3r_PE_model.config").decode()
+        assert z.read("Metadata/Slic3r_PE_layer_heights_profile.txt").startswith(b"object_id=1|")
+        assert b'bed_idx="0"' in z.read("Metadata/Prusa_Slicer_wipe_tower_information.xml")
+    assert not {"Metadata/project_settings.config", "Metadata/model_settings.config"} & set(names)
+    assert "slic3rpe:mmu_segmentation=" in model and "paint_color" not in model and model.count("<object ") == 1
+    assert 'key="perimeter_generator" value="arachne"' in settings and 'value="ParameterModifier"' in settings
+    assert 'key="top_fill_pattern" value="concentric"' in settings and 'key="external_perimeters_first" value="1"' in settings
+    V, F, inlay, paint = build_tiles.read_tile_3mf(tile)
+    assert isinstance(inlay, tuple) and paint is not None and len(paint) == len(F) and F.max() == len(V) - 1
+    assert inlay[1].min() == 0 and inlay[1].max() == len(inlay[0]) - 1
+
+    text = cfg.read_text(encoding="utf-8")
+    cfg.write_text(text.replace('SLICER = "prusa"', 'SLICER = "bambu"'), encoding="utf-8")
+    assert tile_states(cfg) == ["refit"] * 4
+    build(load_config(cfg))
+    V2, F2, inlay2, paint2 = build_tiles.read_tile_3mf(tile)
+    assert np.allclose(V, V2, atol=1e-5) and (F == F2).all() and list(paint) == list(paint2)
+    assert np.allclose(inlay[0], inlay2[0], atol=1e-5) and (inlay[1] == inlay2[1]).all()
+    assert "paint_color=" in zipfile.ZipFile(tile).read("3D/3dmodel.model").decode()
+
+
 @pytest.mark.parametrize("moment", ["before the result is in place", "after the result is in place"])
 def test_stopped_run(tmp_path, monkeypatch, moment):
     """A stage stopped at its worst moments runs again next time, and what it left is not taken for a hand edit. Hand edits still are."""

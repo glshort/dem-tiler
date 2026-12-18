@@ -1026,14 +1026,15 @@ def _modifier_box(cfg, V):
     return Vb, Fb
 
 
-def _triangle_lines(Fl, ml=None):
-    """<triangle> elements for Fl (list of (v1, v2, v3)); ml = per-triangle paint_color string ('' = unpainted) or None."""
+def _triangle_lines(Fl, ml=None, attr="paint_color"):
+    """<triangle> elements for Fl (list of (v1, v2, v3)); ml = per-triangle paint_color string ('' = unpainted) or None.
+    attr: the attribute the painting goes in (PAINT_ATTR: Bambu Studio and PrusaSlicer use the same code under different names)."""
     if ml is None:
         return "\n".join(f'<triangle v1="{p}" v2="{q}" v3="{r}"/>' for p, q, r in Fl)
     out = []
     for (p, q, r), m in zip(Fl, ml):
         if m:
-            out.append(f'<triangle v1="{p}" v2="{q}" v3="{r}" paint_color="{m}"/>')
+            out.append(f'<triangle v1="{p}" v2="{q}" v3="{r}" {attr}="{m}"/>')
         else:
             out.append(f'<triangle v1="{p}" v2="{q}" v3="{r}"/>')
     return "\n".join(out)
@@ -1085,23 +1086,111 @@ def _bambu_multipart_cfg(cfg, oid, name, ext, tile_id=1, mod_id=None, inlay_id=N
     return out + ' </object>'
 
 
+# ---------------------------------------------------------------- PrusaSlicer's way of writing the same project (SLICER = "prusa")
+# No settings file of its own: PrusaSlicer slices with the printer, filaments and print settings picked in it. What a tile needs beyond that
+# is carried by the object itself (PRUSA_OBJECT_SETTINGS) and by its modifier part. One mesh per object; its parts (volumes) are ranges of
+# its triangles, listed in Metadata/Slic3r_PE_model.config. Checked against a project saved by PrusaSlicer 2.9.8.
+PRUSA_NS = "http://schemas.slic3r.org/3mf/2017/06"
+PRUSA_PAINT = "slic3rpe:mmu_segmentation"
+PRUSA_OBJECT_SETTINGS = {                      # what the built-in Bambu templates set beyond Studio's own profiles
+    "perimeter_generator": "arachne", "fill_pattern": "gyroid", "wipe_into_infill": "0", "wipe_into_objects": "0", "support_material": "0"}
+PRUSA_TOP_PATTERNS = {"zig-zag": "rectilinear", "monotonicline": "monotoniclines"}      # Bambu name -> Prusa name, where they differ
+PRUSA_WALLS_FIRST = {"outer wall/inner wall": "1", "inner wall/outer wall": "0"}       # LAND_WALL_SEQUENCE -> external_perimeters_first
+
+
+def is_prusa(cfg):
+    return getattr(cfg, "SLICER", "bambu") == "prusa"
+
+
+def slicer_tag(cfg):
+    """For signatures: () for Bambu Studio, so signatures from before the choice stay as they were."""
+    return () if not is_prusa(cfg) else ("slicer", cfg.SLICER)
+
+
+def _prusa_model_header():
+    return ('<?xml version="1.0" encoding="UTF-8"?>\n'
+            f'<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:slic3rpe="{PRUSA_NS}">\n'
+            '<metadata name="slic3rpe:Version3mf">1</metadata>\n'
+            '<metadata name="slic3rpe:MmPaintingVersion">1</metadata>\n'
+            '<metadata name="Application">DEM-Tiler</metadata>\n')
+
+
+def _prusa_volume(first, last, name, kind="ModelPart", extruder=0, settings=()):
+    from xml.sax.saxutils import quoteattr
+    return (f'  <volume firstid="{first}" lastid="{last}">\n'
+            f'   <metadata type="volume" key="name" value={quoteattr(name)}/>\n'
+            f'   <metadata type="volume" key="volume_type" value="{kind}"/>\n'
+            + ('   <metadata type="volume" key="modifier" value="1"/>\n' if kind == "ParameterModifier" else "") +
+            '   <metadata type="volume" key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>\n'
+            f'   <metadata type="volume" key="extruder" value="{extruder}"/>\n'
+            + "".join(f'   <metadata type="volume" key="{k}" value={quoteattr(str(v))}/>\n' for k, v in settings) +
+            '   <mesh edges_fixed="0" degenerate_facets="0" facets_removed="0" facets_reversed="0" backwards_edges="0"/>\n'
+            '  </volume>\n')
+
+
+def _prusa_modifier_settings(cfg):
+    """The land modifier's settings in PrusaSlicer's words; a wall order it has no word for is left out, with a warning."""
+    out = [("top_fill_pattern", PRUSA_TOP_PATTERNS.get(cfg.LAND_TOP_PATTERN, cfg.LAND_TOP_PATTERN))]
+    if cfg.LAND_WALL_SEQUENCE:
+        if cfg.LAND_WALL_SEQUENCE in PRUSA_WALLS_FIRST:
+            out.append(("external_perimeters_first", PRUSA_WALLS_FIRST[cfg.LAND_WALL_SEQUENCE]))
+        else:
+            warn(f"PrusaSlicer has no wall order like {cfg.LAND_WALL_SEQUENCE!r}: left to the print settings")
+    return out
+
+
+def _prusa_object_cfg(cfg, oid, name, extruder, volumes):
+    """Slic3r_PE_model.config <object>: volumes = [(first, last, name, kind, extruder, settings)]."""
+    from xml.sax.saxutils import quoteattr
+    return (f' <object id="{oid}" instances_count="1">\n'
+            f'  <metadata type="object" key="name" value={quoteattr(name)}/>\n'
+            f'  <metadata type="object" key="extruder" value="{extruder}"/>\n'
+            + "".join(f'  <metadata type="object" key="{k}" value="{v}"/>\n' for k, v in PRUSA_OBJECT_SETTINGS.items()) +
+            "".join(_prusa_volume(*v) for v in volumes) + ' </object>')
+
+
+def _prusa_volumes(path):
+    """{object id: [(first, last, name, volume_type)]} from a PrusaSlicer project's Slic3r_PE_model.config; {} if there is none."""
+    import zipfile
+    with zipfile.ZipFile(path) as z:
+        if "Metadata/Slic3r_PE_model.config" not in z.namelist():
+            return {}
+        text = z.read("Metadata/Slic3r_PE_model.config").decode("utf-8")
+    out = {}
+    for oid, body in re.findall(r'<object id="(\d+)"[^>]*>(.*?)</object>', text, re.S):
+        out[int(oid)] = [(int(a), int(b), re.search(r'key="name" value="([^"]*)"', v).group(1), re.search(r'key="volume_type" value="([^"]*)"', v).group(1))
+                         for a, b, v in re.findall(r'<volume firstid="(\d+)" lastid="(\d+)">(.*?)</volume>', body, re.S)]
+    return out
+
+
 # ---------------------------------------------------------------- Bambu projects (tiles: one plate each; keys; templates)
 def read_tile_3mf(path):
-    """Read back a tile 3MF (write_tile_project) -> (V float64, F int32, flag, paint (paint_color strings) or None). flag marks it as a tile (keys/templates pass None):
-    (V, F) of the marks inlay if the tile has one, else True. The modifier box is regenerated, not read."""
+    """Read back a tile 3MF (write_tile_project, Bambu Studio's or PrusaSlicer's way) -> (V float64, F int32, flag, paint (paint_color strings) or None).
+    flag marks it as a tile (keys/templates pass None): (V, F) of the marks inlay if the tile has one, else True. The modifier box is regenerated, not read."""
     import zipfile
     with zipfile.ZipFile(path) as z:
         text = z.read("3D/3dmodel.model").decode("utf-8")
     parts = text.split("</object>")
 
     def mesh(t):
-        tris = re.findall(r'<triangle v1="(\d+)" v2="(\d+)" v3="(\d+)"(?: paint_color="([^"]*)")?/>', t)
+        tris = re.findall(rf'<triangle v1="(\d+)" v2="(\d+)" v3="(\d+)"(?: (?:paint_color|{PRUSA_PAINT})="([^"]*)")?/>', t)
         return (np.array(re.findall(r'<vertex x="([^"]+)" y="([^"]+)" z="([^"]+)"/>', t), dtype=np.float64),
                 np.array([q[:3] for q in tris], dtype=np.int32),
                 np.array([q[3] for q in tris], dtype=object))
     V, T, mask = mesh(parts[0])                              # first object = the tile mesh (mask = paint_color string per triangle)
     flag = True
-    if len(parts) > 1 and '<mesh>' in parts[1] and 'type="model"' in parts[1]:    # second normal mesh = the marks inlay
+    volumes = _prusa_volumes(path)
+    if volumes:                                              # PrusaSlicer: the parts are ranges of one mesh
+        vols = volumes[int(re.search(r'<object id="(\d+)"', parts[0]).group(1))]
+        first, last = vols[0][:2]
+        inlay = next((v for v in vols if v[2] == "marks"), None)
+        if inlay:
+            Fi = T[inlay[0]:inlay[1] + 1]
+            lo = Fi.min()
+            flag = (V[lo:Fi.max() + 1], Fi - lo)
+        T, mask = T[first:last + 1], mask[first:last + 1]
+        V = V[:T.max() + 1]                                  # the tile's vertices come first
+    elif len(parts) > 1 and '<mesh>' in parts[1] and 'type="model"' in parts[1]:    # second normal mesh = the marks inlay
         flag = mesh(parts[1])[:2]
     return V, T, flag, (mask if any(mask) else None)
 
@@ -1320,6 +1409,8 @@ def write_bambu_project(cfg, path, plates, bed_w, bed_d, template=None, profile=
     used_paint = set()                                # filament slots that may be painted on any tile
     CH = 100000
     oid = 0
+    prusa = is_prusa(cfg)
+    paint_attr = PRUSA_PAINT if prusa else "paint_color"
     ct, rels = _bambu_ct_rels()
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as z:
         z.writestr("[Content_Types].xml", ct)
@@ -1327,7 +1418,8 @@ def write_bambu_project(cfg, path, plates, bed_w, bed_d, template=None, profile=
         with z.open("3D/3dmodel.model", "w", force_zip64=True) as f:
             def w(txt):
                 f.write(txt.encode("utf-8"))
-            w(_bambu_model_header(cfg, read_template_app_version(cfg, template)))   # same Studio version as the template, so Studio doesn't treat it as an older file
+            w(_prusa_model_header() if prusa else      # Bambu: same Studio version as the template, so Studio doesn't treat it as an older file
+              _bambu_model_header(cfg, read_template_app_version(cfg, template)))
             w("<resources>\n")
             plate_iter = plates if bar_label is None else progress_iter(plates, bar_label, name=lambda p: p["name"])
             for pi, plate in enumerate(plate_iter):
@@ -1344,27 +1436,36 @@ def write_bambu_project(cfg, path, plates, bed_w, bed_d, template=None, profile=
                     tile_obj = tile_obj is not None
                     oid += 1
                     mesh_id = oid
+                    with_mod = cfg.LAND_MODIFIER_ENABLED and tile_obj and has_land(cfg, V)
+                    # PrusaSlicer: the inlay and the modifier box are more triangles of the same mesh (volumes = ranges of them)
+                    extra = ([inlay] if prusa and inlay is not None else []) + ([_modifier_box(cfg, V)] if prusa and with_mod else [])
                     w(f'<object id="{oid}" type="model"><mesh>\n<vertices>\n')
                     for a in range(0, len(V), CH):
                         w("\n".join(f'<vertex x="{x:.6f}" y="{y:.6f}" z="{zz:.6f}"/>' for x, y, zz in V[a:a + CH].tolist()) + "\n")
+                    for Ve, _ in extra:
+                        w("\n".join(f'<vertex x="{x:.6f}" y="{y:.6f}" z="{zz:.6f}"/>' for x, y, zz in np.asarray(Ve).tolist()) + "\n")
                     w("</vertices>\n<triangles>\n")
                     if paint is not None:
                         used_paint.update(cfg.PAINT_SLOTS)
                     for a in range(0, len(F), CH):                 # as Python numbers a mesh takes about eight times the room
-                        w(_triangle_lines(F[a:a + CH].tolist(), None if paint is None else paint[a:a + CH]) + "\n")
+                        w(_triangle_lines(F[a:a + CH].tolist(), None if paint is None else paint[a:a + CH], paint_attr) + "\n")
+                    ranges, nv, nf = [(0, len(F) - 1)], len(V), len(F)
+                    for Ve, Fe in extra:
+                        w(_triangle_lines((np.asarray(Fe) + nv).tolist()) + "\n")
+                        ranges.append((nf, nf + len(Fe) - 1))
+                        nv, nf = nv + len(Ve), nf + len(Fe)
                     w("</triangles>\n</mesh></object>\n")
-                    with_mod = cfg.LAND_MODIFIER_ENABLED and tile_obj and has_land(cfg, V)
                     inlay_id = mod_id = None
-                    if inlay is not None:             # marks inlay: its own part with its own filament
+                    if not prusa and inlay is not None:     # marks inlay: its own part with its own filament
                         oid += 1
                         inlay_id = oid
                         w(_mesh_object_xml(inlay_id, *inlay))
-                    if with_mod:                      # modifier part
+                    if not prusa and with_mod:              # modifier part
                         oid += 1
                         mod_id = oid
                         Vb, Fb = _modifier_box(cfg, V)
                         w(_mesh_object_xml(mod_id, Vb, Fb, otype="other"))
-                    multi = with_mod or inlay is not None
+                    multi = not prusa and (with_mod or inlay is not None)
                     if multi:                         # assembly object (tile + inlay + modifier)
                         oid += 1
                         w(_assembly_object_xml(oid, mesh_id, mod_id, inlay_id))   # oid now = assembly id (the build item / settings object)
@@ -1408,7 +1509,14 @@ def write_bambu_project(cfg, path, plates, bed_w, bed_d, template=None, profile=
                     recs.append(dict(bi=len(builds), oid=oid, ang=ang, mn=(mnx, mny), px=px, py=py, lo=lo, hi=hi, fi=len(fp) - 1, tile=is_tile))
                     tf = _item_tf(recs[-1], ox, oy, 0.0, 0.0)
                     builds.append(f'<item objectid="{oid}" printable="1" transform="{tf}"/>')
-                    if multi:
+                    if prusa:
+                        vols = [(*ranges[0], it["name"], "ModelPart", 0, ())]
+                        if inlay is not None:
+                            vols.append((*ranges[1], "marks", "ModelPart", cfg.MARK_FILAMENT, ()))
+                        if with_mod:
+                            vols.append((*ranges[-1], "land_top_surface", "ParameterModifier", 0, _prusa_modifier_settings(cfg)))
+                        objs_cfg.append(_prusa_object_cfg(cfg, oid, it["name"], _tile_extruder(cfg) if tile_obj else cfg.BAMBU_SEA_FILAMENT, vols))
+                    elif multi:
                         objs_cfg.append(_bambu_multipart_cfg(cfg, oid, it["name"], _tile_extruder(cfg), mesh_id, mod_id, inlay_id))
                     else:
                         ext = cfg.BAMBU_SEA_FILAMENT                  # keys / templates stay single colour
@@ -1444,12 +1552,21 @@ def write_bambu_project(cfg, path, plates, bed_w, bed_d, template=None, profile=
                                   "".join(f'  <metadata key="{k}" value={quoteattr(v)}/>\n' for k, v in plate_meta) +
                                   "\n".join(inst) + "\n </plate>")
             w("</resources>\n<build>\n" + "\n".join(builds) + "\n</build>\n</model>")
-        z.writestr("Metadata/model_settings.config",
-                   '<?xml version="1.0" encoding="UTF-8"?>\n<config>\n' + "\n".join(objs_cfg) + "\n" +
-                   "\n".join(plates_cfg) + "\n</config>")
+        if prusa:
+            z.writestr("Metadata/Slic3r_PE_model.config", '<?xml version="1.0" encoding="UTF-8"?>\n<config>\n' + "\n".join(objs_cfg) + "\n</config>\n")
+        else:
+            z.writestr("Metadata/model_settings.config",
+                       '<?xml version="1.0" encoding="UTF-8"?>\n<config>\n' + "\n".join(objs_cfg) + "\n" +
+                       "\n".join(plates_cfg) + "\n</config>")
         if profile and cfg.VARIABLE_LAYER_HEIGHT and obj_heights:
-            z.writestr("Metadata/layer_heights_profile.txt", layer_profile_text(cfg, obj_heights))
-        if tpl_raw is not None:
+            z.writestr("Metadata/Slic3r_PE_layer_heights_profile.txt" if prusa else "Metadata/layer_heights_profile.txt", layer_profile_text(cfg, obj_heights))
+        if prusa:                                         # no settings: PrusaSlicer uses those picked in it; the wipe tower goes where we found room
+            if len(tower_xy) == 1 and has_tile:            # one bed, with colours to change (keys alone print in one)
+                x, y = tower_xy[0]
+                z.writestr("Metadata/Prusa_Slicer_wipe_tower_information.xml", '<?xml version="1.0" encoding="utf-8"?>\n'
+                           f'<wipe_tower_information bed_idx="0" position_x="{x:.2f}" position_y="{y:.2f}" rotation_deg="0"/>\n')
+                detail(f"  wipe tower ({tower_w:g} mm wide assumed, PrusaSlicer's default) placed clear of the tile")
+        elif tpl_raw is not None:
             out = tpl_raw                                 # default: the template's settings byte for byte
             if used_paint and tpl:                        # colours come from the template; just check it has enough filament slots
                 cols = tpl.get("filament_colour")
@@ -2297,7 +2414,7 @@ def plate_fit_signature(cfg):
     return repr(("plate-fit-v2-any-angle", file_bytes_id(tpl) if tpl else None, cfg.BAMBU_APP_VERSION, cfg.BED_W_MM, cfg.BED_D_MM,
                  cfg.DUAL_W_MM, cfg.DUAL_D_MM, cfg.DUAL_X_MM, cfg.PRIME_TOWER_AUTOPLACE, cfg.PRIME_TOWER_DEPTH_MM, cfg.PRIME_TOWER_GAP_MM, cfg.PRIME_TOWER_CORNER,
                  cfg.TILE_SHIFT_FOR_TOWER, cfg.TILE_SHIFT_STEP_MM, cfg.ROTATE_FOR_BALANCE, cfg.ROTATE_MIN_GAIN_MM, cfg.PLATE_MARGIN_MM)
-                + layout.exclude_tag(parse_template_settings(read_template_raw(cfg))))
+                + layout.exclude_tag(parse_template_settings(read_template_raw(cfg))) + slicer_tag(cfg))
 
 
 def _need_connectors(cfg):
@@ -2374,7 +2491,7 @@ def layout_signature(cfg):
         cfg.SIMPLIFY_MM, cfg.BULLNOSE_ENABLED, cfg.BASE_MM, cfg.DOVETAIL_CLEARANCE_MM,
         cfg.MARKS_ENABLED, cfg.TILE_ID_FIELD, cfg.ID_TEXT_HEIGHT_MM, cfg.ARROW_LENGTH_MM, cfg.ARROW_WIDTH_MM, cfg.MARK_EDGE_MARGIN_MM, cfg.MARK_GAP_MM,
         cfg.MARK_SCALES, cfg.MARK_SEARCH_STEP_MM, cfg.BED_W_MM, cfg.BED_D_MM, cfg.PLATE_MARGIN_MM, cfg.KEYS_SPACING_MM,
-        cfg.BAMBU_APP_VERSION) + (("one-mark-v1", cfg.MARK_ID_ENABLED) if cfg.MARK_ID_ENABLED != cfg.MARK_ARROW_ENABLED else ()) + layout.exclude_tag(parse_template_settings(read_template_raw(cfg, tpl)))).encode("utf-8", "replace")).hexdigest()
+        cfg.BAMBU_APP_VERSION) + (("one-mark-v1", cfg.MARK_ID_ENABLED) if cfg.MARK_ID_ENABLED != cfg.MARK_ARROW_ENABLED else ()) + layout.exclude_tag(parse_template_settings(read_template_raw(cfg, tpl))) + slicer_tag(cfg)).encode("utf-8", "replace")).hexdigest()
 
 
 def keys_files(cfg):
@@ -2394,7 +2511,7 @@ def keys_signature(cfg):
     return hashlib.sha256(repr((
         "keys-v1", {k: vector_id(p) for k, p in keys_files(cfg).items()}, file_bytes_id(tpl) if tpl and os.path.exists(tpl) else None, cfg.DOVETAIL_HEIGHT_MM,
         cfg.DOVETAIL_HEIGHT_CLEARANCE_MM, cfg.SCALE, cfg.CRS.to_wkt(), cfg.BED_W_MM, cfg.BED_D_MM, cfg.PLATE_MARGIN_MM, cfg.KEYS_SPACING_MM,
-        cfg.BAMBU_SEA_FILAMENT, cfg.BAMBU_APP_VERSION) + layout.exclude_tag(parse_template_settings(read_template_raw(cfg)))).encode("utf-8", "replace")).hexdigest()
+        cfg.BAMBU_SEA_FILAMENT, cfg.BAMBU_APP_VERSION) + layout.exclude_tag(parse_template_settings(read_template_raw(cfg))) + slicer_tag(cfg)).encode("utf-8", "replace")).hexdigest()
 
 
 def _keys_status(cfg, record):
