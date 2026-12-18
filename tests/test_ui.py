@@ -751,22 +751,21 @@ def test_a_new_print_size_counts_at_once(window, prep_tab):
 
 
 def test_preview(window, prep_tab):
-    """The map shows the files the tiler will use: some at the start, others once switched on, and again when a file changes."""
+    """The map shows the files the tiler will use: all of them at the start, those switched on later once read, and again when a file changes."""
     tab, view, interim = prep_tab, prep_tab.preview, window.project.folder / "interim"
+    assert all(box.isChecked() for box in view.boxes.values())     # every layer is on at the start
     tab.wait(lambda: not view.busy)
-    assert set(view.items) == {"outer_border", "tile_grid"} and not view.boxes["land_mask"].isEnabled()       # the rest isn't made yet
+    assert set(view.items) == {"outer_border", "tile_grid", "layout_border"} and not view.boxes["land_mask"].isEnabled()   # the rest isn't made yet
     assert [(t.label, t.fits) for t in view.grid.tiles] == [("1", True), ("2", True), ("3", True), ("4", True)]
     assert view.items["outer_border"].boundingRect().width() == pytest.approx(40_000, rel=0.01)
+    view.boxes["all_veg"].setChecked(False)                          # switched on again below
     tab.run()
     tab.wait(lambda: tab.idle() and not view.busy)
-    assert set(view.items) == {"outer_border", "tile_grid", "land_mask"} and view.note.isHidden()
+    made = {n for n, box in view.boxes.items() if box.isEnabled()} - {"all_veg"}
+    assert {"land_mask", "dem", "water", "forest"} <= made and set(view.items) == made and view.note.isHidden()
     land = view.items["land_mask"]
     assert land.boundingRect().center().y() == pytest.approx(-CENTRE[1], abs=200)         # north is up
-    for name in ("dem", "water", "forest"):
-        assert not view.boxes[name].isChecked() and view.boxes[name].isEnabled()
-        view.boxes[name].setChecked(True)
-    tab.wait(lambda: not view.busy)
-    assert {"dem", "water", "forest"} <= set(view.items) and view.errors == {} and view.items["land_mask"] is land
+    assert view.errors == {}
     x0, x1 = view.items["dem"].sceneTransform().mapRect(view.items["dem"].boundingRect()).getCoords()[::2]
     assert (x0 + x1) / 2 == pytest.approx(CENTRE[0], abs=500)
     size = view.view.size()
@@ -941,8 +940,6 @@ def test_preview_is_dragged_by_whole_pixels(app, monkeypatch):
 def test_preview_follows_a_run(window, prep_tab):
     """Layers that are made anew are hidden, still ticked and marked; each one is back as soon as its stage is done."""
     tab, view = prep_tab, prep_tab.preview
-    for name in ("ice", "water"):
-        view.boxes[name].setChecked(True)
     tab.run()
     tab.wait(lambda: tab.idle() and not view.busy)
     assert {"land_mask", "ice", "water"} <= set(view.items)
@@ -1423,6 +1420,8 @@ def test_show_all_layers(window, generate):
     window.tabs.setCurrentWidget(window.prep_tab)
     tab.wait(view.isVisible)
     off = {name for name, box in view.boxes.items() if not box.isEnabled()}
+    for box in view.boxes.values():                                 # all are on at the start: switch them off first
+        box.setChecked(False)
     assert "crops" in off and not view.boxes["forest"].isChecked()
     view.all_button.click()
     tab.wait(lambda: not view.busy)

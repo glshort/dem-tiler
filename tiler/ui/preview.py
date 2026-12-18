@@ -43,14 +43,14 @@ class Layer(NamedTuple):
     label: str
     fill: str = ""
     line: str = ""
-    shown: bool = False            # at the start
+    first_row: bool = False        # its box in the first row of two (all are on at the start)
     opacity: float = 1.0           # so overlaps and what is below show
 
 
 LAYERS = (                         # from the bottom up
     Layer("outer_border", "BORDER_PATH", "Outermost border", "#cfe3ee", "#1f5f99", True),
-    Layer("land_mask", "LAND_MASK_PATH", "Land", "#c9bfa5", shown=True, opacity=0.75),
-    Layer("unmapped", "UNMAPPED_PATH", "Unmapped land", "#a3a3a3", shown=True, opacity=0.7),
+    Layer("land_mask", "LAND_MASK_PATH", "Land", "#c9bfa5", first_row=True, opacity=0.75),
+    Layer("unmapped", "UNMAPPED_PATH", "Unmapped land", "#a3a3a3", first_row=True, opacity=0.7),
     Layer("all_veg", "ALL_VEG_PATH", "All vegetation", "#a9c98a", opacity=0.7),
     Layer("crops", "CROPS_PATH", "Cropland", "#d9c27a", opacity=0.7),
     Layer("forest", "FOREST_PATH", "Forest", "#4f8a4c", opacity=0.65),
@@ -60,7 +60,7 @@ LAYERS = (                         # from the bottom up
     Layer("bowties", "BOWTIES_PATH", "Bow-ties", "", "#000000", True),          # below the tiles' names
     Layer("tile_grid", "GRID_PATH", "Tile grid", "", "#4a4a4a", True),
     Layer("layout_border", "OVERHANG_PATH", "Layout border", "", "#b3541e"),
-    Layer("mount_points", "MOUNT_POINTS_PATH", "Mounting holes", "#c2188f", shown=True),
+    Layer("mount_points", "MOUNT_POINTS_PATH", "Mounting holes", "#c2188f", first_row=True),
 )
 TILE_PENS = {None: ("#4a4a4a", 1.5), True: ("#1f8f43", 1.5), False: ("#d32020", 3.0)}    # fits the printer: not known, yes, no. The last is on top
 
@@ -445,14 +445,14 @@ class Preview(QWidget):
 
         self.view = MapView()
         self.boxes = {}
-        # two short rows: what is on at the start, then the rest
+        # two short rows: outlines and land, then the rest; every layer is on at the start (user, 2026-12-17)
         rows = [QHBoxLayout(), QHBoxLayout()]
-        for layer in sorted(LAYERS, key=lambda la: not la.shown):
+        for layer in sorted(LAYERS, key=lambda la: not la.first_row):
             box = self.boxes[layer.name] = QCheckBox(layer.label)
             box.setIcon(_swatch(layer))
-            box.setChecked(layer.shown)
+            box.setChecked(True)
             box.toggled.connect(lambda _on: self.refresh())
-            rows[0 if layer.shown else 1].addWidget(box)
+            rows[0 if layer.first_row else 1].addWidget(box)
         self.fit_button = QPushButton("Zoom to fit")
         self.fit_button.clicked.connect(self.view.fit)
         self.all_button = QPushButton("Show all")
