@@ -219,6 +219,19 @@ def test_cropland(tmp_path):
                     "veg": {build_tiles.paint_code(c.ALL_VEG_FILAMENT)}}
 
 
+def test_coast_walls_coloured_down_to_the_sea(tmp_path):
+    """A wall that faces the sea takes the colour on top all the way down; a seam wall only WALL_COLOR_DEPTH_MM down, stone below."""
+    cfg, _ = make_project(tmp_path)
+    c = load_config(cfg)
+    lo, hi = c.SEA_Z, c.SEA_Z + 5.0                                       # a block of land 10 x 10 mm, 5 mm above the sea
+    mesh = build_tiles.trimesh.creation.box(bounds=[[0, 0, lo], [10, 10, hi]])
+    cut, codes, _ = build_tiles.paint_tile(c, mesh, forest_final=box(-50, -50, 60, 60), sea_final=box(10, -1, 12, 11))   # sea to the east
+    centres, forest = np.asarray(cut.vertices)[np.asarray(cut.faces)].mean(axis=1), build_tiles.paint_code(c.FOREST_FILAMENT)
+    east, west = [[code for (x, _, _), code in zip(centres, codes) if side(x)] for side in (lambda x: x > 9.999, lambda x: x < 1e-3)]
+    assert east and set(east) == {forest}                                 # coast: one colour, top to bottom
+    assert west and forest not in set(west)                               # seam: painted as trees, forest over stone
+
+
 def test_glaciers(tmp_path):
     """Glaciers are dissolved, small ones dropped, clipped to the land mask; hand edits can't reach past it."""
     _, prep = make_project(tmp_path, variant="veg")

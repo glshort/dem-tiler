@@ -1882,9 +1882,10 @@ WALL_SAMPLE_IN_MM = 0.05  # wall colours are read this far inside the solid (see
 WALL_TOP_TOL_MM = 0.02   # a wall point takes the colour on top only if a top edge lies within this distance of it (seen from above)
 
 
-def paint_walls(cfg, P, F, walls, up, layers, unmapped):
+def paint_walls(cfg, P, F, walls, up, layers, unmapped, sea=None):
     """Vertical walls (tile seams, coast and cliff walls): the colour on top runs straight down the wall for WALL_COLOR_DEPTH_MM, stone
-    below, so the slicer never pulls a knife-edge of stone up to the top surface. The top of a wall = the edges it shares with upward
+    below, so the slicer never pulls a knife-edge of stone up to the top surface. Coast walls (those that face the sea polygon `sea`)
+    take it all the way down to the sea: on a tall cliff a band of colour over stone looked wrong. The top of a wall = the edges it shares with upward
     land faces; the colour at a wall point = the topmost paint layer containing it (seen from above), the same test the top uses.
     layers = [(polygon, slot)] in paint order; unmapped = (polygon, slot) or None, painted over the whole wall height.
     Returns (codes for the faces `walls`, n_trees, n_leaves)."""
@@ -1915,6 +1916,10 @@ def paint_walls(cfg, P, F, walls, up, layers, unmapped):
         unm = (unmapped[0], unmapped[1], _boundary_dist_fn(unmapped[0]))
     else:
         unm = None
+    if sea is not None and not sea.is_empty:
+        shapely.prepare(sea)
+    else:
+        sea = None
     if len(A):
         tree = shapely.STRtree(shapely.linestrings(np.stack([A[:, :2], B[:, :2]], axis=1)))
 
@@ -1943,6 +1948,9 @@ def paint_walls(cfg, P, F, walls, up, layers, unmapped):
             clear &= dist(sx, sy) > R2
         zt = z_top(cx[:, 0], cx[:, 1])
         line = zt - cfg.WALL_COLOR_DEPTH_MM                             # the top colour runs down to here
+        if sea is not None:                                             # coast walls: all the way down (the point just outside is sea)
+            coast = shapely.contains_xy(sea, cx[:, 0] - 2 * inward[root, 0], cx[:, 1] - 2 * inward[root, 1])
+            line = np.where(coast, -np.inf, line)
         above = np.nan_to_num(cx[:, 2] - line, nan=-1.0) > 0
         st = np.where(above, col, cfg.LAND_BASE_FILAMENT).astype(np.int32)
         coloured = col != cfg.LAND_BASE_FILAMENT
@@ -1958,7 +1966,8 @@ def paint_walls(cfg, P, F, walls, up, layers, unmapped):
     return _tree_paint(cfg, P, wf, node_state)
 
 
-def paint_tile(cfg, mesh, allveg_final=None, forest_final=None, water_final=None, glacier_final=None, unmapped_final=None, crops_final=None):
+def paint_tile(cfg, mesh, allveg_final=None, forest_final=None, water_final=None, glacier_final=None, unmapped_final=None, crops_final=None,
+               sea_final=None):
     """Cut the tile's big triangles along the paint outlines, then paint every triangle as a subdivision tree (paint_trees).
     Returns (mesh, paint, note): paint = paint_color string per face of the returned mesh ('' = unpainted: sea). Order: stone on every
     face above sea level (faces crossing sea level are first cut exactly at SEA_Z), then cropland, then all vegetation, then forest, then surface water
@@ -1999,7 +2008,7 @@ def paint_tile(cfg, mesh, allveg_final=None, forest_final=None, water_final=None
             wc, wt, wl = paint_walls(cfg, P, F, walls, elig,
                                      [*crops, (allveg_final, cfg.ALL_VEG_FILAMENT), (forest_final, cfg.FOREST_FILAMENT),
                                       (water_final, cfg.SURFACE_WATER_FILAMENT), (glacier_final, cfg.GLACIER_FILAMENT)],
-                                     (unmapped_final, cfg.UNMAPPED_FILAMENT))
+                                     (unmapped_final, cfg.UNMAPPED_FILAMENT), sea_final)
             codes[walls] = wc
             n_wall = int(walls.sum())
     note = (f" [paint: {n_sea_cut:+,} triangles from the sea-level cut, {len(F) - n0:+,} from outline cuts, "
@@ -2167,7 +2176,7 @@ def _process_tile(cfg, job, idx):
         if mark_note:
             warns.append(_bare(mark_note))
 
-    coast_cut = None
+    coast_cut = sea = None
     if land_win is not None and land_win.intersects(tile_area.buffer((FLAT_BAND_RINGS + 3) * cell_m, join_style=2)):
         # coast: everything outside the land mask (which includes the unmapped land) is cut down to sea level. Only the continued cells and the
         # ramp behind them reach above it. A band along the coast would do, but growing one took 43 GB on a tile full of fjords.
@@ -2211,8 +2220,9 @@ def _process_tile(cfg, job, idx):
         av_fin, fo_fin = _fin(job.allveg_by_tile, cfg.ALL_VEG_PATH), _fin(job.forest_by_tile, cfg.FOREST_PATH)
         w_fin, g_fin = _fin(job.water_by_tile, cfg.SURFACE_WATER_PATH), _fin(job.glacier_by_tile, cfg.SURFACE_ICE_PATH)
         u_fin, c_fin = _fin(job.unmapped_by_tile, cfg.UNMAPPED_PATH), _fin(job.crops_by_tile, cfg.CROPS_PATH)
+        s_fin = _fin({idx: sea}, True) if sea is not None else None    # coast walls face this: painted down to the sea
         at("Painting")
-        clean_tile, paint, paint_note = paint_tile(cfg, clean_tile, av_fin, fo_fin, w_fin, g_fin, u_fin, c_fin)
+        clean_tile, paint, paint_note = paint_tile(cfg, clean_tile, av_fin, fo_fin, w_fin, g_fin, u_fin, c_fin, s_fin)
         details.append(_bare(paint_note))
     watertight = bool(clean_tile.is_watertight)
     at("Writing file")
@@ -2308,7 +2318,7 @@ def _edge_grows_past_cells(cfg):
 
 def tile_signature(cfg):
     """Fingerprint of everything the shape and the colours of the tiles depend on; a tile built with another one is out of date."""
-    parts = (cfg.BELOW_SEA_LAYER_PROFILE, cfg.LAYER_HEIGHT_ABOVE_SEA_MM, "bullnose-outward-v2", cfg.BULLNOSE_ENABLED, cfg.MARK_FILAMENT, cfg.PAINT_SPLIT_MIN_EDGE_MM, "no-paint-rules-v1", cfg.LAND_MODIFIER_ENABLED, cfg.LAND_TOP_PATTERN, cfg.LAND_BASE_FILAMENT, "land-base-v1", "stone-paint-v1", cfg.LAND_WALL_SEQUENCE, cfg.MODIFIER_ABOVE_SEA_MM, cfg.MODIFIER_PAD_MM, cfg.SEA_THRESHOLD_M, cfg.OUTPUT_FORMAT, cfg.SEA_COLOR, cfg.MARKS_ENABLED, cfg.TILE_ID_FIELD, cfg.MARK_DEPTH_MM, cfg.MOUNT_HOLE_DIAMETER_MM, cfg.MOUNT_HOLE_DEPTH_MM, cfg.TEMPLATES_MOUNT_HOLE_DIAMETER_MM, "mount-holes-v1", cfg.GLACIER_FILAMENT, "glacier-paint-v2", cfg.SURFACE_WATER_FILAMENT, "surface-water-v2", cfg.PAINT_LEAF_MM, cfg.PAINT_MAX_DEPTH, cfg.SURFACE_WATER_MIN_WIDTH_MM, "paint-tree-v1", cfg.MIN_LAND_ELEV_M, "land-mask-v1", cfg.UNMAPPED_FILAMENT, "unmapped-paint-v1", cfg.WALL_COLOR_DEPTH_MM, "wall-colour-v2", "coast-wall-v1", "land-fill-v1", LAND_FILL_RINGS, cfg.SURFACE_ICE_FILAMENT, cfg.ALL_VEG_FILAMENT, cfg.FOREST_FILAMENT, "veg-paint-v1", "tile-settings-v1", "paint-cut-v2", cfg.ID_TEXT_HEIGHT_MM, cfg.ARROW_LENGTH_MM,
+    parts = (cfg.BELOW_SEA_LAYER_PROFILE, cfg.LAYER_HEIGHT_ABOVE_SEA_MM, "bullnose-outward-v2", cfg.BULLNOSE_ENABLED, cfg.MARK_FILAMENT, cfg.PAINT_SPLIT_MIN_EDGE_MM, "no-paint-rules-v1", cfg.LAND_MODIFIER_ENABLED, cfg.LAND_TOP_PATTERN, cfg.LAND_BASE_FILAMENT, "land-base-v1", "stone-paint-v1", cfg.LAND_WALL_SEQUENCE, cfg.MODIFIER_ABOVE_SEA_MM, cfg.MODIFIER_PAD_MM, cfg.SEA_THRESHOLD_M, cfg.OUTPUT_FORMAT, cfg.SEA_COLOR, cfg.MARKS_ENABLED, cfg.TILE_ID_FIELD, cfg.MARK_DEPTH_MM, cfg.MOUNT_HOLE_DIAMETER_MM, cfg.MOUNT_HOLE_DEPTH_MM, cfg.TEMPLATES_MOUNT_HOLE_DIAMETER_MM, "mount-holes-v1", cfg.GLACIER_FILAMENT, "glacier-paint-v2", cfg.SURFACE_WATER_FILAMENT, "surface-water-v2", cfg.PAINT_LEAF_MM, cfg.PAINT_MAX_DEPTH, cfg.SURFACE_WATER_MIN_WIDTH_MM, "paint-tree-v1", cfg.MIN_LAND_ELEV_M, "land-mask-v1", cfg.UNMAPPED_FILAMENT, "unmapped-paint-v1", cfg.WALL_COLOR_DEPTH_MM, "wall-colour-v3", "coast-wall-v1", "land-fill-v1", LAND_FILL_RINGS, cfg.SURFACE_ICE_FILAMENT, cfg.ALL_VEG_FILAMENT, cfg.FOREST_FILAMENT, "veg-paint-v1", "tile-settings-v1", "paint-cut-v2", cfg.ID_TEXT_HEIGHT_MM, cfg.ARROW_LENGTH_MM,
                 cfg.ARROW_WIDTH_MM, cfg.MARK_EDGE_MARGIN_MM, cfg.MARK_GAP_MM, cfg.MARK_SCALES,
                 BULLNOSE_ANGLE_DEG, cfg.STEP, cfg.SCALE, cfg.CRS.to_wkt(), cfg.BASE_MM, cfg.VERT_EXAG, cfg.COAST_STEP_MM,
                 cfg.BULLNOSE_ROWS, cfg.FILLET_PAD_MM, cfg.SIMPLIFY_MM, cfg.FLAT_TOL_MM,

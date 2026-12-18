@@ -91,7 +91,7 @@ out vec4 result;
 void main() {{
     if (material == {LINE}) {{ result = vec4({LINE_COLOUR[0]}, {LINE_COLOUR[1]}, {LINE_COLOUR[2]}, 1.0); return; }}
     if (material == {OUTLINE}) {{ result = vec4({OUTLINE_COLOUR[0]}, {OUTLINE_COLOUR[1]}, {OUTLINE_COLOUR[2]}, 1.0); return; }}
-    bool stone = material >= {LAND} && material < {UNMAPPED} && below > deep;           // the tiler's paint_walls: the colour on top runs down a little way
+    bool stone = material >= {LAND} && material < {UNMAPPED} && below > deep;           // the tiler's paint_walls: on coast walls the colour on top runs down to the sea
     result = vec4(lit(filaments[stone ? {LAND} : material], n, at) * (below < 0.0 ? {IN_A_HOLE} : 1.0), 1.0);
 }}"""
 
@@ -398,7 +398,7 @@ class SolidView(QWidget):
         p.setUniformValue(p.uniformLocation("view"), view)
         p.setUniformValue(p.uniformLocation("eye"), eye)
         p.setUniformValue1f(p.uniformLocation("rise"), self.rise)
-        p.setUniformValue1f(p.uniformLocation("deep"), 0.0 if flat else t.wall_colour_mm)
+        p.setUniformValue1f(p.uniformLocation("deep"), 1e9 if not flat and t.wall_colour_mm > 0 else 0.0)   # the walls here are coast walls: colour down to the sea
         for i, (r, g, b) in enumerate(self._filaments / 255):
             p.setUniformValue(p.uniformLocation(f"filaments[{i}]"), QVector3D(r, g, b))
         self._corners.bind()

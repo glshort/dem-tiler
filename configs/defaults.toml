@@ -128,7 +128,7 @@ PAINT_LEAF_MM = 0.05               # every triangle a colour border crosses is p
                                    # 4 ways, again and again, down to sub-triangles about this big, so borders (vegetation, river and glacier outlines)
                                    # run through triangles instead of stepping one whole ~0.27 mm triangle at a time. The geometry does not change.
 PAINT_MAX_DEPTH = 8                # most subdivision levels per triangle (Studio's brush uses 8). 0 = whole triangles only (the old behaviour)
-WALL_COLOR_DEPTH_MM = 0.4          # vertical land walls (tile seams, coast and cliff walls) take the colour on top straight down this far
+WALL_COLOR_DEPTH_MM = 0.4          # tile seam walls take the colour on top straight down this far; coast walls take it all the way down to the sea; 0 = all walls stone
                                    # (0.4 = 5 x 0.08 mm land layers), stone below, so no knife-edge of stone reaches the top. 0 = walls all stone
 
 

@@ -146,7 +146,7 @@ def _fill_defaults(v):
             ("PAINT_MAX_DEPTH", 8),                                # deepest subdivision level written (Studio's own brush goes to 8)
             ("SURFACE_WATER_MIN_WIDTH_MM", 0.0),
             ("SURFACE_WATER_FILAMENT", v["BAMBU_SEA_FILAMENT"]),   # lakes and rivers default to the sea colour
-            ("WALL_COLOR_DEPTH_MM", 0.4),                          # the top colour runs this far down vertical walls (5 x 0.08 mm land layers); 0 = off
+            ("WALL_COLOR_DEPTH_MM", 0.4),                          # the top colour runs this far down seam walls (5 x 0.08 mm land layers), all the way down coast walls; 0 = off
             ("UNMAPPED_FILAMENT", v["LAND_BASE_FILAMENT"]),        # unmapped land colour: stone
             ("BULLNOSE_ENABLED", True),
             ("HEIGHTS_FROM_LOWEST_LAND", False)):                  # heights count from sea level
