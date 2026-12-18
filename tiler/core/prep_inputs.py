@@ -91,7 +91,7 @@ _OPTIONAL = ("VERBOSE", "BORDER_JOIN_ISLANDS_MM", "BORDER_MIN_PART_MM2", "BORDER
              "ALL_VEG_EDITS", "CROPS_EDITS", "FOREST_EDITS", "ICE_SOURCE_LAYER", "ICE_SOURCE_VALUES", "ICE_SOURCE_CELLS", "ICE_EDITS",
              "WATER_SOURCE_LAYER", "WATER_WHERE", "WATER_JOIN_BY", "WATER_EDITS",
              "WATER_LINES_SOURCE", "WATER_LINES_SOURCE_LAYER", "WATER_LINES_WHERE",
-             "BOWTIE_SMALLER_SIZES", "BOWTIE_TWO_FROM_WIDTHS", "BOWTIE_TWO_INSET", "REGION", "REGION_TEMPLATE", *print_sizes.KEYS)
+             "GRID_LINES", "BOWTIE_SMALLER_SIZES", "BOWTIE_TWO_FROM_WIDTHS", "BOWTIE_TWO_INSET", "REGION", "REGION_TEMPLATE", *print_sizes.KEYS)
 _PATH_KEYS = ("BUILD_CONFIG", "INTERIM_FOLDER", "BORDER_NEIGHBOURS", "BORDER_EDITS", "LAND_SOURCE", "LAND_EDITS", "UNMAPPED_EDITS",
               "ALL_VEG_SOURCE", "ALL_VEG_EDITS", "CROPS_SOURCE", "CROPS_EDITS", "FOREST_SOURCE", "FOREST_EDITS", "ICE_EDITS",
               "WATER_EDITS")
@@ -151,6 +151,9 @@ def load_config(path, **changes):
     if C["DEM_KIND"] is not None and C["DEM_KIND"] not in dem_catalog.KINDS:
         raise SystemExit(f"config: DEM_KIND must be one of {', '.join(repr(k) for k in dem_catalog.KINDS)}")
     C["DEM_FROM_PLAN"] = C["DEM_KIND"] is not None and not C["DEM_SOURCES"]      # the DEM stage uses what Collect source DEMs picked
+    C["GRID_LINES"] = C["GRID_LINES"] or GRID_LATLON
+    if C["GRID_LINES"] not in GRID_LINES:
+        raise SystemExit(f"config: GRID_LINES must be one of {', '.join(repr(k) for k in GRID_LINES)}")
     if C["COVER_PROVIDER"] is not None and C["COVER_PROVIDER"] not in cover_catalog.PROVIDERS:
         raise SystemExit(f"config: COVER_PROVIDER must be one of {', '.join(repr(k) for k in cover_catalog.PROVIDERS)}")
     if C["COVER_YEAR"] in (None, ""):
@@ -2367,6 +2370,8 @@ def stage_water(C, force):
 
 # ---------------------------------------------------------------- stage 8: tile grid
 GRID_VERSION = "grid-v4"
+GRID_LATLON, GRID_RECTANGULAR = "latlon", "rectangular"      # GRID_LINES: along parallels and meridians, or straight along the map's x and y
+GRID_LINES = (GRID_LATLON, GRID_RECTANGULAR)
 _GRID_BUILD_KEYS = ("DUAL_W_MM", "DUAL_D_MM", "PRIME_TOWER_AUTOPLACE", "PRIME_TOWER_DEPTH_MM", "PRIME_TOWER_GAP_MM", "BASE_MM")
 _GRID_PLATE_KEYS = ("DUAL_X_MM", "PRIME_TOWER_CORNER", "TILE_SHIFT_FOR_TOWER", "TILE_SHIFT_STEP_MM", "ROTATE_FOR_BALANCE", "ROTATE_MIN_GAIN_MM",
                     "PLATE_MARGIN_MM", "BULLNOSE_ENABLED", "SIMPLIFY_MM")                 # how the tiler puts a tile on its plate
@@ -2392,6 +2397,8 @@ def plan_grid(C, create=False):
     params |= {"TOWER": tower, "BED": template_bed_size(tpl, C["BUILD"].get("BED_W_MM"), C["BUILD"].get("BED_D_MM"))}
     if exclude_tag(tpl):                                    # only then: grids for other printers stay up to date
         params["EXCLUDE"] = exclude_tag(tpl)
+    if C["GRID_LINES"] != GRID_LATLON:                      # only then: grids along parallels and meridians stay up to date
+        params["GRID_LINES"] = C["GRID_LINES"]
     own, made = border_input(C)
     return Plan(stage_signature("tile_grid", GRID_VERSION, params, own, made), out, [out.with_name("tile_grid_debug.gpkg")])
 
@@ -2406,8 +2413,8 @@ def _upright_size(g, mm):
 
 
 def stage_grid(C, force):
-    """Rows and columns of tiles along parallels and meridians, as few as the printer allows, by the same rules as the tiler
-    (layout.plate_check). A first version, to be refined by hand."""
+    """Rows and columns of tiles along parallels and meridians (or, with GRID_LINES "rectangular", straight along the map's x and y), as few as
+    the printer allows, by the same rules as the tiler (layout.plate_check). A first version, to be refined by hand."""
     if C["GRID_TILE_MARGIN_MM"] is None:
         info("Tile grid: your own file (no [tile_grid] section)")
         return
@@ -2426,12 +2433,14 @@ def stage_grid(C, force):
     cfg = load_tiler_config(C["BUILD_CONFIG"])
     problem = plate_check(cfg, load_outline(cfg, cfg.BORDER_PATH))
     reach = max(3.0, 0.25 * b["BASE_MM"]) * mm            # a bullnose edge grows about 0.21 x BASE_MM out of the border
+    latlon = C["GRID_LINES"] == GRID_LATLON
     with step("Trying grids on the plate"):
-        found = make_grid(outer_border(C), [(w * mm, d * mm) for w, d in sizes], reach, C["GRID_JOIN_BELOW_PERCENT"] / 100.0, crs, lambda cell: not problem(cell))
+        found = make_grid(outer_border(C), [(w * mm, d * mm) for w, d in sizes], reach, C["GRID_JOIN_BELOW_PERCENT"] / 100.0, crs if latlon else None,
+                          lambda cell: not problem(cell))
     if found is None:
         raise SystemExit("No grid was found whose tiles all fit the printer: lower GRID_TILE_MARGIN_MM, or check the sizes of the printer")
     cells, held, graticule = found
-    if not graticule:
+    if latlon and not graticule:
         info("  meridians and parallels make no grid here (the map lies around a pole, or where its projection ends): the lines follow the map's own x and y")
     size = [_upright_size(g, mm) for g in held]
     ids = list(range(1, len(cells) + 1))

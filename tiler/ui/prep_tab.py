@@ -6,8 +6,8 @@ import json
 
 from PySide6.QtCore import QLocale, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap, QTextCursor
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel,
-                               QLineEdit, QListWidget, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSplitter, QStackedWidget, QStyle,
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel,
+                               QLineEdit, QListWidget, QPlainTextEdit, QProgressBar, QPushButton, QRadioButton, QScrollArea, QSplitter, QStackedWidget, QStyle,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from tiler.core.print_sizes import SIZES, default_mm, on_ground
@@ -19,7 +19,7 @@ from tiler.ui.prep_process import PrepProcess
 from tiler.ui.preview import Preview
 from tiler.ui.project import FILES, STAGE_RESULTS, ProjectError
 from tiler.ui.print_settings import VECTOR_FILTER, PathField, PrintSettings
-from tiler.ui.stages import BEFORE, BY_NAME, CHOICES, STAGES, can_run, shown
+from tiler.ui.stages import BEFORE, BY_NAME, CHOICES, RADIOS, STAGES, can_run, shown
 
 RASTER_FILTER = "Rasters (*.tif *.tiff *.img *.vrt);;Packed downloads (*.zip *.tar *.gz *.tgz);;All files (*)"
 MASK_FILTER = ("Vector layers or rasters (*.gpkg *.shp *.geojson *.tif *.tiff *.img *.vrt);;Packed downloads (*.zip *.tar *.gz *.tgz);;"
@@ -91,6 +91,27 @@ class NumberField(QDoubleSpinBox):
 class ChoiceField(QComboBox):
     def wheelEvent(self, event):                                    # as above
         event.ignore()
+
+
+class RadioField(QWidget):
+    """A few choices side by side, one picked; an unknown or missing value picks the first."""
+    changed = Signal(str)
+
+    def __init__(self, choices, value):
+        super().__init__()
+        self.group, self.buttons = QButtonGroup(self), {}
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        for v, text in choices:
+            button = self.buttons[v] = QRadioButton(text)
+            self.group.addButton(button)
+            row.addWidget(button)
+            button.toggled.connect(lambda on, v=v: on and self.changed.emit(v))
+        row.addStretch(1)
+        self.buttons.get(value, self.buttons[choices[0][0]]).setChecked(True)
+
+    def value(self):
+        return next(v for v, b in self.buttons.items() if b.isChecked())
 
 
 class ClassesField(QWidget):
@@ -241,6 +262,9 @@ def make_field(setting, project, change):
         field.addItems(choices if value in choices else [str(value), *choices])
         field.setCurrentText(str(value))
         field.currentTextChanged.connect(change)
+    elif setting.kind in RADIOS:
+        field = RadioField(RADIOS[setting.kind], value)
+        field.changed.connect(change)
     else:
         field = QLineEdit(str(value or ""))
         field.textChanged.connect(lambda text: change(text.strip()))

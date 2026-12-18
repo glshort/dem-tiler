@@ -181,6 +181,7 @@ WATER_EDITS = "water_edits.gpkg"   # your own changes, like LAND_EDITS
 # Leave out this section to use a grid of your own (GRID_PATH in project.toml).
 # Output: interim/tile_grid.gpkg, interim/tile_grid_debug.gpkg (the shape and size of every tile).
 [tile_grid]
+GRID_LINES = "latlon"              # "latlon": along parallels and meridians; "rectangular": straight along the map's x and y
 GRID_TILE_MARGIN_MM = 5.0          # free space around a tile on the plate, on every side
 GRID_JOIN_BELOW_PERCENT = 10.0     # join pieces smaller than this share of a full tile to a neighbour, if that still fits; 0 = never
 

@@ -192,6 +192,21 @@ GRID_JOIN_BELOW_PERCENT = 10.0
     assert "Outermost border: out of date" in other and "Tile grid: out of date" in other
     build(c)
     assert len(list((tmp_path / "tiles").glob("*.3mf"))) == len(grid) > 1
+    # Grid layout: written out as the default it changes nothing; rectangular cells are upright rectangles of the map
+    text = prep.read_text(encoding="utf-8").replace("[tile_grid]\n", '[tile_grid]\nGRID_LINES = "latlon"\n')
+    prep.write_text(text, encoding="utf-8")
+    assert "Tile grid: up to date" in run("tiler.core.prep_inputs", prep, "--status")
+    prep.write_text(text.replace('GRID_LINES = "latlon"', 'GRID_LINES = "rectangular"'), encoding="utf-8")
+    assert "Tile grid: out of date" in run("tiler.core.prep_inputs", prep, "--status")
+    out = run("tiler.core.prep_inputs", prep, "--only", "tile_grid")
+    square = gpd.read_file(tmp_path / "interim" / "tile_grid.gpkg")
+    assert "meridians and parallels" not in out and square.union_all().contains(border.union_all())
+    island = square.geometry.iloc[-1]                     # the far-off island's own tile is cut out of its neighbours
+    assert all(g.union(island).intersection(g.envelope).equals(g.envelope) for g in square.geometry.iloc[:-1]), out
+    prep.write_text(text.replace('GRID_LINES = "latlon"', 'GRID_LINES = "diagonal"'), encoding="utf-8")
+    r = subprocess.run([sys.executable, "-m", "tiler.core.prep_inputs", str(prep), "--status"], cwd=ROOT, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
+    assert r.returncode == 1 and "GRID_LINES must be one of" in r.stderr
 
 
 def test_tile_status_without_border_or_grid(tmp_path):

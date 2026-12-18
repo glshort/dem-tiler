@@ -756,6 +756,15 @@ def test_border_and_grid_are_made_unless_given(window, prep_tab, tmp_path):
     tab.wait(tab.idle)
     assert tab.items["tile_grid"].text(1) == "Up to date" and window.errors == []
 
+    lines = tab.fields["GRID_LINES"]                                 # Grid layout: two radio buttons, the first one when not set
+    assert lines.value() == "latlon"
+    lines.buttons["rectangular"].click()
+    assert project.get("GRID_LINES", which="prep") == "rectangular"
+    tab.run("tile_grid")
+    tab.wait(tab.idle)
+    assert tab.items["tile_grid"].text(1) == "Up to date" and window.errors == []
+    assert all(g.equals(g.envelope) for g in gpd.read_file(path).geometry)
+
 
 def test_a_new_print_size_counts_at_once(window, prep_tab):
     """Not saved yet, and the stages that depend on it are out of date already; back to the old size, and they are not."""

@@ -10,7 +10,7 @@ from tiler.core.print_sizes import SIZES, is_set
 class Setting(NamedTuple):
     key: str
     label: str
-    kind: str                      # vector, vectors (one or a list), raster, rasters (a list), mask / masks (vectors or rasters), edits, text, layers, number, whole, classes or one of CHOICES
+    kind: str                      # vector, vectors (one or a list), raster, rasters (a list), mask / masks (vectors or rasters), edits, text, layers, number, whole, classes or one of CHOICES or RADIOS
     help: str = ""
     unit: str = ""
     zero: str = ""                 # what 0 means, shown instead of it
@@ -35,6 +35,7 @@ class Stage(NamedTuple):
 
 CHOICES = {"resampling": ("average", "bilinear", "cubic", "cubic_spline", "lanczos", "nearest", "med", "mode", "min", "max"),
            "dem_kind": ("automatic", "bare ground", "surface"), "cover_provider": cover_catalog.PROVIDERS, "cover_year": (cover_catalog.LATEST, *map(str, cover_catalog.ALL_YEARS))}
+RADIOS = {"grid_lines": (("latlon", "Latitude / longitude"), ("rectangular", "Rectangular"))}     # (value in the file, text); the first when not set
 
 
 def _layer(prefix):
@@ -215,10 +216,12 @@ STAGES = (
            *_size("WATER_LINES_WIDTH_M", "Width of the lines", "Rivers drawn as lines are painted this wide", "not painted"),
            *_size("WATER_LINES_MIN_LENGTH_M", "Shortest line", "Lines that are shorter, with everything connected to them, are left out", "keep all"),
            _edits("WATER"))),
-    Stage("tile_grid", "Tile grid", "A first grid: rows and columns along latitudes and longitudes, as few tiles as fit on the target printer. Move its lines "
+    Stage("tile_grid", "Tile grid", "A first grid: rows and columns, as few tiles as fit on the target printer. Move its lines "
           "in QGIS as you like: your version is kept.",
           "tile_grid.gpkg", "tile_grid_debug.gpkg",
-          (Setting("GRID_TILE_MARGIN_MM", "Margin on the plate", "number", "Free space around a tile, on every side", "mm", "none"),
+          (Setting("GRID_LINES", "Grid layout", "grid_lines", "Latitude / longitude: the lines follow parallels and meridians, so they may be curved or "
+                   "slanted on the print. Rectangular: straight lines along the map's x and y, rectangles on the print whatever the projection"),
+           Setting("GRID_TILE_MARGIN_MM", "Margin on the plate", "number", "Free space around a tile, on every side", "mm", "none"),
            Setting("GRID_JOIN_BELOW_PERCENT", "Join pieces below", "number", "Smaller pieces are joined to a neighbour where that still fits",
                    "% of a full tile", "never", maximum=100)),
           after=("outer_border",), own="GRID_PATH", meant_to_be_edited=True),
