@@ -243,3 +243,14 @@ def test_a_token_that_ran_out(tmp_path, servers):
     assert fetch.status(tmp_path / "sources", datasets[0])["state"] == "manual" and "run out" in datasets[0].files[0].by_hand
     accounts.store(EARTHDATA, *GOOD)                                # the password still works
     assert run(tmp_path, datasets) == {}
+
+def test_keychain_named(monkeypatch):
+    """What the app says it stores them in: the system's own name for it, or None when there is no keychain to use."""
+    import keyring
+    from keyring.backends import null
+    assert accounts.keychain_name().startswith("the system's keychain")              # the tests' own, in memory
+    monkeypatch.setattr(keyring, "get_keyring", lambda: null.Keyring())
+    assert accounts.keychain_name() is None
+    fake = type("WinVaultKeyring", (), {"__module__": "keyring.backends.Windows"})
+    monkeypatch.setattr(keyring, "get_keyring", lambda: fake())
+    assert accounts.keychain_name() == "Windows Credential Manager"

@@ -94,7 +94,8 @@ class LoginRow(QWidget):
         self.token_state.setText(
             {"expired": f"Stored{who}, but it ran out on {when}: make a new one" + (". Until then the login below is used." if accounts.stored(self.account) else "."),
              "soon": f"Stored{who}. It runs out on {when}: make a new one soon.",
-             "valid": f"Stored{who}" + (f", runs out on {when}." if when else ".") + " It is used before the login."}[state])
+             "valid": f"Stored{who}" + (f", runs out on {when}." if when else ".") + " It is used before the login."}[state]
+            + f" Kept, encrypted, in {accounts.keychain_name() or 'the system keychain'}.")
 
     def save_token(self):
         try:
@@ -123,7 +124,9 @@ class LoginRow(QWidget):
             self.user.setText(found[0])
         self.remove_button.setEnabled(where == "keychain")
         self.check_button.setEnabled(not self._busy and bool(found or (self.user.text() and self.password.text())))
-        self.state.setText(text or ({"keychain": "Stored in this computer's keychain.", "netrc": "Taken from your .netrc file."}.get(where)
+        self.state.setText(text or ({"keychain": f"Stored, encrypted, in {accounts.keychain_name() or 'the system keychain'}.",
+                                     "netrc": "Taken from your .netrc file. That is a plain text file, not encrypted: Save stores it in the system keychain "
+                                              "instead, and you can then take it out of .netrc."}.get(where)
                                     or ("Not stored." if accounts.valid_token(self.account)
                                         else "Not stored: without a token or a login, files that need one have to be downloaded by hand.")))
 
@@ -207,8 +210,13 @@ class AppTab(QWidget):
         page.addLayout(form)
         logins = QGroupBox("Logins")
         rows = QVBoxLayout(logins)
-        about = QLabel("Some sources need an account. With your login stored here, the stages download their files like any other. It is kept in "
-                       "this computer's own keychain, never in a project, and only ever sent to the account's own sign-in page.")
+        store = accounts.keychain_name()
+        about = QLabel("Some sources need an account. With a token or login stored here, the stages download their files like any other.\n"
+                       + (f"Tokens and passwords are stored by the operating system, encrypted, in {store}: never in a project, in the app's own "
+                          "settings or in a plain file. " if store else
+                          "This system has no keychain the app can use, so nothing can be stored here; a ~/.netrc file (plain text) still works. ")
+                       + "They are sent only over https: a password only to the account's own sign-in page, a token only to the account's own "
+                         "data servers. Neither is shown again once saved.")
         about.setWordWrap(True)
         rows.addWidget(about)
         self.logins = {}

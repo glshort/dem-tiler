@@ -133,6 +133,34 @@ def _keyring():
         return None
 
 
+KEYCHAINS = {                               # keyring's backends (module.Class) -> what the system calls them
+    "keyring.backends.Windows.WinVaultKeyring": "Windows Credential Manager",
+    "keyring.backends.macOS.Keyring": "the macOS Keychain",
+    "keyring.backends.SecretService.Keyring": "the system's Secret Service (GNOME Keyring or KWallet)",
+    "keyring.backends.kwallet.DBusKeyring": "KWallet",
+    "keyring.backends.libsecret.Keyring": "the system's Secret Service (GNOME Keyring or KWallet)",
+}
+
+
+def keychain_name():
+    """What the system's encrypted store for passwords is called, as keyring uses it; None if there is none it can use."""
+    keyring = _keyring()
+    if keyring is None:
+        return None
+    try:
+        found = keyring.get_keyring()
+    except Exception:
+        return None
+    backends = [found] + list(getattr(found, "backends", []))          # a chainer holds the real ones
+    for b in backends:
+        name = KEYCHAINS.get(f"{type(b).__module__}.{type(b).__name__}")
+        if name:
+            return name
+    if any(type(b).__module__.startswith(("keyring.backends.fail", "keyring.backends.null")) for b in backends):
+        return None
+    return f"the system's keychain ({type(found).__name__})"
+
+
 _remembered = {}
 
 
