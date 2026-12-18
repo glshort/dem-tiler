@@ -595,6 +595,27 @@ def extrude_any_poly(cfg, geom_m, minx, miny, height, z_offset):
     return extrude_local_mm(to_local_mm(cfg, geom_m, minx, miny), height, z_offset)
 
 
+SPLIT_TOUCHING_MM = 1e-6   # rings that touch at a point are pulled this far apart before extruding again
+
+
+def _extrude_solid(p, height):
+    """trimesh's extrusion of one polygon, as a closed solid. Rings that touch at a single point (two islands meeting corner to corner,
+    as coastlines traced from a raster have them) give an open, inside-out mesh, which a boolean cut silently ignores (Greenland: the
+    coast cut did nothing, and the land stood two cells out into the sea). Such a polygon is shrunk by a hair, which splits the touching
+    points, and extruded again; polygons that come out right are left exactly as they were."""
+    m = trimesh.creation.extrude_polygon(p, height=height)
+    if m.is_watertight and m.volume > 0:
+        return [m]
+    longest = max(float(np.max(np.hypot(*np.diff(np.asarray(r.coords)[:, :2], axis=0).T))) for r in (p.exterior, *p.interiors))
+    q = p.buffer(-SPLIT_TOUCHING_MM, join_style=2)
+    q = shapely.segmentize(q, longest) if longest > 0 else q          # the buffer drops points on straight lines; the caller may want them
+    parts = [g for g in getattr(q, "geoms", [q]) if isinstance(g, Polygon) and not g.is_empty and g.area > 1e-4]
+    out = [trimesh.creation.extrude_polygon(g, height=height) for g in parts]
+    if not all(o.is_watertight and o.volume > 0 for o in out):
+        warn(f"a polygon of {p.area:.1f} mm2 could not be made into a closed solid; cuts with it may go wrong")
+    return out
+
+
 def extrude_local_mm(geom_mm, height, z_offset):
     if isinstance(geom_mm, Polygon):
         polys = [geom_mm]
@@ -605,9 +626,9 @@ def extrude_local_mm(geom_mm, height, z_offset):
 
     meshes = []
     for p in polys:
-        m = trimesh.creation.extrude_polygon(p, height=height)
-        m.apply_translation([0, 0, z_offset])
-        meshes.append(m)
+        for m in _extrude_solid(p, height):
+            m.apply_translation([0, 0, z_offset])
+            meshes.append(m)
 
     if not meshes:
         return None
