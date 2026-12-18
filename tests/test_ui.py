@@ -1233,6 +1233,12 @@ def test_settings_of_the_tiler(window, generate):
     assert project.get("LAND_BASE_FILAMENT") == 5 and tab.fields["UNMAPPED_FILAMENT"].currentData() == 5 and project.get("UNMAPPED_FILAMENT") is None
     tab.fields["MARKS_ENABLED"].setChecked(True)
     assert tab.fields["MARK_FILAMENT"].isEnabled()
+    sea, lowest = tab.reference.buttons()                            # Reference altitude: one of two
+    assert [b.text() for b in (sea, lowest)] == ["Sea level", "Lowest terrain"] and sea.isChecked()
+    lowest.click()
+    assert project.get("HEIGHTS_FROM_LOWEST_LAND") is True and not sea.isChecked()
+    sea.click()
+    assert project.get("HEIGHTS_FROM_LOWEST_LAND") is False and not lowest.isChecked()
     assert not tab.fields["MOUNT_HOLE_DIAMETER_MM"].isEnabled()
     project.set("MOUNT_POINTS_PATH", "my_holes.gpkg", section="paths")
     tab._enable_colours()

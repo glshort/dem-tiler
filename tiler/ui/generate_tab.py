@@ -6,8 +6,8 @@ from typing import NamedTuple
 
 from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPixmap
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPlainTextEdit,
-                               QProgressBar, QPushButton, QScrollArea, QSplitter, QStyle, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+                               QPlainTextEdit, QProgressBar, QPushButton, QRadioButton, QScrollArea, QSplitter, QStyle, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from tiler.core.common import KEYS, LAYOUT
 from tiler.core.layout import parse_template_settings, read_template_raw
@@ -46,9 +46,11 @@ PAINTS = (
 SWITCHES = (                       # (setting, section, text, help)
     ("MARKS_ENABLED", "marks", "Number and north arrow on the back", "Set into the flat back, in a colour of their own"),
     ("BULLNOSE_ENABLED", "top_edge", "Rounded outer edge", "Grows a little out from the outermost border, also past the edge of the tile grid"),
-    ("HEIGHTS_FROM_LOWEST_LAND", "terrain", "Heights from the lowest land, not from sea level",
-     "Off: what stands above the base is the height above the sea. On: the map's lowest land sits just above the base,\n"
-     "the same for every tile, so a high inland map doesn't stand on a thick slab. The sea stays where it is."),
+)
+REFERENCE = (                      # HEIGHTS_FROM_LOWEST_LAND: (value, text, help)
+    (False, "Sea level", "What stands above the base is the height above the sea"),
+    (True, "Lowest terrain", "The map's lowest land sits just above the base, the same for every tile, so a high inland map doesn't stand\n"
+                             "on a thick slab. The sea stays where it is."),
 )
 EXTRAS = KEYS, LAYOUT                                               # in the list after the tiles, in this order
 AT_REST = {"pending", "out of date", "up to date", "needs plate fitting"}       # statuses that also say whether the preview is ready
@@ -247,6 +249,19 @@ class GenerateTab(QWidget):
             line.addWidget(self.heights_button)
             form.addRow("", line)
             self._show_heights()
+            line, self.reference = QHBoxLayout(), QButtonGroup(page)
+            lowest = bool(p.get("HEIGHTS_FROM_LOWEST_LAND"))
+            for value, text, tip in REFERENCE:
+                button = QRadioButton(text)
+                button.setToolTip(tip)
+                button.setChecked(value == lowest)
+                self.reference.addButton(button)
+                line.addWidget(button)
+                if value:                                            # checked = heights from the lowest land, like a check box of its own
+                    self.fields["HEIGHTS_FROM_LOWEST_LAND"] = button
+                    button.toggled.connect(lambda on: self._switched("HEIGHTS_FROM_LOWEST_LAND", on, "terrain"))
+            line.addStretch(1)
+            form.addRow("Reference altitude", line)
             for key, section, text, tip in SWITCHES:
                 value = p.get(key)
                 box = self.fields[key] = QCheckBox(text)
