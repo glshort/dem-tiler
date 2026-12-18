@@ -217,3 +217,11 @@ MOUNT_OVERHANG_MM = 40.0           # how far a part of a tile may stick out beyo
 # Output: interim/layout_border.gpkg.
 [layout_border]
 LAYOUT_SETBACK_MM = 5.0            # distance from the outermost border, on the print
+
+
+# ---------------------------------------------------------------- stage 12: citations and info (last)
+# A page about the map (interim/info.md): citations for every source, the colours and what they show, scale, exaggeration, and how it was made.
+# Leave out this section if you don't need it.
+[info]
+# REGION = ""                      # what the map shows, in words; omit = the project's name
+# REGION_TEMPLATE = ""             # the template the project was started from, e.g. "US states"; omit = none

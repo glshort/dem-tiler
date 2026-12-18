@@ -84,7 +84,7 @@ _OPTIONAL_STAGES = {"outer_border": ("BORDER_MARGIN_MM", "BORDER_CLOSE_GAPS_MM",
                     "forest": tuple(f"FOREST_{k}" for k in _COVER_NEEDED),
                     "ice": ("ICE_SOURCE",),
                     "water": ("WATER_SOURCE",),
-                    "info": ()}                                      # always used; its settings are all optional
+                    "info": ()}                                      # its settings are all optional: the section alone switches it on
 _OPTIONAL = ("VERBOSE", "BORDER_JOIN_ISLANDS_MM", "BORDER_MIN_PART_MM2", "BORDER_SEA_MM", "BORDER_NEIGHBOURS", "BORDER_NEIGHBOURS_WHERE", "BORDER_EDITS", "LAND_SOURCE_LAYER", "LAND_WHERE", "LAND_EDITS", "UNMAPPED_SOURCE_LAYER", "UNMAPPED_WHERE", "UNMAPPED_EASE_RATIO", "UNMAPPED_EASE_MAX_M",
              "UNMAPPED_EDITS", "DEM_RES_M", "COVER_YEAR",
              "ALL_VEG_EDITS", "CROPS_EDITS", "FOREST_EDITS", "ICE_SOURCE_LAYER", "ICE_EDITS",
@@ -135,6 +135,7 @@ def load_config(path, **changes):
             raise SystemExit(f"config: {k} must be a number above 0" + (" (or 0 = off)" if k == "UNMAPPED_EASE_RATIO" else ""))
     if 0 < C["UNMAPPED_EASE_RATIO"] < 2:
         raise SystemExit("config: UNMAPPED_EASE_RATIO must be 2 or more (or 0 = off)")
+    C["_INFO"] = True if "info" in raw else None          # Citations & Info: used when its section is there
     for k in ("BUILD_CONFIG", "INTERIM_FOLDER"):
         if not C[k]:
             raise SystemExit(f"config: {k} is not set")
@@ -2481,7 +2482,7 @@ STAGES = [Stage("print", "Print and printer", stage_print, plan_print, "PRINT_SI
           Stage("bowties", "Bow-tie connectors", stage_bowties, plan_bowties, "BOWTIE_WIDTH_MM", ("outer_border", "tile_grid")),
           Stage("mount_points", "Mounting holes", stage_mount, plan_mount, "MOUNT_EDGE_MM", ("outer_border", "tile_grid", "bowties")),
           Stage("layout_border", "Layout border", stage_layout, plan_layout, "LAYOUT_SETBACK_MM", ("outer_border",)),
-          Stage("info", "Citations & Info", stage_info, plan_info, "BUILD_CONFIG",                   # always there; last, as it tells of all the others
+          Stage("info", "Citations & Info", stage_info, plan_info, "_INFO",                          # last, as it tells of all the others
                 ("print", "outer_border", "land_mask", "unmapped", "dem_collect", "dem", "cover_collect", "all_veg", "crops", "forest", "ice", "water",
                  "tile_grid", "bowties", "mount_points", "layout_border"))]
 

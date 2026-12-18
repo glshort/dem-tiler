@@ -492,9 +492,9 @@ def states(prep):
 def test_status_changes_nothing_and_agrees_with_a_run(tmp_path):
     _, prep = make_project(tmp_path, variant="full")
     text = prep.read_text(encoding="utf-8").replace("[land_mask]", '[land_mask]\nLAND_EDITS = "land_edits.gpkg"')
-    prep.write_text(text + '[ice]\nICE_SOURCE = ""\nICE_MIN_AREA_KM2 = 0.0\n', encoding="utf-8")
+    prep.write_text(text + '[ice]\nICE_SOURCE = ""\nICE_MIN_AREA_KM2 = 0.0\n\n[info]\n', encoding="utf-8")       # info: on only with its section
     files = sorted(tmp_path.rglob("*"))
-    waiting, new, off, problem, current = (("waiting", False), ("new", False), ("off", False), ("problem", False), ("current", False))
+    waiting, new, off, problem, current =(("waiting", False), ("new", False), ("off", False), ("problem", False), ("current", False))
     assert states(prep) == {"print": new, "land_mask": new, "unmapped": waiting, "dem_collect": off, "dem": waiting, "cover_collect": off, "all_veg": off, "crops": off, "forest": off, "ice": problem, "water": off,
                             "outer_border": off, "tile_grid": off, "bowties": new, "mount_points": off, "layout_border": off, "info": waiting}
     out = run("tiler.core.prep_inputs", prep, "--status")

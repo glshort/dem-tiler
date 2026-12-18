@@ -241,7 +241,7 @@ STAGES = (
           (Setting("REGION", "Region name", "text", "What the map shows, in words, e.g. Iowa or Southeast Alaska; empty = the project's name"),
            Setting("REGION_TEMPLATE", "Made from template", "text", "The template the project was started from, e.g. US states; empty = none")),
           after=("print", "outer_border", "land_mask", "unmapped", "dem_collect", "dem", "cover_collect", "all_veg", "crops", "forest", "ice", "water",
-                 "tile_grid", "bowties", "mount_points", "layout_border"), optional=False),
+                 "tile_grid", "bowties", "mount_points", "layout_border")),
 )
 BY_NAME = {s.name: s for s in STAGES}
 BEFORE = {}                        # {stage: every stage that has to be ready first, directly or through another one}
