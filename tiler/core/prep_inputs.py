@@ -85,9 +85,9 @@ _OPTIONAL_STAGES = {"outer_border": ("BORDER_MARGIN_MM", "BORDER_CLOSE_GAPS_MM",
                     "ice": ("ICE_SOURCE",),
                     "water": ("WATER_SOURCE",),
                     "info": ()}                                      # its settings are all optional: the section alone switches it on
-_OPTIONAL = ("VERBOSE", "BORDER_JOIN_ISLANDS_MM", "BORDER_MIN_PART_MM2", "BORDER_SEA_MM", "BORDER_NEIGHBOURS", "BORDER_NEIGHBOURS_WHERE", "BORDER_EDITS", "LAND_SOURCE_LAYER", "LAND_WHERE", "LAND_EDITS", "UNMAPPED_SOURCE_LAYER", "UNMAPPED_WHERE", "UNMAPPED_EASE_RATIO", "UNMAPPED_EASE_MAX_M",
+_OPTIONAL = ("VERBOSE", "BORDER_JOIN_ISLANDS_MM", "BORDER_MIN_PART_MM2", "BORDER_SEA_MM", "BORDER_NEIGHBOURS", "BORDER_NEIGHBOURS_WHERE", "BORDER_EDITS", "LAND_SOURCE_LAYER", "LAND_SOURCE_VALUES", "LAND_WHERE", "LAND_EDITS", "UNMAPPED_SOURCE_LAYER", "UNMAPPED_WHERE", "UNMAPPED_EASE_RATIO", "UNMAPPED_EASE_MAX_M",
              "UNMAPPED_EDITS", "DEM_RES_M", "COVER_YEAR",
-             "ALL_VEG_EDITS", "CROPS_EDITS", "FOREST_EDITS", "ICE_SOURCE_LAYER", "ICE_EDITS",
+             "ALL_VEG_EDITS", "CROPS_EDITS", "FOREST_EDITS", "ICE_SOURCE_LAYER", "ICE_SOURCE_VALUES", "ICE_EDITS",
              "WATER_SOURCE_LAYER", "WATER_WHERE", "WATER_JOIN_BY", "WATER_EDITS",
              "WATER_LINES_SOURCE", "WATER_LINES_SOURCE_LAYER", "WATER_LINES_WHERE",
              "BOWTIE_SMALLER_SIZES", "BOWTIE_TWO_FROM_WIDTHS", "BOWTIE_TWO_INSET", "REGION", "REGION_TEMPLATE", *print_sizes.KEYS)
@@ -700,6 +700,131 @@ def read_lines(path, crs, layer=None, where=None, touching=None):
     return np.concatenate(kept)
 
 
+def is_raster(path):
+    """A raster source rather than polygons: a raster file (also one inside a packed file), a packed file of rasters, or a folder of tiles."""
+    p = Path(path)
+    packed, inner = sources.split(p)
+    if packed is not None and inner:
+        p = Path(inner)
+    elif packed is not None:
+        names = _packed_names(packed)
+        return any(Path(n).suffix.lower() in sources.RASTERS for n in names) and not any(Path(n).suffix.lower() in sources.VECTORS for n in names)
+    if p.is_dir():
+        found = {f.suffix.lower() for f in p.rglob("*") if f.is_file()}
+        return bool(found & sources.RASTERS) and not found & sources.VECTORS
+    return p.suffix.lower() in sources.RASTERS
+
+
+def _packed_names(packed):
+    import tarfile
+    import zipfile
+    try:
+        if zipfile.is_zipfile(packed):
+            with zipfile.ZipFile(packed) as z:
+                return z.namelist()
+        with tarfile.open(packed) as t:
+            return t.getnames()
+    except (OSError, tarfile.TarError):
+        return []                                         # not there yet, or damaged: the stage says so when it opens it
+
+
+def raster_values(C, key):
+    """The cell values of a raster source that count (KEY_VALUES); stops if they aren't set."""
+    v = C[f"{key}_VALUES"]
+    if not isinstance(v, list) or not v or not all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in v):
+        raise SystemExit(f"config: {key} is a raster: set {key}_VALUES to the cell values that count, e.g. [1]")
+    return sorted(set(v))
+
+
+RASTER_CELLS_ACROSS = 2000         # the outermost border's first look at a raster: about this many cells along its longer side
+
+
+def raster_box(C, paths):
+    """Bounding box (map CRS) of raster sources, from their files."""
+    boxes = []
+    for p in paths:
+        for f in files_in(p, lambda x: unpack(C, x), None if sources.split(p)[0] else listed(C, p)):
+            with rasterio.open(f) as src:
+                boxes.append(transform_bounds(src.crs, C["RIO_CRS"], *src.bounds, densify_pts=51))
+    if not boxes:
+        raise SystemExit(f"no rasters in {', '.join(map(str, paths))}")
+    b = np.array(boxes)
+    return b[:, 0].min(), b[:, 1].min(), b[:, 2].max(), b[:, 3].max()
+
+
+def mask_cell(C):
+    """Cell a raster source is traced on in the stages after the border: half the DEM's, so its edge sits finer than the terrain's."""
+    return C["DEM_RES_M"] / 2.0 if C["DEM_RES_M"] else None          # None: no border yet
+
+
+def read_raster_union(C, paths, values, cell, box, doing="Reading the raster"):
+    """Where raster sources hold one of `values`, as polygons: averaged onto a grid of `cell` m (never finer than the rasters' own cells)
+    over `box` (x0, y0, x1, y1 in the map's CRS), a cell counting when at least half of it does, traced along cell edges, then the steps
+    evened out by half a cell. paths: files, folders of tiles or packed files; where several overlap, a cell counts if it does in any.
+    Returns (geometry, number of polygons)."""
+    layers = dem_layers(paths, box, C["RIO_CRS"], -1.0, info, lambda f: unpack(C, f), heights=False, listed=lambda folder: listed(C, folder))
+    own = []
+    for layer in layers:
+        with rasterio.open(layer.path) as src:
+            own.append(dem_sources_metres(src))
+    cell = max(cell, min(own))
+    x0, y0, x1, y1 = box
+    x0, y0 = math.floor(x0 / cell) * cell, math.floor(y0 / cell) * cell
+    W, H = max(1, math.ceil((x1 - x0) / cell)), max(1, math.ceil((y1 - y0) / cell))
+    transform = from_origin(x0, y0 + H * cell, cell, cell)
+    share, found = np.zeros((H, W), dtype=np.float32), set()
+    windows = list(_windows(W, H, 1024))
+    for layer in layers:
+        _read_cover(C, None, layer, cell, values, transform, windows, share, found, len(layers) > 1, doing)
+    if not found:
+        warn(f"none of the values {', '.join(f'{v:g}' for v in values)} is in {', '.join(l.label for l in layers)} on this map")
+    mask = share >= 0.5
+    del share
+    polys = [shapely.geometry.shape(g) for g, _ in shapes(mask.astype(np.uint8), mask=mask, transform=transform, connectivity=4)]
+    if not polys:
+        return Polygon(), 0
+    even = shapely.make_valid(shapely.simplify(np.asarray(polys, dtype=object), cell / 2, preserve_topology=True))
+    return polys_only(union_in_blocks(even)), len(polys)
+
+
+def dem_sources_metres(src):
+    """A raster's cell size in metres, roughly (as dem_sources counts it)."""
+    return max(src.res) * (111_320.0 if src.crs.is_geographic else src.crs.linear_units_factor[1])
+
+
+def read_source(C, key, cell, box, where=None, **vector):
+    """The polygons of a source setting (one file or a list), rasters and vector files alike: rasters with KEY_VALUES, traced on `cell` m over
+    `box`; vector files with read_union and `vector` (layer, touching, ...). Returns (geometry, number of features or polygons)."""
+    files = water_sources(C, key)
+    rasters, vectors = [p for p in files if is_raster(p)], [p for p in files if not is_raster(p)]
+    found, n = [], 0
+    if rasters:
+        g, k = read_raster_union(C, rasters, raster_values(C, key), cell, box, f"Reading {', '.join(Path(p).name for p in rasters)}")
+        found.append(g)
+        n += k
+    if vectors:
+        shared = sources.shared_folder(C["_PROJECT"])
+        local = [sources.local(p, unpacked(C), info=info, shared=shared) for p in vectors]
+        g, k = read_union(local if len(local) > 1 else local[0], C["CRS"], where=where, **vector)
+        found.append(g)
+        n += k
+    return (found[0] if len(found) == 1 else polys_only(shapely.union_all(found))), n
+
+
+def source_params(C, key, cell=None):
+    """For a signature: KEY_VALUES and the cell, only when the source has rasters, so the results of vector sources stay up to date."""
+    if not any(is_raster(p) for p in water_sources(C, key)):
+        return {}
+    if C.get(where := key.replace("_SOURCE", "_WHERE")):
+        raise SystemExit(f"config: {where} filters attributes, and {key} is a raster: leave it empty (its cells are picked with {key}_VALUES)")
+    return {f"{key}_VALUES": raster_values(C, key), **({f"{key}_cell_m": round(cell, 3)} if cell else {})}
+
+
+def source_files(C, key):
+    """The raw files of a source setting, for a signature: of a folder of tiles only those on the project's list."""
+    return [f for p in water_sources(C, key) for f in (raster_files(C, [p]) if is_raster(p) and Path(p).is_dir() else [p])]
+
+
 def connected(geoms):
     """For every geometry the number of the group it belongs to: those that touch, directly or through others."""
     group = list(range(len(geoms)))
@@ -909,6 +1034,24 @@ def read_neighbours(C, land, reach):
     return polys_only(shapely.union_all(found)) if found else Polygon()
 
 
+def border_land_from_raster(C, scale_of):
+    """The land for the outermost border from a raster: a first look at the whole raster (RASTER_CELLS_ACROSS cells), which gives the scale;
+    then, where the border is the land's own outline, the land again on the cells the stages after it use."""
+    values, paths = raster_values(C, "LAND_SOURCE"), [C["LAND_SOURCE"]]
+    with step("Reading the land raster, a first look"):
+        x0, y0, x1, y1 = raster_box(C, paths)
+        rough = max(x1 - x0, y1 - y0) / RASTER_CELLS_ACROSS
+        land, _ = read_raster_union(C, paths, values, rough, (x0, y0, x1, y1), "Reading the land raster")
+    if land.is_empty or C["BORDER_MARGIN_MM"]:
+        return land                                       # a border off the coast is smooth on the scale of millimetres: the first look will do
+    cell = cell_size_m(scale_of(land), C["NOZZLE_MM"], C["CELL_NOZZLE_RATIO"]) / 2
+    if cell >= rough * 0.9:
+        return land
+    with step("Reading the land raster"):
+        b = land.buffer(2 * rough).bounds
+        return read_raster_union(C, paths, values, cell, b, "Reading the land raster")[0]
+
+
 def plan_border(C, create=False):
     out = Path(C["INTERIM_FOLDER"]) / "outer_border.gpkg"
     need_own_path(C, "BORDER_PATH", out, "outer_border")
@@ -925,7 +1068,8 @@ def plan_border(C, create=False):
     params |= {k: C[k] for k in extra if C[k] and not C["BORDER_MARGIN_MM"]}          # only when used: borders made before these came stay up to date
     if C["BORDER_MIN_PART_MM2"] and not C["BORDER_MARGIN_MM"] and not sea_strip_mm(C):
         params["small_parts"] = "at-the-final-scale"      # see stage_border; a strip of sea did this all along
-    raw = [C["LAND_SOURCE"]]
+    raw = source_files(C, "LAND_SOURCE")
+    params |= source_params(C, "LAND_SOURCE")
     if sea_strip_mm(C):
         if not C["FIXED_SCALE"] and C["PRINT_SIZE_MM"] <= 2 * C["BORDER_SEA_MM"]:
             raise SystemExit("config: PRINT_SIZE_MM must be more than twice BORDER_SEA_MM")
@@ -948,10 +1092,6 @@ def stage_border(C, force):
         return
     out, (dbg,), crs = plan.out, plan.others, C["CRS"]
     info(f"Outermost border around the land in {os.path.basename(C['LAND_SOURCE'])}")
-    with step("Reading and dissolving the land polygons"):
-        land, _ = read_union(source_path(C, "LAND_SOURCE"), crs, C["LAND_SOURCE_LAYER"], C["LAND_WHERE"])
-    if land.is_empty:
-        raise SystemExit(f"there are no polygons in {C['LAND_SOURCE']}" + (" that match LAND_WHERE" if C["LAND_WHERE"] else ""))
 
     def scale_of(g):
         if C["FIXED_SCALE"]:
@@ -959,6 +1099,14 @@ def stage_border(C, force):
         x0, y0, x1, y1 = g.bounds
         real = {"long": max(x1 - x0, y1 - y0), "width": x1 - x0, "height": y1 - y0}[C["PRINT_SIZE_AXIS"]]
         return real * 1000.0 / (C["PRINT_SIZE_MM"] - 2 * C["BORDER_MARGIN_MM"])
+    if is_raster(C["LAND_SOURCE"]):
+        land = border_land_from_raster(C, scale_of)
+    else:
+        with step("Reading and dissolving the land polygons"):
+            land, _ = read_union(source_path(C, "LAND_SOURCE"), crs, C["LAND_SOURCE_LAYER"], C["LAND_WHERE"])
+    if land.is_empty:
+        raise SystemExit(f"there are no polygons in {C['LAND_SOURCE']}" + (" that match LAND_WHERE" if C["LAND_WHERE"] else "")
+                         + (" with LAND_SOURCE_VALUES" if is_raster(C["LAND_SOURCE"]) else ""))
     with step("Drawing the outline"):
         scale = scale_of(land)
         if C["BORDER_MARGIN_MM"] == 0:                     # the land's own outline (a state, a country without a coast): all of it, as it is
@@ -1028,8 +1176,9 @@ def plan_land_mask(C, create=False):
     own, made = border_input(C)
     params = {k: C[k] for k in ("LAND_SOURCE_LAYER", "LAND_MIN_ISLAND_KM2", "LAND_FILL_HOLES_KM2", "LAND_CLIP_PAD_KM", "CRS_WKT")} | _land_where(C)
     params["edits"] = edits_id(C, "LAND_EDITS", create)
+    params |= source_params(C, "LAND_SOURCE", mask_cell(C))
     folder = Path(C["INTERIM_FOLDER"])
-    return Plan(stage_signature("land_mask", LAND_VERSION, params, [C["LAND_SOURCE"], *own], made),
+    return Plan(stage_signature("land_mask", LAND_VERSION, params, [*source_files(C, "LAND_SOURCE"), *own], made),
                 folder / "land_mask.gpkg", [folder / "land_mask_debug.gpkg"])
 
 
@@ -1040,10 +1189,10 @@ def stage_land_mask(C, force):
     out, (dbg,) = plan.out, plan.others
     info(f"Land mask from {os.path.basename(C['LAND_SOURCE'])}")
     crs = C["CRS"]
+    aoi = outer_border(C).buffer(C["LAND_CLIP_PAD_KM"] * 1000.0, join_style=2)
     with step("Reading and dissolving the land polygons"):
-        land, n_src = read_union(source_path(C, "LAND_SOURCE"), crs, C["LAND_SOURCE_LAYER"], C["LAND_WHERE"])
+        land, n_src = read_source(C, "LAND_SOURCE", mask_cell(C), aoi.bounds, C["LAND_WHERE"], layer=C["LAND_SOURCE_LAYER"])
     with step("Clipping to the outermost border"):
-        aoi = outer_border(C).buffer(C["LAND_CLIP_PAD_KM"] * 1000.0, join_style=2)
         clipped = [p for p in shapely.get_parts(polys_only(shapely.difference(land, aoi))) if not p.is_empty]
         land = polys_only(shapely.intersection(land, aoi))
     parts = [p for p in shapely.get_parts(land) if not p.is_empty]
@@ -1805,14 +1954,15 @@ def cover_raster(C, pre, path, force):
     return out, transform
 
 
-def _read_cover(C, pre, layer, res, classes, transform, windows, out, found, several):
-    """The share of the wanted classes of one group of tiles, into `out` (the higher where it has some already)."""
+def _read_cover(C, pre, layer, res, classes, transform, windows, out, found, several, doing="Reading land cover"):
+    """The share of the wanted classes of one group of tiles, into `out` (the higher where it has some already).
+    pre: the section's prefix, for the warning about coarse cells; None = no warning."""
     src_path, keep = layer.path, layer.memory               # noqa: F841 (keeps the virtual raster alive)
     files = PerThread(lambda: rasterio.open(src_path))
     with rasterio.open(src_path) as src:
         if src.crs is None:
             raise SystemExit(f"{src_path} has no CRS")
-        if src.crs.is_projected and src.crs.linear_units in ("metre", "meter") and max(src.res) > res * 1.05:
+        if pre and src.crs.is_projected and src.crs.linear_units in ("metre", "meter") and max(src.res) > res * 1.05:
             warn(f"{layer.label} has {max(src.res):g} m cells, coarser than {pre}_RES_M = {res:g}")
         cells = (1024 * res / max(src.res)) ** 2 if src.crs.is_projected else 1e8           # of the source in a window, about 10 bytes each
     threads = max(1, min(THREADS, int(2e9 / (10 * cells))))
@@ -1840,7 +1990,7 @@ def _read_cover(C, pre, layer, res, classes, transform, windows, out, found, sev
 
     with files:
         for i, (win, (part, there)) in enumerate(zip(windows, in_threads(read, windows, threads)), 1):
-            chunk_progress(i, len(windows), "Reading land cover" + (f", {layer.label}" if several else ""))
+            chunk_progress(i, len(windows), doing + (f", {layer.label}" if several else ""))
             found.update(there)
             if part is not None:
                 rows, cols = slice(win.row_off, win.row_off + win.height), slice(win.col_off, win.col_off + win.width)
@@ -1973,7 +2123,8 @@ def plan_ice(C, create=False):
     params.update(_extra_sizes(C, "ice"), edits=edits_id(C, "ICE_EDITS", create))
     if C["ICE_MIN_AREA_KM2"]:                             # only then: glaciers kept whole (0) stay up to date
         params["small_ice_in_groups_m"] = round(ice_gap_m(C), 3)
-    return Plan(stage_signature("ice", ICE_VERSION, params, [*water_sources(C, "ICE_SOURCE"), *own], [land_path, *made]),
+    params |= source_params(C, "ICE_SOURCE", mask_cell(C))
+    return Plan(stage_signature("ice", ICE_VERSION, params, [*source_files(C, "ICE_SOURCE"), *own], [land_path, *made]),
                 folder / "ice_mask.gpkg", [folder / "ice_mask_debug.gpkg"])
 
 
@@ -2003,12 +2154,12 @@ def stage_ice(C, force):
         return
     out, (dbg,), crs = plan.out, plan.others, C["CRS"]
     land_path = out.with_name("land_mask.gpkg")
-    files, shared = water_sources(C, "ICE_SOURCE"), sources.shared_folder(C["_PROJECT"])
+    files = water_sources(C, "ICE_SOURCE")
     info(f"Glaciers from {' and '.join(os.path.basename(p) for p in files)}")
     info(size_note(C, "ICE_CLOSE_GAPS_M", "ICE_MIN_AREA_KM2"))
     with step("Reading and dissolving the glaciers"):
-        ice, n_src = read_union([sources.local(p, unpacked(C), info=info, shared=shared) for p in files], crs, C["ICE_SOURCE_LAYER"],
-                                touching=outer_border(C), in_blocks=True)
+        ice, n_src = read_source(C, "ICE_SOURCE", mask_cell(C), outer_border(C).bounds, layer=C["ICE_SOURCE_LAYER"], touching=outer_border(C),
+                                 in_blocks=True)
     parts = [p for p in shapely.get_parts(ice) if not p.is_empty]
     if not parts:
         warn("no glaciers on this map: check ICE_SOURCE")

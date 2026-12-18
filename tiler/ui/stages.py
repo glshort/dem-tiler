@@ -10,7 +10,7 @@ from tiler.core.print_sizes import SIZES, is_set
 class Setting(NamedTuple):
     key: str
     label: str
-    kind: str                      # vector, vectors (one or a list), raster, rasters (a list), edits, text, layers, number, whole, classes or one of CHOICES
+    kind: str                      # vector, vectors (one or a list), raster, rasters (a list), mask / masks (vectors or rasters), edits, text, layers, number, whole, classes or one of CHOICES
     help: str = ""
     unit: str = ""
     zero: str = ""                 # what 0 means, shown instead of it
@@ -44,6 +44,11 @@ def _layer(prefix):
 
 def _where(prefix, example=""):
     return Setting(f"{prefix}_WHERE", "Filter", "text", example or "SQL filter on the attributes, e.g. kind IN ('Lake', 'River'); empty = everything")
+
+
+def _values(prefix, what, example):
+    return Setting(f"{prefix}_SOURCE_VALUES", "Raster values", "classes", f"Only for a raster: the cell values that are {what}, separated by commas, "
+                   f"{example}. A cell of the map counts when at least half of it has one. Traced on cells half the DEM's")
 
 
 def _edits(prefix, more=""):
@@ -123,7 +128,9 @@ STAGES = (
            _edits("BORDER")), after=("print",), own="BORDER_PATH", meant_to_be_edited=True),
     Stage("land_mask", "Land mask", "What is land and what is sea: the land polygons, clipped to the outermost border.",
           "land_mask.gpkg", "land_mask_debug.gpkg",
-          (Setting("LAND_SOURCE", "Land polygons", "vector", "A coastline file, or the area itself for a map without a coast"),
+          (Setting("LAND_SOURCE", "Land", "mask", "Polygons: a coastline file, or the area itself for a map without a coast. Or a raster (a file, or a "
+                   "folder of its tiles) whose cells say what is land: then set Raster values"),
+           _values("LAND", "land", "e.g. 0 in an ocean mask whose ocean is 1"),
            _layer("LAND"), _where("LAND", "SQL filter on the attributes, e.g. STUSPS = 'IA' for one state of a national file; empty = everything"),
            Setting("LAND_MIN_ISLAND_KM2", "Smallest island", "number", "Smaller islands are dropped", "km²", "keep all"),
            Setting("LAND_FILL_HOLES_KM2", "Fill holes below", "number", "Smaller holes (lagoons, lakes) are filled", "km²", "none"),
@@ -177,7 +184,9 @@ STAGES = (
           "forest_mask.gpkg", "forest_mask_debug.gpkg", _cover("FOREST"), after=("outer_border", "land_mask", "cover_collect")),
     Stage("ice", "Glaciers", "Glacier outlines, clipped to the land mask.",
           "ice_mask.gpkg", "ice_mask_debug.gpkg",
-          (Setting("ICE_SOURCE", "Glacier polygons", "vectors", "Several files count as one"),
+          (Setting("ICE_SOURCE", "Glaciers", "masks", "Glacier polygons, or a raster (a file, or a folder of its tiles) whose cells say what is ice: "
+                   "then set Raster values. Several count as one"),
+           _values("ICE", "ice", "e.g. 1 in an ice mask"),
            _layer("ICE"),
            *_size("ICE_CLOSE_GAPS_M", "Close gaps", "Glaciers are joined across gaps up to twice this wide", "none, the outlines stay exact"),
            *_size("ICE_MIN_AREA_KM2", "Smallest glacier", "Smaller ones are dropped; glaciers less than the thinnest printed line apart count as one, "

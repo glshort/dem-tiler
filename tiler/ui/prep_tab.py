@@ -22,6 +22,8 @@ from tiler.ui.print_settings import VECTOR_FILTER, PathField, PrintSettings
 from tiler.ui.stages import BEFORE, BY_NAME, CHOICES, STAGES, can_run, shown
 
 RASTER_FILTER = "Rasters (*.tif *.tiff *.img *.vrt);;Packed downloads (*.zip *.tar *.gz *.tgz);;All files (*)"
+MASK_FILTER = ("Vector layers or rasters (*.gpkg *.shp *.geojson *.tif *.tiff *.img *.vrt);;Packed downloads (*.zip *.tar *.gz *.tgz);;"
+               "All files (*)")
 COLOURS = {"current": "#2e9e4f", "outdated": "#e0a100", "new": "#e0a100", "waiting": "#e0a100", "problem": "#d03a3a", "running": "#2f7fd6"}
 NOT_SAVED_YET = ("PRINT_SIZE_MM", "PRINT_SIZE_AXIS")                 # these count for the states as they are in the window, saved or not
 
@@ -212,8 +214,8 @@ def make_field(setting, project, change):
         whole = setting.kind == "whole"
         optional = setting.key == "DEM_RES_M"                       # 0 means "not set" here
         field.valueChanged.connect(lambda v: change("" if optional and not v else int(v) if whole else v))
-    elif setting.kind in ("vector", "raster", "edits"):
-        field = PathField(setting.label, RASTER_FILTER if setting.kind == "raster" else VECTOR_FILTER,
+    elif setting.kind in ("vector", "raster", "mask", "edits"):
+        field = PathField(setting.label, {"raster": RASTER_FILTER, "mask": MASK_FILTER}.get(setting.kind, VECTOR_FILTER),
                           "made by the first run" if setting.kind == "edits" else "not found",
                           start=None if setting.kind == "edits" else sources_start(project))
         field.show_setting(project, value)
@@ -221,8 +223,8 @@ def make_field(setting, project, change):
     elif setting.kind == "rasters":
         field = FileListField(setting.label, RASTER_FILTER, project, value)
         field.changed.connect(change)
-    elif setting.kind == "vectors":                                 # a list in the file only if there are several
-        field = FileListField(setting.label, VECTOR_FILTER, project, value if isinstance(value, list) else [value] if value else [])
+    elif setting.kind in ("vectors", "masks"):                      # a list in the file only if there are several
+        field = FileListField(setting.label, MASK_FILTER if setting.kind == "masks" else VECTOR_FILTER, project, value if isinstance(value, list) else [value] if value else [])
         field.changed.connect(lambda paths: change(paths if len(paths) > 1 else paths[0] if paths else ""))
     elif setting.kind == "classes":
         field = ClassesField(value)
