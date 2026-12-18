@@ -405,7 +405,15 @@ class MapView(QGraphicsView):
         now = self.transform().m11()
         factor = min(max(now * 1.25 ** steps, whole / 2), whole * 200) / now
         self.fitted = False
+        # what is under the cursor stays there (Qt's AnchorUnderMouse takes the last mouse move, which without tracking is the last drag)
+        at = event.position()
+        held = self.mapToScene(at.toPoint())
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.NoAnchor)
         self.scale(factor, factor)
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+        off = self.mapFromScene(held) - at.toPoint()
+        self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() + off.x())
+        self.verticalScrollBar().setValue(self.verticalScrollBar().value() + off.y())
 
     def mousePressEvent(self, event):
         self.fitted, self._grip = False, event.position()

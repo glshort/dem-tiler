@@ -13,8 +13,8 @@ import geopandas as gpd
 import numpy as np
 import pytest
 import shapely
-from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QSettings, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QImage, QMouseEvent, QPainter, QPen
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, QSettings, Qt, QTimer, Signal
+from PySide6.QtGui import QBrush, QColor, QImage, QMouseEvent, QPainter, QPen, QWheelEvent
 from PySide6.QtWidgets import QApplication, QGraphicsScene
 from shapely import affinity
 from shapely.geometry import Point
@@ -935,6 +935,20 @@ def test_preview_is_dragged_by_whole_pixels(app, monkeypatch):
         return values[-1] - values[0], {b - a for a, b in zip(values, values[1:])}
     assert drag(1.0) == (29, {0, 1}) and drag(2.0) == (29, {0, 1})
     assert drag(1.5) == (28, {0, 2}) and drag(1.25) == (28, {0, 4})
+
+
+def test_preview_zooms_around_the_cursor(app):
+    """The wheel zooms in and out around what is under the cursor, wherever the mouse last moved."""
+    view = preview.MapView()
+    view.resize(400, 300)
+    view.extent = QRectF(0, 0, 1_000, 1_000)
+    view.fit()
+    for at, steps in ((QPointF(300, 80), 1), (QPointF(60, 250), 2), (QPointF(350, 200), -1)):
+        held = view.mapToScene(at.toPoint())
+        view.wheelEvent(QWheelEvent(at, at, QPoint(), QPoint(0, 120 * steps), Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+                                    Qt.ScrollPhase.NoScrollPhase, False))
+        after = view.mapToScene(at.toPoint())
+        assert abs(after.x() - held.x()) < 2 / view.transform().m11() + 1e-9 and abs(after.y() - held.y()) < 2 / view.transform().m11() + 1e-9
 
 
 def test_preview_follows_a_run(window, prep_tab):
