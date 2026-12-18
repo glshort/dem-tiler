@@ -1964,8 +1964,26 @@ def plan_ice(C, create=False):
     own, made = border_input(C)
     params = {k: C[k] for k in ("ICE_SOURCE_LAYER", "ICE_MIN_AREA_KM2", "CRS_WKT")}
     params.update(_extra_sizes(C, "ice"), edits=edits_id(C, "ICE_EDITS", create))
+    if C["ICE_MIN_AREA_KM2"]:                             # only then: glaciers kept whole (0) stay up to date
+        params["small_ice_in_groups_m"] = round(ice_gap_m(C), 3)
     return Plan(stage_signature("ice", ICE_VERSION, params, [*water_sources(C, "ICE_SOURCE"), *own], [land_path, *made]),
                 folder / "ice_mask.gpkg", [folder / "ice_mask_debug.gpkg"])
+
+
+def ice_gap_m(C):
+    """Glaciers closer together than this count as one for the smallest size: the thinnest line that prints, on the ground."""
+    return print_sizes.THIN_PER_NOZZLE * C["NOZZLE_MM"] * C["SCALE"] / 1000.0
+
+
+def ice_groups(C, parts, min_area):
+    """Which glaciers to keep: those in a group of at least min_area (m2), a group being glaciers less than ice_gap_m apart. Too small one by
+    one, a field of small cirque glaciers still shows as a whole. Their outlines stay as they are: nothing is joined."""
+    groups = np.asarray(buffer_parts(parts, ice_gap_m(C) / 2, quad_segs=2), dtype=object)
+    inside, group = shapely.STRtree(groups).query(shapely.point_on_surface(np.asarray(parts, dtype=object)), predicate="within")
+    of = np.full(len(parts), -1)
+    of[inside] = group
+    area = np.bincount(of[of >= 0], weights=shapely.area(np.asarray(parts, dtype=object))[of >= 0], minlength=len(groups))
+    return np.array([o < 0 or area[o] >= min_area for o in of])                     # one not found (never seen): kept
 
 
 def stage_ice(C, force):
@@ -1991,7 +2009,8 @@ def stage_ice(C, force):
         with step("Closing gaps"):
             parts = close_parts(parts, C["ICE_CLOSE_GAPS_M"])
     min_area = C["ICE_MIN_AREA_KM2"] * 1e6                # judged before clipping: a glacier cut by the coast is still a big glacier
-    kept, dropped = [p for p in parts if p.area >= min_area], [p for p in parts if p.area < min_area]
+    big = ice_groups(C, parts, min_area) if min_area and parts else np.ones(len(parts), bool)
+    kept, dropped = [p for p, b in zip(parts, big) if b], [p for p, b in zip(parts, big) if not b]
     with step("Clipping to the land mask"):
         land = polys_only(gpd.read_file(land_path).to_crs(crs).geometry.union_all())
         whole = MultiPolygon(kept)                        # pieces of a union: they don't overlap
@@ -2008,7 +2027,8 @@ def stage_ice(C, force):
                            "edits_added": parts_gdf(shapely.get_parts(added), crs),
                            "edits_removed": parts_gdf(shapely.get_parts(removed), crs)}, crs)
     info(f"  {n_src:,} glaciers -> {len(final):,} polygons, {ice.area / 1e6:,.0f} km2; left out {off_land.area / 1e6:,.1f} km2 outside the land mask"
-         + (f"; dropped {len(dropped):,} smaller than {C['ICE_MIN_AREA_KM2']:g} km2 ({sum(p.area for p in dropped) / 1e6:,.1f} km2)" if dropped else "")
+         + (f"; dropped {len(dropped):,} smaller than {C['ICE_MIN_AREA_KM2']:g} km2 together with the glaciers less than {ice_gap_m(C):,.0f} m from them "
+            f"({sum(p.area for p in dropped) / 1e6:,.1f} km2)" if dropped else "")
          + edits_note(added, removed))
     stage_done(C, "ice", plan)
 

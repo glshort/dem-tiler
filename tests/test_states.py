@@ -68,6 +68,18 @@ def test_alaska_and_hawaii(tmp_path):
     assert C["LAND_SOURCE"] == str(tmp_path / "sources" / us_states.DNR) and not C["LAND_WHERE"]
     assert C["ICE_SOURCE"] == str(tmp_path / "sources" / us_states.ALASKA_ICE) and C["UNMAPPED_SOURCE"] is None
     assert fetch.not_there(ak.folder, C["LAND_SOURCE"]) and "service: https://arcgis.dnr.alaska.gov" in (ak.folder / "SOURCES.md").read_text(encoding="utf-8")
+    assert C["WATER_SOURCE"] == str(tmp_path / "sources" / us_states.HYDRO_3DHP) and C["WATER_SOURCE_LAYER"] == "hydro_3dhp_all_waterbody"
+    assert "water/nhd/" not in (ak.folder / "SOURCES.md").read_text(encoding="utf-8")
+
+
+def test_small_glaciers_are_judged_in_groups():
+    """Two specks closer than the thinnest line count as one and stay; a speck alone goes; a big glacier stays."""
+    from tiler.core.prep_inputs import ice_gap_m, ice_groups
+    C = {"NOZZLE_MM": 0.4, "SCALE": 4000.0}                              # the thinnest line, 0.25 mm, is 1 m here
+    assert ice_gap_m(C) == pytest.approx(1.0)
+    pair, alone, big = [box(0, 0, 1, 1), box(1.8, 0, 2.8, 1)], box(10, 0, 11, 1), box(20, 0, 22, 2)
+    assert ice_groups(C, [*pair, alone, big], 1.5).tolist() == [True, True, False, True]
+    assert ice_groups(C, [box(0, 0, 1, 1), box(2.2, 0, 3.2, 1)], 1.5).tolist() == [False, False]   # 1.2 m apart: each alone
 
 
 def test_land_around_the_state(tmp_path):

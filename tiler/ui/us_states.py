@@ -103,6 +103,19 @@ DNR_ENTRY = f"""## {DNR}
 - about: {DNR_BYTES}
 """
 
+# Alaska alone: lakes and rivers from 3DHP, NHD's successor, drawn from the IfSAR heights (with other states NHD: the attributes differ)
+HYDRO_3DHP = "water/3dhp/3dhp_all_Alaska_20260112_GPKG.zip"
+HYDRO_3DHP_BYTES = 3_399_862_311
+HYDRO_3DHP_ENTRY = f"""## {HYDRO_3DHP}
+- url: https://prd-tnm.s3.amazonaws.com/StagedProducts/Hydrography/3DHP/Annual/GPKG/3dhp_all_GPKG_FY26_Alaska_20260112/3dhp_all_Alaska_20260112_GPKG.zip
+- page: https://www.usgs.gov/3d-hydrography-program
+- what: USGS 3D Hydrography Program (3DHP), Alaska, release 2026-01-12
+- used by: WATER_SOURCE, layer hydro_3dhp_all_waterbody, WATER_WHERE = "featuretypelabel IN ('Lake', 'River')"
+- licence: public domain (US government)
+- size: {HYDRO_3DHP_BYTES}
+- sha256: 876b2ede18ecf3aa7dc936d8c34c6f781efc7c6f928d2abe808f2fb46845247d
+"""
+
 # Glacier outlines; both need a NASA Earthdata login
 ALASKA_ICE = "ice/alaska_glaciers_2020/AK_2020_overall_glacier_covered_area.shp"
 ALASKA_ICE_BYTES = 52_101_844 + 114_284 + 13_688_609 + 433
@@ -192,7 +205,8 @@ def download_bytes(states, sea=False, around=False):
     kinds = glaciers(states)
     return (FIXED_BYTES + (COUNTRIES_BYTES if sea or around else 0) + (CANADA_BYTES if around and near_canada(states) else 0)
             + (DNR_BYTES if alaska_alone(states) else 0) + (ALASKA_ICE_BYTES if "alaska" in kinds else 0)
-            + sum(RIVER_FILES[r][1] for r in river_regions(states)) + sum(data()["states"][s]["water_bytes"] for s in states))
+            + sum(RIVER_FILES[r][1] for r in river_regions(states))
+            + (HYDRO_3DHP_BYTES if alaska_alone(states) else sum(data()["states"][s]["water_bytes"] for s in states)))
 
 
 def bytes_here(states, sea=False, around=False):
@@ -241,8 +255,8 @@ def sources_list(name, states, sea=False, around=False):
     out = [HEAD.format(name=name, states=in_words(states)), *map(rivers_entry, river_regions(states)),
            *([COUNTRIES_ENTRY] if sea or around else []), *([CANADA_ENTRY] if around and near_canada(states) else []),
            *([DNR_ENTRY] if alaska_alone(states) else []), *([ALASKA_ICE_ENTRY] if "alaska" in kinds else []),
-           *([RGI02_ENTRY] if "rgi02" in kinds else [])]
-    for s in states:
+           *([RGI02_ENTRY] if "rgi02" in kinds else []), *([HYDRO_3DHP_ENTRY] if alaska_alone(states) else [])]
+    for s in ([] if alaska_alone(states) else states):
         state = data()["states"][s]
         out.append(f"## {_water(s)}\n- url: {USGS}/Hydrography/NHD/State/GPKG/NHD_H_{state['water']}_State_GPKG.zip\n"
                    f"- page: https://www.usgs.gov/national-hydrography/access-national-hydrography-products\n"
@@ -296,9 +310,12 @@ def fill(project, states, print_mm, sea_mm=0, around=False):
     if kinds:
         ice = [source({"alaska": ALASKA_ICE, "rgi02": RGI02}[k]) for k in kinds]
         prep("ice", ICE_SOURCE=ice[0] if len(ice) == 1 else ice)
-    water = [source(_water(s)) for s in states]
-    prep("water", WATER_SOURCE=water[0] if len(water) == 1 else water, WATER_SOURCE_LAYER=["NHDWaterbody", "NHDArea"],
-         WATER_WHERE="FType IN (390, 436, 460)")
+    if alaska_alone(states):
+        prep("water", WATER_SOURCE=source(HYDRO_3DHP), WATER_SOURCE_LAYER="hydro_3dhp_all_waterbody", WATER_WHERE="featuretypelabel IN ('Lake', 'River')")
+    else:
+        water = [source(_water(s)) for s in states]
+        prep("water", WATER_SOURCE=water[0] if len(water) == 1 else water, WATER_SOURCE_LAYER=["NHDWaterbody", "NHDArea"],
+             WATER_WHERE="FType IN (390, 436, 460)")
     lines = [source(rivers(r)) for r in river_regions(states)]
     if lines:                                             # Hawaii: none
         prep("water", WATER_LINES_SOURCE=lines[0] if len(lines) == 1 else lines,

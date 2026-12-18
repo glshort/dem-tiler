@@ -180,7 +180,8 @@ STAGES = (
           (Setting("ICE_SOURCE", "Glacier polygons", "vectors", "Several files count as one"),
            _layer("ICE"),
            *_size("ICE_CLOSE_GAPS_M", "Close gaps", "Glaciers are joined across gaps up to twice this wide", "none, the outlines stay exact"),
-           *_size("ICE_MIN_AREA_KM2", "Smallest glacier", "Smaller ones are dropped; touching ones count as one", "keep all"),
+           *_size("ICE_MIN_AREA_KM2", "Smallest glacier", "Smaller ones are dropped; glaciers less than the thinnest printed line apart count as one, "
+                   "so a field of small ones stays", "keep all"),
            _edits("ICE", "Nothing is added outside the land mask."))),
     Stage("water", "Surface water", "Lakes and rivers big enough to print, joined up and widened.",
           "water_mask.gpkg", "water_mask_debug.gpkg",
