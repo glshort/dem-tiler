@@ -101,6 +101,7 @@ def test_tab_with_and_without_a_project(tmp_path, shared_sources):
     assert rows["dem/3.tif"].text(3) == "Pending" and rows["dem/readme.txt"].text(3) == "No project lists it"
     tab.list.setCurrentItem(rows["dem/3.tif"])
     assert "dem/3.tif: Pending" in tab.details.toPlainText() and "https://example.org/3" in tab.details.toPlainText()
+    assert "Not there yet: 1/3 files remaining." in tab.details.toPlainText()
 
     part = shared_sources / "dem" / "3.tif.part"
     part.write_bytes(DATA[:1000])

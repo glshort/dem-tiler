@@ -231,7 +231,7 @@ class SourcesTab(QWidget):
                 out.append("<p><b>Not there yet</b>, and to be got by hand: the stage's panel in the Prep tab says how.</p>")
             if gone:
                 by_hand = [f for f in gone if f.by_hand]
-                out.append(f"<p><b>Not there yet:</b> {len(gone)} of {len(e.files)} file{'s' if len(e.files) > 1 else ''}. "
+                out.append(f"<p><b>Not there yet:</b> {len(gone)}/{len(e.files)} file{'s' if len(e.files) > 1 else ''} remaining. "
                            + ("The stages that use them download them when they run. " if len(by_hand) < len(gone) else "")
                            + (f"{len(by_hand)} {'has' if len(by_hand) == 1 else 'have'} to be got by hand: the stage's panel in the Prep tab says how." if by_hand else "")
                            + "</p>")
