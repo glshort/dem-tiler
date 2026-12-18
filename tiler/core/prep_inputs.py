@@ -91,11 +91,11 @@ _OPTIONAL = ("VERBOSE", "BORDER_JOIN_ISLANDS_MM", "BORDER_MIN_PART_MM2", "BORDER
              "WATER_SOURCE_LAYER", "WATER_WHERE", "WATER_JOIN_BY", "WATER_EDITS",
              "WATER_LINES_SOURCE", "WATER_LINES_SOURCE_LAYER", "WATER_LINES_WHERE",
              "BOWTIE_SMALLER_SIZES", "BOWTIE_TWO_FROM_WIDTHS", "BOWTIE_TWO_INSET", "REGION", "REGION_TEMPLATE", *print_sizes.KEYS)
-_PATH_KEYS = ("BUILD_CONFIG", "INTERIM_FOLDER", "BORDER_NEIGHBOURS", "BORDER_EDITS", "LAND_SOURCE", "LAND_EDITS", "UNMAPPED_SOURCE", "UNMAPPED_EDITS",
-              "ALL_VEG_SOURCE", "ALL_VEG_EDITS", "CROPS_SOURCE", "CROPS_EDITS", "FOREST_SOURCE", "FOREST_EDITS", "ICE_SOURCE", "ICE_EDITS",
+_PATH_KEYS = ("BUILD_CONFIG", "INTERIM_FOLDER", "BORDER_NEIGHBOURS", "BORDER_EDITS", "LAND_SOURCE", "LAND_EDITS", "UNMAPPED_EDITS",
+              "ALL_VEG_SOURCE", "ALL_VEG_EDITS", "CROPS_SOURCE", "CROPS_EDITS", "FOREST_SOURCE", "FOREST_EDITS", "ICE_EDITS",
               "WATER_EDITS")
 _PATH_LIST_KEYS = ("DEM_SOURCES",)
-_ONE_OR_MORE = ("WATER_SOURCE", "WATER_LINES_SOURCE")       # a path, or a list of them
+_ONE_OR_MORE = ("WATER_SOURCE", "WATER_LINES_SOURCE", "UNMAPPED_SOURCE", "ICE_SOURCE")       # a path, or a list of them
 
 
 # ---------------------------------------------------------------- config
@@ -163,6 +163,10 @@ def load_config(path, **changes):
             one = isinstance(C[k], str)
             found = [str((path.parent / p).resolve()) for p in ([C[k]] if one else C[k])]
             C[k] = found[0] if one else found
+    where = C["UNMAPPED_WHERE"]
+    if isinstance(where, list) and (not isinstance(C["UNMAPPED_SOURCE"], list) or len(where) != len(C["UNMAPPED_SOURCE"])
+                                    or not all(isinstance(w, str) for w in where)):
+        raise SystemExit("config: UNMAPPED_WHERE must be one filter, or a list with one per file of UNMAPPED_SOURCE (\"\" = all of that file)")
     try:
         C["_RESAMPLING"] = Resampling[C["DEM_RESAMPLING"]]
     except KeyError:
@@ -627,13 +631,15 @@ READ_FEATURES = 50_000             # polygons held in memory at a time while rea
 
 def read_union(path, crs, layer=None, where=None, touching=None, min_km2=0.0, in_blocks=False, join_by=None):
     """All polygons of a vector file (or a list of files), reprojected, repaired and dissolved into one geometry.
-    layer: one layer's name, or a list of names (their features all count); where: SQL filter on the attributes; touching: only features that intersect this geometry (in crs); min_km2: only features at least
+    layer: one layer's name, or a list of names (their features all count); where: SQL filter on the attributes, or a list of them, one per file
+    ("" = all its features); touching: only features that intersect this geometry (in crs); min_km2: only features at least
     this big; in_blocks: faster, but rings may start at another point, and the outermost border's smoothing depends on that (it moved by km).
     join_by: attribute that says which polygons belong together (a river's name or number): min_km2 counts for all of them as one.
     Returns (geometry, number of features used)."""
     kept, areas, names, lines = [], [], [], 0
     paths = path if isinstance(path, list) else [path]
-    for path, gdf in ((p, gdf) for p in paths for gdf, _ in _portions(p, layer, where)):        # in portions: of a million lakes only the big ones are needed
+    wheres = where if isinstance(where, list) else [where] * len(paths)
+    for path, gdf in ((p, gdf) for p, w in zip(paths, wheres) for gdf, _ in _portions(p, layer, w)):        # in portions: of a million lakes only the big ones are needed
         gdf = gdf[gdf.geometry.notna() & ~gdf.geometry.is_empty]
         if gdf.crs is None:
             raise SystemExit(f"{path} has no CRS; set one in QGIS (Layer Properties -> Source) and save again")
@@ -1093,7 +1099,7 @@ def plan_unmapped(C, create=False):
     own, made = border_input(C)
     params = {k: C[k] for k in ("UNMAPPED_SOURCE_LAYER", "UNMAPPED_WHERE", "UNMAPPED_MIN_ISLAND_KM2", "UNMAPPED_EASE_RATIO", "UNMAPPED_EASE_MAX_M", "CRS_WKT")}
     params["edits"] = edits_id(C, "UNMAPPED_EDITS", create)
-    return Plan(stage_signature("unmapped", UNMAPPED_VERSION, params, [C["UNMAPPED_SOURCE"], *own], [land_path, *made]),
+    return Plan(stage_signature("unmapped", UNMAPPED_VERSION, params, [*water_sources(C, "UNMAPPED_SOURCE"), *own], [land_path, *made]),
                 out, [out.with_name("unmapped_mask_debug.gpkg")])
 
 
@@ -1106,10 +1112,12 @@ def stage_unmapped(C, force):
         return
     out, (dbg,) = plan.out, plan.others
     land_path = out.with_name("land_mask.gpkg")
-    info(f"Unmapped land from {os.path.basename(C['UNMAPPED_SOURCE'])}")
-    crs, border = C["CRS"], outer_border(C)
+    files = water_sources(C, "UNMAPPED_SOURCE")
+    info(f"Unmapped land from {' and '.join(os.path.basename(p) for p in files)}")
+    crs, border, shared = C["CRS"], outer_border(C), sources.shared_folder(C["_PROJECT"])
     with step("Reading and dissolving the neighbouring land"):
-        near, n_src = read_union(source_path(C, "UNMAPPED_SOURCE"), crs, C["UNMAPPED_SOURCE_LAYER"], C["UNMAPPED_WHERE"], touching=border)
+        near, n_src = read_union([sources.local(p, unpacked(C), info=info, shared=shared) for p in files], crs, C["UNMAPPED_SOURCE_LAYER"],
+                                 C["UNMAPPED_WHERE"], touching=border)
         near = polys_only(near.intersection(border))
     if near.is_empty:
         warn("no neighbouring land inside the outermost border: check UNMAPPED_SOURCE and UNMAPPED_WHERE")
@@ -1956,7 +1964,7 @@ def plan_ice(C, create=False):
     own, made = border_input(C)
     params = {k: C[k] for k in ("ICE_SOURCE_LAYER", "ICE_MIN_AREA_KM2", "CRS_WKT")}
     params.update(_extra_sizes(C, "ice"), edits=edits_id(C, "ICE_EDITS", create))
-    return Plan(stage_signature("ice", ICE_VERSION, params, [C["ICE_SOURCE"], *own], [land_path, *made]),
+    return Plan(stage_signature("ice", ICE_VERSION, params, [*water_sources(C, "ICE_SOURCE"), *own], [land_path, *made]),
                 folder / "ice_mask.gpkg", [folder / "ice_mask_debug.gpkg"])
 
 
@@ -1970,10 +1978,12 @@ def stage_ice(C, force):
         return
     out, (dbg,), crs = plan.out, plan.others, C["CRS"]
     land_path = out.with_name("land_mask.gpkg")
-    info(f"Glaciers from {os.path.basename(C['ICE_SOURCE'])}")
+    files, shared = water_sources(C, "ICE_SOURCE"), sources.shared_folder(C["_PROJECT"])
+    info(f"Glaciers from {' and '.join(os.path.basename(p) for p in files)}")
     info(size_note(C, "ICE_CLOSE_GAPS_M", "ICE_MIN_AREA_KM2"))
     with step("Reading and dissolving the glaciers"):
-        ice, n_src = read_union(source_path(C, "ICE_SOURCE"), crs, C["ICE_SOURCE_LAYER"], touching=outer_border(C), in_blocks=True)
+        ice, n_src = read_union([sources.local(p, unpacked(C), info=info, shared=shared) for p in files], crs, C["ICE_SOURCE_LAYER"],
+                                touching=outer_border(C), in_blocks=True)
     parts = [p for p in shapely.get_parts(ice) if not p.is_empty]
     if not parts:
         warn("no glaciers on this map: check ICE_SOURCE")
@@ -2012,7 +2022,7 @@ def _line_sizes():
 
 
 def water_sources(C, key="WATER_SOURCE"):
-    """The files of WATER_SOURCE (or WATER_LINES_SOURCE), as a list."""
+    """The files of WATER_SOURCE (or another key of _ONE_OR_MORE), as a list."""
     return [C[key]] if isinstance(C[key], str) and C[key] else C[key] or []
 
 

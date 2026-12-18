@@ -25,6 +25,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import deque
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -42,6 +43,7 @@ LOOK_AGAIN_S = 1                   # how often to see whether another run is don
 TRIES, PAUSE_S, TIMEOUT_S = 5, 2, 60                      # attempts in a row that bring nothing; the pause doubles each time
 CLIENT = "file-download/1.0"       # some servers turn Python's own name away
 SPARE_BYTES = 500 * 2**20          # room to leave on the disk
+SERVICE_PAGE = 100                 # features asked of a map service at a time
 PAGE_TYPES = ("text/html", "application/xhtml", "application/xml", "text/xml", "application/json")    # an error message, if a data file was asked for
 
 
@@ -79,7 +81,7 @@ class File:
         """Why a program can't download it; "" if it can."""
         if login := self.get("login"):
             return f"an account is needed ({login})"
-        return self.get("manual") or ("" if self.info.get("url") else "there is no direct download")
+        return self.get("manual") or ("" if self.info.get("url") or self.info.get("service") else "there is no direct download")
 
 
 @dataclass
@@ -113,8 +115,11 @@ def parse(text):
         for key in ("size", "about"):
             if info.get(key) and not info[key].isdecimal():
                 raise Problem(f"{LIST}: the {key} of {path} has to be a number of bytes, not {info[key]!r}")
-        if info.get("url") and not re.match(r"https?://", info["url"]):
-            raise Problem(f"{LIST}: the url of {path} has to start with https:// or http://")
+        for key in ("url", "service"):
+            if info.get(key) and not re.match(r"https?://", info[key]):
+                raise Problem(f"{LIST}: the {key} of {path} has to start with https:// or http://")
+        if info.get("service") and not path.lower().endswith(".json"):
+            raise Problem(f"{LIST}: {path} comes from a map service, so it has to be a .json file (Esri JSON)")
         home = max((f for f in folders if path.startswith(f)), key=len, default=None)
         if home is None:
             out.append(Dataset(path, info, [File(path, info, {})]))
@@ -550,6 +555,8 @@ class Fetch:
         target.parent.mkdir(parents=True, exist_ok=True)
         if f.info.get("window"):
             return self._cut(f, part, target)
+        if f.info.get("service"):
+            return self._query(f, part, target)
         resumed = bool(_size(part))
         self._load(f, part, origin)
         if resumed and f.sha256 and self._sha256(f, part) != f.sha256:
@@ -590,6 +597,55 @@ class Fetch:
                     raise Failed(f"cutting it out of {f.info['url']} failed {TRIES} times in a row ({e})")
                 if self.stopping.wait(PAUSE_S * 2 ** (failures - 1)):
                     raise Stopped
+        self.have[f.path] = self.total[f.path] = _size(part)
+        if target.exists():
+            raise Failed("there is a file of that name now; it was left alone")
+        os.replace(part, target)
+        return ""
+
+    def _query(self, f, part, target):
+        """Every feature of one layer of an ArcGIS map or feature service (`service`: its address, ending in the layer's number), in its own
+        projection, as one Esri JSON file, which GDAL reads. Asked for in pages of SERVICE_PAGE features; not resumed: started again."""
+        layer = f.info["service"].rstrip("/")
+
+        def ask(**query):
+            failures = 0
+            while True:
+                if self.stopping.is_set():
+                    raise Stopped
+                request = urllib.request.Request(f"{layer}/query?{urllib.parse.urlencode(query | {'f': 'json'})}", headers={"User-Agent": CLIENT})
+                try:
+                    with urllib.request.urlopen(request, timeout=TIMEOUT_S * 3, context=self.context if layer.startswith("https") else None) as answer:
+                        out = json.loads(answer.read())
+                    if "error" in out:
+                        raise Failed(f"the map service says: {out['error'].get('message') or out['error']}")
+                    return out
+                except urllib.error.HTTPError as e:
+                    e.close()
+                    if e.code != 429 and e.code < 500:
+                        raise Failed(f"the map service says: error {e.code}, {e.reason}")
+                    problem = f"error {e.code}"
+                except (OSError, HTTPException, ValueError) as e:
+                    problem = str(getattr(e, "reason", None) or e) or type(e).__name__
+                failures += 1
+                if failures >= TRIES:
+                    raise Failed(f"the map service failed {TRIES} times in a row ({problem})")
+                if self.stopping.wait(PAUSE_S * 2 ** (failures - 1)):
+                    raise Stopped
+        ids = sorted(ask(where="1=1", returnIdsOnly="true").get("objectIds") or [])
+        if not ids:
+            raise Failed("the map service has no features in that layer")
+        whole, done = None, 0
+        for start in range(0, len(ids), SERVICE_PAGE):
+            page = ask(objectIds=",".join(map(str, ids[start:start + SERVICE_PAGE])), outFields="*", returnGeometry="true")
+            if whole is None:
+                whole = {k: v for k, v in page.items() if k != "features"} | {"features": []}
+            whole["features"] += page.get("features", [])
+            done += len(page.get("features", []))
+            self.have[f.path] = int((f.about_size or 0) * done / len(ids))
+        if len(whole["features"]) != len(ids):
+            raise Failed(f"the map service sent {len(whole['features']):,} of its {len(ids):,} features")
+        part.write_text(json.dumps(whole, separators=(",", ":")), encoding="utf-8")
         self.have[f.path] = self.total[f.path] = _size(part)
         if target.exists():
             raise Failed("there is a file of that name now; it was left alone")

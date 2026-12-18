@@ -320,3 +320,37 @@ def test_command_line(tmp_path, server):
     assert "not in SOURCES.md" in command("--only", "b").stderr
 
 
+
+
+def test_map_service(tmp_path, server, monkeypatch):
+    """A layer of an ArcGIS map service: every feature, page by page, as one Esri JSON file that GDAL reads."""
+    import json
+    import urllib.parse
+    import geopandas as gpd
+    monkeypatch.setattr(fetch, "SERVICE_PAGE", 2)
+    square = lambda x: {"attributes": {"OBJECTID": x, "NAME": f"n{x}"}, "geometry": {"rings": [[[x, 0], [x, 1], [x + 1, 1], [x + 1, 0], [x, 0]]]}}
+
+    def answer(query):
+        q = dict(urllib.parse.parse_qsl(query))
+        if q.get("returnIdsOnly"):
+            return {"objectIdFieldName": "OBJECTID", "objectIds": [5, 1, 3, 2, 4]}
+        return {"geometryType": "esriGeometryPolygon", "spatialReference": {"wkid": 3338}, "fields": [
+            {"name": "OBJECTID", "type": "esriFieldTypeOID"}, {"name": "NAME", "type": "esriFieldTypeString", "length": 8}],
+            "features": [square(int(i) * 10) for i in q["objectIds"].split(",")]}
+    asked = []
+
+    class Files(dict):                                               # the stand-in server's files: the answer of each query
+        def get(self, path, default=None):
+            if "/layer/0/query?" not in path:
+                return None
+            asked.append(path)
+            return json.dumps(answer(path.partition("?")[2])).encode()
+    server.files = Files()
+    datasets = write_list(tmp_path, entry("coast/c.json", service=f"{server.url}/layer/0", varies="made on request"))
+    assert fetch.to_load(tmp_path, datasets[0]) and not fetch.instructions(tmp_path, datasets[0])
+    errors, _ = run(tmp_path, datasets)
+    assert not errors and len(asked) == 4                            # the ids, then three pages
+    got = gpd.read_file(tmp_path / "coast" / "c.json")
+    assert sorted(got.NAME) == [f"n{i * 10}" for i in range(1, 6)] and got.crs.to_epsg() == 3338 and got.total_bounds.tolist() == [10, 0, 51, 1]
+    with pytest.raises(fetch.Problem):
+        fetch.parse("## a.zip\n- service: https://example.org/layer/0")      # only as Esri JSON

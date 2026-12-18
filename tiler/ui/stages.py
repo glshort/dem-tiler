@@ -132,8 +132,10 @@ STAGES = (
     Stage("unmapped", "Unmapped land", "Neighbouring land that is on the map but not its subject: real terrain in one plain colour. It is fitted "
           "to the land mask, which wins where the two overlap.",
           "unmapped_mask.gpkg", "unmapped_mask_debug.gpkg",
-          (Setting("UNMAPPED_SOURCE", "Land polygons", "vector", "Land of the neighbouring country"),
-           _layer("UNMAPPED"), _where("UNMAPPED"),
+          (Setting("UNMAPPED_SOURCE", "Land polygons", "vectors", "Land of the neighbouring countries or states; several files count as one"),
+           _layer("UNMAPPED"),
+           Setting("UNMAPPED_WHERE", "Filter", "filters", "SQL filter on the attributes; with several files one for all, or one per file "
+                   "separated by ; (empty = all of that file)"),
            Setting("UNMAPPED_MIN_ISLAND_KM2", "Smallest island", "number", "Smaller islands are dropped", "km²", "keep all"),
            Setting("UNMAPPED_EASE_RATIO", "Ease coast steps over", "number",
                    "Where the two coasts don't meet at the border, the unmapped one is bent to the mapped one over this many times the step (2 or more)",
@@ -175,7 +177,7 @@ STAGES = (
           "forest_mask.gpkg", "forest_mask_debug.gpkg", _cover("FOREST"), after=("outer_border", "land_mask", "cover_collect")),
     Stage("ice", "Glaciers", "Glacier outlines, clipped to the land mask.",
           "ice_mask.gpkg", "ice_mask_debug.gpkg",
-          (Setting("ICE_SOURCE", "Glacier polygons", "vector"),
+          (Setting("ICE_SOURCE", "Glacier polygons", "vectors", "Several files count as one"),
            _layer("ICE"),
            *_size("ICE_CLOSE_GAPS_M", "Close gaps", "Glaciers are joined across gaps up to twice this wide", "none, the outlines stay exact"),
            *_size("ICE_MIN_AREA_KM2", "Smallest glacier", "Smaller ones are dropped; touching ones count as one", "keep all"),

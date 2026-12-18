@@ -29,6 +29,11 @@ class NewProjectDialog(QDialog):
             self.list.addItem(item)
         self.size = QDoubleSpinBox(minimum=10, maximum=100_000, decimals=0, value=300, singleStep=50, suffix=" mm")
         self.size.setToolTip("Length of the map's longer side on the print. It can be changed later.")
+        self.edge = QComboBox()
+        self.edge.addItems(["The state line", "Around the state, with the land beyond"])
+        self.edge.setToolTip("The state line: the map is the state's own outline (with a strip of sea, if you like).\n"
+                             "Around the state: the map goes on past it, with the neighbouring land in one plain colour and sea all round,\n"
+                             "drawn 20 mm out from the state's coast. It can be changed later, in the Prep tab (Outermost border, Unmapped land).")
         self.sea = QDoubleSpinBox(minimum=0, maximum=100, decimals=0, value=0, singleStep=5, suffix=" mm", specialValueText="none")
         self.sea.setToolTip("Width on the print. For states on the sea or a Great Lake: none = the map ends at the shore. The strip stops where a neighbour's\n"
                             "coast begins. It can be changed later, in the Prep tab (Outermost border).")
@@ -41,6 +46,7 @@ class NewProjectDialog(QDialog):
         column.addWidget(self.list, 1)
         form = QFormLayout()
         form.addRow("Print size", self.size)
+        form.addRow("Edge of the map", self.edge)
         form.addRow("Strip of sea", self.sea)
         column.addLayout(form)
         column.addWidget(self.about)
@@ -71,6 +77,7 @@ class NewProjectDialog(QDialog):
         self.list.itemActivated.connect(self._toggle)
         self.size.valueChanged.connect(self._update)
         self.sea.valueChanged.connect(self._update)
+        self.edge.currentIndexChanged.connect(self._update)
         self._kind_changed()
 
     def _kind_changed(self):
@@ -87,9 +94,14 @@ class NewProjectDialog(QDialog):
         return [i.data(Qt.ItemDataRole.UserRole) for i in items if i.checkState() == Qt.CheckState.Checked]
 
     @property
+    def around(self):
+        """Does the map go on past the state line?"""
+        return bool(self.states) and self.edge.currentIndex() == 1
+
+    @property
     def sea_mm(self):
-        """Width of the strip of sea; 0 for states without a coast."""
-        return self.sea.value() if self.states and us_states.on_a_coast(self.states) else 0.0
+        """Width of the strip of sea; 0 for states without a coast, and for a map that goes on past the state line."""
+        return self.sea.value() if self.states and us_states.on_a_coast(self.states) and not self.around else 0.0
 
     def _toggle(self, item):
         checked = item.checkState() == Qt.CheckState.Checked
@@ -103,8 +115,8 @@ class NewProjectDialog(QDialog):
             item.setHidden(not found and item.checkState() != Qt.CheckState.Checked)
 
     def _update(self):
-        states, sea = self.states, self.sea_mm
-        self.sea.setEnabled(bool(states) and us_states.on_a_coast(states))
+        states, sea, around = self.states, self.sea_mm, self.around
+        self.sea.setEnabled(bool(states) and us_states.on_a_coast(states) and not around)
         self.states_part.setVisible(self.kind.currentIndex() == 1)
         if self.name.text() == self._suggested:
             self._suggested = (us_states.in_words(states) if len(states) < 4 else f"{len(states)} states") if states else ""
@@ -113,12 +125,16 @@ class NewProjectDialog(QDialog):
             self.name.blockSignals(False)
         if states:
             scale = float(f"{us_states.rough_scale(states, self.size.value()):.2g}")
-            here = us_states.bytes_here(states, sea > 0)
-            left = max(0, us_states.download_bytes(states, sea > 0) - here)
-            self.about.setText(f"{len(states)} picked. " + (f"About {size_text(left)} to download" if left else "Nothing to download")
+            here = us_states.bytes_here(states, sea > 0, around)
+            left = max(0, us_states.download_bytes(states, sea > 0, around) - here)
+            unknown = " (and the glacier outlines, size not known yet)" if us_states.has_unknown_sizes(states) else ""
+            hand = us_states.by_hand(states, around)
+            self.about.setText(f"{len(states)} picked. " + (f"About {size_text(left)} to download" if left else "Nothing to download") + unknown
                                + (f" ({size_text(here)} more is here already)" if here and left else "")
                                + f" besides heights and land cover, which the stages find for the map (scale about 1 : {scale:,.0f}). "
-                               + (f"The map ends {sea:g} mm off the coast, and elsewhere at the outline." if sea else "The map ends at the outline."))
+                               + ("The map goes on past the state line, with sea all round." if around
+                                  else f"The map ends {sea:g} mm off the coast, and elsewhere at the outline." if sea else "The map ends at the outline.")
+                               + (f" By hand, when its stage asks: {', '.join(hand)}." if hand else ""))
         else:
             self.about.setText("Tick one or more: all 50 states and DC.")
         problem = "" if states or self.kind.currentIndex() == 0 else "No state is picked yet."

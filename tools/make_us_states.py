@@ -23,6 +23,16 @@ LOWER_48 = lambda code: code not in ("AK", "HI")                # NLCD's own map
 # HydroRIVERS regions with each state's rivers: they are cut along whole basins, and Alaska's Yukon and Kuskokwim are in the Arctic one.
 # Hawaii is in none of them that cover North America.
 RIVERS = {"AK": ["na", "ar"], "HI": []}
+# Glacier outlines: Alaska's own 2020 inventory, RGI 7.0 region 02 for the states with glaciers in the West (from RGI 6.0's list, not checked
+# against RGI 7.0: it needs a login)
+GLACIERS = {"AK": "alaska"} | dict.fromkeys(("WA", "OR", "CA", "ID", "MT", "WY", "CO", "NV", "UT"), "rgi02")
+NEAR_KM = 300                                                   # a neighbouring country this close may be on a map with the land around the state
+
+
+def near_canada(states, countries):
+    """{code: whether Canada lies within NEAR_KM}: then its detailed outline is worth getting for the land around the state."""
+    canada = gpd.read_file(countries, where="ADM0_A3 = 'CAN'").to_crs(5070).union_all()
+    return {s.STUSPS: bool(s.geometry.distance(canada) < NEAR_KM * 1000) for s in states.to_crs(5070).itertuples()}
 
 
 def listing(prefix):
@@ -62,11 +72,12 @@ def main():
     states = gpd.read_file(sys.argv[1])
     states = states[~states.STUSPS.isin(TERRITORIES)].sort_values("NAME")
     water = {m[1]: n for k, n in listing(NHD).items() if (m := re.search(r"/NHD_H_(\w+)_State_GPKG\.zip$", k))}
-    coast, out = on_a_coast(states, sys.argv[2]), {}
+    coast, canada, out = on_a_coast(states, sys.argv[2]), near_canada(states, sys.argv[2]), {}
     for s in states.itertuples():
         name = s.NAME.replace(" ", "_")
         out[s.STUSPS] = {"name": s.NAME, "bounds": bounds(s.geometry), "water": name, "water_bytes": water[name], "coast": coast[s.STUSPS],
-                         "lower_48": LOWER_48(s.STUSPS), "rivers": RIVERS.get(s.STUSPS, ["na"])}
+                         "lower_48": LOWER_48(s.STUSPS), "rivers": RIVERS.get(s.STUSPS, ["na"]), "canada": canada[s.STUSPS],
+                         "glaciers": GLACIERS.get(s.STUSPS, "")}
     text = json.dumps({"states": out}, indent=1)
     text = re.sub(r"\[[^\[\]{}]*\]", lambda m: re.sub(r"\s+", " ", m[0]).replace("[ ", "[").replace(" ]", "]"), text)      # short lists on one line
     (ROOT / "configs" / "us_states.json").write_text(text + "\n", encoding="utf-8", newline="\n")

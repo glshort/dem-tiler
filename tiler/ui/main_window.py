@@ -98,17 +98,18 @@ class MainWindow(QMainWindow):
     def ask_new(self):
         dialog = NewProjectDialog(self.projects_folder, self)
         if dialog.exec():
-            self.new_project(dialog.name.text().strip(), dialog.states, dialog.size.value(), dialog.sea_mm)
+            self.new_project(dialog.name.text().strip(), dialog.states, dialog.size.value(), dialog.sea_mm, dialog.around)
         dialog.deleteLater()
 
-    def new_project(self, name, states=(), print_mm=None, sea_mm=0):
-        """states: codes of US states to fill it in for; print_mm: how long the map's longer side gets; sea_mm: strip of sea along its coasts."""
+    def new_project(self, name, states=(), print_mm=None, sea_mm=0, around=False):
+        """states: codes of US states to fill it in for; print_mm: how long the map's longer side gets; sea_mm: strip of sea along its coasts;
+        around: the map goes on past the state line."""
         if not self.may_leave():
             return
         try:
             project = Project.create(name, self.projects_folder)
             if states:
-                us_states.fill(project, states, print_mm, sea_mm)
+                us_states.fill(project, states, print_mm, sea_mm, around)
             self._show_project(project)
         except (ProjectError, OSError) as e:
             self.error("The project can't be created", str(e))

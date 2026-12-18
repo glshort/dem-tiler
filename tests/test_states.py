@@ -30,10 +30,15 @@ def test_every_state(tmp_path):
     assert len(us_states.names()) == 51 and {"AK", "HI"} < set(us_states.names()) and "PR" not in us_states.names()
     project = Project.create("x", tmp_path)
     for code, name in us_states.names().items():
-        datasets = fetch.parse(us_states.sources_list("x", [code]))
-        files = [f for ds in datasets for f in ds.files]
-        assert len(files) >= (2 if code == "HI" else 3) and not any(f.by_hand for f in files), name
-        assert sum(f.about_size for f in files) == us_states.download_bytes([code]), name
+        for around in (False, True):
+            datasets = fetch.parse(us_states.sources_list("x", [code], around=around))
+            files = [f for ds in datasets for f in ds.files]
+            hand = {f.path.split("/")[1] for f in files if f.by_hand}            # glaciers need a login, Statistics Canada a browser
+            assert len(files) >= (2 if code == "HI" else 3) and hand <= {"alaska_glaciers_2020", "rgi7", "canada_provinces"}, name
+            assert ("canada_provinces" in hand) == (around and us_states.near_canada([code])), name
+            assert len({"alaska_glaciers_2020", "rgi7"} & hand) == len(us_states.glaciers([code])), name
+            assert sum(f.about_size or 0 for f in files) == us_states.download_bytes([code], around=around), name
+            assert all(f.about_size for f in files if "rgi7" not in f.path) and len(us_states.by_hand([code], around)) == len(hand), name
         west, south, east, north = us_states.data()["states"][code]["bounds"]
         assert -190 < west < east < -60 and 18 < south < north < 72, name
     us_states.fill(project, ["IA"], 300)
@@ -59,6 +64,45 @@ def test_alaska_and_hawaii(tmp_path):
     assert not load_config(hi.folder / "prep.toml")["WATER_LINES_SOURCE"] and "hydrorivers" not in (hi.folder / "SOURCES.md").read_text(encoding="utf-8")
     from tiler.core.cover_catalog import NLCD
     assert not NLCD(2021).covers([-150.0, -157.8], [61.2, 21.3]).any()
+    C = load_config(ak.folder / "prep.toml")                                 # Alaska alone: its own coastline and glaciers
+    assert C["LAND_SOURCE"] == str(tmp_path / "sources" / us_states.DNR) and not C["LAND_WHERE"]
+    assert C["ICE_SOURCE"] == str(tmp_path / "sources" / us_states.ALASKA_ICE) and C["UNMAPPED_SOURCE"] is None
+    assert fetch.not_there(ak.folder, C["LAND_SOURCE"]) and "service: https://arcgis.dnr.alaska.gov" in (ak.folder / "SOURCES.md").read_text(encoding="utf-8")
+
+
+def test_land_around_the_state(tmp_path):
+    """Washington with the land around: Idaho and Oregon from the Census file, Canada from Statistics Canada, the rest from Natural Earth;
+    glaciers from RGI. Alaska: Canada and the rest, but no other states."""
+    wa, ak = Project.create("wa", tmp_path), Project.create("ak", tmp_path)
+    us_states.fill(wa, ["WA"], 300, sea_mm=10, around=True)
+    us_states.fill(ak, ["AK"], 1000, around=True)
+    shared = tmp_path / "sources"
+    C = load_config(wa.folder / "prep.toml")
+    assert C["BORDER_MARGIN_MM"] == 20 and not C["BORDER_SEA_MM"] and not C["BORDER_MIN_PART_MM2"]          # as new projects have it
+    assert C["UNMAPPED_SOURCE"] == [str(shared / p) for p in (us_states.OUTLINES, us_states.CANADA, us_states.COUNTRIES)]
+    assert C["UNMAPPED_WHERE"] == ["STUSPS NOT IN ('WA')", "", "ADM0_A3 NOT IN ('USA', 'CAN')"]
+    assert C["ICE_SOURCE"] == str(shared / us_states.RGI02) and C["LAND_WHERE"] == "STUSPS IN ('WA')"
+    assert wa.get("UNMAPPED_PATH") and wa.get("SURFACE_ICE_PATH")                   # the tiler paints them
+    C = load_config(ak.folder / "prep.toml")
+    assert C["UNMAPPED_SOURCE"] == [str(shared / us_states.CANADA), str(shared / us_states.COUNTRIES)] and C["UNMAPPED_WHERE"][0] == ""
+    datasets = {ds.path: ds for ds in fetch.read(ak.folder)}
+    assert datasets[us_states.CANADA].files[0].by_hand and datasets["ice/alaska_glaciers_2020/"].files[0].by_hand
+
+
+def test_a_filter_for_each_file(tmp_path):
+    """Unmapped land from two files, each with its own filter (their attributes differ)."""
+    _, prep = make_project(tmp_path)
+    cx, cy = CENTRE
+    a = box(cx + 2_000, cy - 3_000, cx + 4_000, cy + 3_000)
+    gpd.GeoDataFrame({"state": ["x", "y"]}, geometry=[a, box(cx + 6_000, cy, cx + 7_000, cy + 1_000)], crs=CRS).to_file(tmp_path / "one.gpkg")
+    gpd.GeoDataFrame({"country": ["z"]}, geometry=[box(cx - 7_000, cy, cx - 6_000, cy + 1_000)], crs=CRS).to_file(tmp_path / "two.gpkg")
+    whole, n = read_union([tmp_path / "one.gpkg", tmp_path / "two.gpkg"], CRS, where=["state = 'x'", ""])
+    assert n == 2 and whole.area == pytest.approx(a.area + 1e6)
+    text = prep.read_text(encoding="utf-8")
+    prep.write_text(text + '\n[unmapped]\nUNMAPPED_SOURCE = ["one.gpkg", "two.gpkg"]\nUNMAPPED_WHERE = ["state = \'x\'"]\nUNMAPPED_MIN_ISLAND_KM2 = 0.0\n',
+                    encoding="utf-8")
+    with pytest.raises(SystemExit, match="one per file"):
+        load_config(prep)
 
 
 def test_iowa_as_made_by_hand():
@@ -141,6 +185,9 @@ def test_dialog(app, tmp_path):
     assert not d.sea.isEnabled() and d.sea_mm == 0 and "off the coast" not in d.about.text()
     tick(d, "Wisconsin")
     assert d.sea.isEnabled() and d.sea_mm == 10 and "10 mm off the coast" in d.about.text()
+    d.edge.setCurrentIndex(1)                                         # the land around: no strip of sea, Canada by hand
+    assert d.around and not d.sea.isEnabled() and d.sea_mm == 0 and "past the state line" in d.about.text() and "Statistics Canada" in d.about.text()
+    d.edge.setCurrentIndex(0)
     d.kind.setCurrentIndex(0)
     assert d.states == [] and d.ok.isEnabled() and d.sea_mm == 0
 

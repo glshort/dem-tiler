@@ -56,7 +56,7 @@ common), followed by `- key: value` lines:
 - url: https://www2.census.gov/geo/tiger/GENZ2023/shp/cb_2023_us_state_500k.zip
 - page: https://www.census.gov/geographies/mapping-files/time-series/geo/cartographic-boundary.html
 - what: US Census Bureau cartographic boundary file: states, 1:500,000, 2023
-- used by: LAND_SOURCE, with LAND_WHERE; the outermost border is its outline (BORDER_MARGIN_MM = 0)
+- used by: LAND_SOURCE, with LAND_WHERE (but Alaska alone: the DNR coastline); UNMAPPED_SOURCE (the other states), if the map shows the land around
 - licence: public domain (US government)
 - size: 3249332
 - sha256: 4a9b4f5cf993cd23738ac49b58fbb556f1f097fcf5e404a9dc10348dd41f7432
@@ -70,10 +70,76 @@ COUNTRIES_ENTRY = f"""## {COUNTRIES}
 - url: https://naciscdn.org/naturalearth/10m/cultural/ne_10m_admin_0_countries_lakes.zip
 - page: https://www.naturalearthdata.com/downloads/10m-cultural-vectors/10m-admin-0-countries/ (without large lakes)
 - what: Natural Earth 1:10 million: countries, without the big lakes
-- used by: BORDER_NEIGHBOURS: the strip of sea stays off Canada and Mexico
+- used by: BORDER_NEIGHBOURS: the strip of sea stays off Canada and Mexico; or UNMAPPED_SOURCE: the countries around but Canada (Mexico, Russia, ...)
 - licence: public domain
 - size: {COUNTRIES_BYTES}
 - sha256: 3f1596b05b4a19bd97f3a54731497cffbb4dbed4cda494084e73dd6dd3d37264
+"""
+
+# The land around the state: Canada in detail (Statistics Canada's own site turns programs away)
+CANADA = "outlines/canada_provinces/lpr_000b21a_e.zip"
+CANADA_BYTES = 133_730_024
+CANADA_ENTRY = f"""## {CANADA}
+- url: https://www12.statcan.gc.ca/census-recensement/2021/geo/sip-pis/boundary-limites/files-fichiers/lpr_000b21a_e.zip
+- page: https://www12.statcan.gc.ca/census-recensement/2021/geo/sip-pis/boundary-limites/index2021-eng.cfm?year=21 (provinces/territories, cartographic boundary file, shapefile)
+- what: Statistics Canada 2021 census, provinces and territories (cartographic boundary file)
+- used by: UNMAPPED_SOURCE: Canada, as land around the state
+- licence: Statistics Canada Open Licence
+- manual: the site refuses scripted downloads
+- size: {CANADA_BYTES}
+- sha256: d28bbb15d7b49e3d1828755a5f1b4ebcee699ad70efe8b0f1b902d29ebffd20b
+"""
+
+# Alaska alone: the state's own coastline, 1:63,360, read from its map service
+DNR = "outlines/alaska_coast_dnr/Alaska_excluding_small_islands.json"
+DNR_BYTES = 64_072_837                # as it came on 2026-12-17
+DNR_ENTRY = f"""## {DNR}
+- service: https://arcgis.dnr.alaska.gov/arcgis/rest/services/OpenData/Physical_AlaskaCoast/MapServer/0
+- page: https://gis.data.alaska.gov (Alaska Coastline, layer "Alaska excluding small islands 1:63,360")
+- what: Alaska Department of Natural Resources coastline, "Alaska excluding small islands 1:63,360" (polygons, Alaska Albers), as Esri JSON
+- used by: LAND_SOURCE, and through it the outermost border
+- licence: Alaska DNR open data
+- varies: made by the map service on request, so its bytes differ each time
+- about: {DNR_BYTES}
+"""
+
+# Glacier outlines; both need a NASA Earthdata login
+ALASKA_ICE = "ice/alaska_glaciers_2020/AK_2020_overall_glacier_covered_area.shp"
+ALASKA_ICE_BYTES = 52_101_844 + 114_284 + 13_688_609 + 433
+ALASKA_ICE_ENTRY = """## ice/alaska_glaciers_2020/
+- page: https://nsidc.org/data/g10040 (Glacier Covered Area for the State of Alaska, 1985-2020, v1)
+- login: NASA Earthdata
+- what: 2020 overall glacier covered area (AK_2020_overall_glacier_covered_area)
+- used by: ICE_SOURCE
+- cite: doi:10.7265/8esq-w553
+- note: one shapefile, offered as separate files: all four are needed
+
+## ice/alaska_glaciers_2020/AK_2020_overall_glacier_covered_area.shp
+- size: 52101844
+- sha256: 1cdc33738f34a3d31cfbb0a50dc31465f4dd1168366ee1c713fb3b2482348a8f
+
+## ice/alaska_glaciers_2020/AK_2020_overall_glacier_covered_area.shx
+- size: 114284
+- sha256: 9a9e71d11603eeb0630565b552b837984eef6cf5abcae33e82700c34a8ab7992
+
+## ice/alaska_glaciers_2020/AK_2020_overall_glacier_covered_area.dbf
+- size: 13688609
+- sha256: 828649e95cdc713558e5d61a224827f5d3cf90d58c7a98ca811e90776ad7c69f
+
+## ice/alaska_glaciers_2020/AK_2020_overall_glacier_covered_area.prj
+- size: 433
+- sha256: 0f5829bc66b6e00ab5312f33557e28fb8d122265c315a738a2e70ada6aa2228b
+"""
+RGI02_ZIP = "ice/rgi7/RGI2000-v7.0-G-02_western_canada_usa.zip"
+RGI02 = RGI02_ZIP + "/RGI2000-v7.0-G-02_western_canada_usa.shp"
+RGI02_ENTRY = f"""## {RGI02_ZIP}
+- page: https://nsidc.org/data/nsidc-0770/versions/7 (regional files, glacier product: region 02, Western Canada and USA)
+- login: NASA Earthdata
+- what: Randolph Glacier Inventory 7.0, glacier outlines of region 02 (Western Canada and USA), around 2000
+- used by: ICE_SOURCE
+- licence: CC BY 4.0
+- cite: RGI 7.0 Consortium, 2023. Randolph Glacier Inventory - A Dataset of Global Glacier Outlines, Version 7.0. Boulder, Colorado USA. NSIDC: National Snow and Ice Data Center. doi:10.5067/f6jmovy5navz
+- note: the file name follows RGI's own pattern; if the download is called otherwise, take it in with "Pick file..."
 """
 
 
@@ -103,16 +169,43 @@ def river_regions(states):
     return [r for r in RIVER_FILES if r in wanted]
 
 
-def download_bytes(states, sea=False):
-    """Without heights and land cover: the stages that collect them find those for the map."""
-    return (FIXED_BYTES + (COUNTRIES_BYTES if sea else 0) + sum(RIVER_FILES[r][1] for r in river_regions(states))
-            + sum(data()["states"][s]["water_bytes"] for s in states))
+def alaska_alone(states):
+    return list(states) == ["AK"]
 
 
-def bytes_here(states, sea=False):
+def near_canada(states):
+    return any(data()["states"][s]["canada"] for s in states)
+
+
+def glaciers(states):
+    """The glacier inventories these states need: "alaska", "rgi02"."""
+    return sorted({data()["states"][s]["glaciers"] for s in states} - {""})
+
+
+def has_unknown_sizes(states):
+    """Are there files on the list whose size isn't known before they come (RGI)?"""
+    return "rgi02" in glaciers(states)
+
+
+def download_bytes(states, sea=False, around=False):
+    """Without heights and land cover: the stages that collect them find those for the map. Files of unknown size count 0."""
+    kinds = glaciers(states)
+    return (FIXED_BYTES + (COUNTRIES_BYTES if sea or around else 0) + (CANADA_BYTES if around and near_canada(states) else 0)
+            + (DNR_BYTES if alaska_alone(states) else 0) + (ALASKA_ICE_BYTES if "alaska" in kinds else 0)
+            + sum(RIVER_FILES[r][1] for r in river_regions(states)) + sum(data()["states"][s]["water_bytes"] for s in states))
+
+
+def bytes_here(states, sea=False, around=False):
     """How much of that another project has brought already."""
     root = shared_folder()
-    return sum(f.about_size for ds in fetch.parse(sources_list("", states, sea)) for f in ds.files if (root / f.path).is_file())
+    return sum(f.about_size or 0 for ds in fetch.parse(sources_list("", states, sea, around)) for f in ds.files if (root / f.path).is_file())
+
+
+def by_hand(states, around=False):
+    """Names of the datasets on the list that have to be downloaded by hand (with a login, or in a browser)."""
+    return ([*(["Statistics Canada's provinces"] if around and near_canada(states) else []),
+             *(["Alaska's glacier outlines (NASA Earthdata login)"] if "alaska" in glaciers(states) else []),
+             *(["RGI 7.0 glacier outlines (NASA Earthdata login)"] if "rgi02" in glaciers(states) else [])])
 
 
 def _bounds(states):
@@ -142,9 +235,13 @@ def smallest_river_km2(scale):
     return max(10, int(round(km2, digits)))
 
 
-def sources_list(name, states, sea=False):
-    """The text of SOURCES.md. sea: with what a strip of sea needs."""
-    out = [HEAD.format(name=name, states=in_words(states)), *map(rivers_entry, river_regions(states))] + ([COUNTRIES_ENTRY] if sea else [])
+def sources_list(name, states, sea=False, around=False):
+    """The text of SOURCES.md. sea: with what a strip of sea needs; around: with the land around the states."""
+    kinds = glaciers(states)
+    out = [HEAD.format(name=name, states=in_words(states)), *map(rivers_entry, river_regions(states)),
+           *([COUNTRIES_ENTRY] if sea or around else []), *([CANADA_ENTRY] if around and near_canada(states) else []),
+           *([DNR_ENTRY] if alaska_alone(states) else []), *([ALASKA_ICE_ENTRY] if "alaska" in kinds else []),
+           *([RGI02_ENTRY] if "rgi02" in kinds else [])]
     for s in states:
         state = data()["states"][s]
         out.append(f"## {_water(s)}\n- url: {USGS}/Hydrography/NHD/State/GPKG/NHD_H_{state['water']}_State_GPKG.zip\n"
@@ -159,10 +256,13 @@ def _water(state):
     return f"water/nhd/NHD_H_{data()['states'][state]['water']}_State_GPKG.zip"
 
 
-def fill(project, states, print_mm, sea_mm=0):
-    """Set up a new, empty project for these states, and save it. sea_mm: width of a strip of sea along the coasts, 0 = none."""
+def fill(project, states, print_mm, sea_mm=0, around=False):
+    """Set up a new, empty project for these states, and save it. sea_mm: width of a strip of sea along the coasts, 0 = none.
+    around: the map goes on past the state line, with the land around in one plain colour and sea all round (a margin of BORDER_MARGIN_MM);
+    sea_mm then counts for nothing."""
     states = sorted(states, key=names().get)
-    for stage in ("all_veg", "forest", "crops", "water"):
+    kinds = glaciers(states)
+    for stage in ("all_veg", "forest", "crops", *(["ice"] if kinds else []), "water", *(["unmapped"] if around else [])):
         project.add_stage(stage)
     project.set("CRS", projection(states))
     project.set("PRINT_SIZE_MM", float(print_mm))
@@ -176,10 +276,26 @@ def fill(project, states, print_mm, sea_mm=0):
         return project.to_setting(shared_folder(project.folder) / path)
     codes = ", ".join(f"'{s}'" for s in states)
     prep("info", REGION=in_words(states), REGION_TEMPLATE="US states")
-    prep("outer_border", BORDER_MARGIN_MM=0.0, BORDER_JOIN_ISLANDS_MM=2.0, BORDER_MIN_PART_MM2=25.0)
+    if around:                                            # the border around the land as new projects have it (Alaska's own recipe)
+        sea_mm = 0
+        files, wheres = [], []
+        if not set(states) <= {"AK", "HI"}:               # neighbouring states
+            files, wheres = [source(OUTLINES)], [f"STUSPS NOT IN ({codes})"]
+        if near_canada(states):
+            files, wheres = [*files, source(CANADA)], [*wheres, ""]
+        files, wheres = [*files, source(COUNTRIES)], [*wheres, "ADM0_A3 NOT IN ('USA', 'CAN')"]           # Mexico, Russia, ...
+        prep("unmapped", UNMAPPED_SOURCE=files[0] if len(files) == 1 else files, UNMAPPED_WHERE=wheres[0] if len(wheres) == 1 else wheres)
+    else:
+        prep("outer_border", BORDER_MARGIN_MM=0.0, BORDER_JOIN_ISLANDS_MM=2.0, BORDER_MIN_PART_MM2=25.0)
     if sea_mm:
         prep("outer_border", BORDER_SEA_MM=float(sea_mm), BORDER_NEIGHBOURS=source(COUNTRIES), BORDER_NEIGHBOURS_WHERE="ADM0_A3 <> 'USA'")
-    prep("land_mask", LAND_SOURCE=source(OUTLINES), LAND_WHERE=f"STUSPS IN ({codes})")
+    if alaska_alone(states):
+        prep("land_mask", LAND_SOURCE=source(DNR))
+    else:
+        prep("land_mask", LAND_SOURCE=source(OUTLINES), LAND_WHERE=f"STUSPS IN ({codes})")
+    if kinds:
+        ice = [source({"alaska": ALASKA_ICE, "rgi02": RGI02}[k]) for k in kinds]
+        prep("ice", ICE_SOURCE=ice[0] if len(ice) == 1 else ice)
     water = [source(_water(s)) for s in states]
     prep("water", WATER_SOURCE=water[0] if len(water) == 1 else water, WATER_SOURCE_LAYER=["NHDWaterbody", "NHDArea"],
          WATER_WHERE="FType IN (390, 436, 460)")
@@ -188,7 +304,7 @@ def fill(project, states, print_mm, sea_mm=0):
         prep("water", WATER_LINES_SOURCE=lines[0] if len(lines) == 1 else lines,
              WATER_LINES_WHERE=f"UPLAND_SKM >= {smallest_river_km2(rough_scale(states, print_mm))}")
     try:
-        (project.folder / fetch.LIST).write_text(sources_list(project.name, states, bool(sea_mm)), encoding="utf-8", newline="\n")
+        (project.folder / fetch.LIST).write_text(sources_list(project.name, states, bool(sea_mm), around), encoding="utf-8", newline="\n")
     except OSError as e:
         raise ProjectError(f"The list of sources can't be written: {e}")
     project.save()

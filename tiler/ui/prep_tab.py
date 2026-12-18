@@ -194,6 +194,12 @@ def _layers(text):
     return names if len(names) > 1 else (names[0] if names else "")
 
 
+def _filters(text):
+    """One filter, or a list of them (one per file; empty ones count)."""
+    parts = [w.strip() for w in text.split(";")]
+    return parts if len(parts) > 1 else parts[0]
+
+
 def make_field(setting, project, change):
     """The field for one setting, filled in; `change` is called with every new value."""
     value = project.get(setting.key, which="project" if setting.section else "prep")
@@ -224,6 +230,9 @@ def make_field(setting, project, change):
     elif setting.kind == "layers":                                  # one name, or several separated by commas (a list in the file)
         field = QLineEdit(", ".join(value) if isinstance(value, list) else str(value or ""))
         field.textChanged.connect(lambda text: change(_layers(text)))
+    elif setting.kind == "filters":                                 # one filter, or one per file separated by ; (a list in the file)
+        field = QLineEdit("; ".join(value) if isinstance(value, list) else str(value or ""))
+        field.textChanged.connect(lambda text: change(_filters(text)))
     elif setting.kind in CHOICES:
         field = ChoiceField()
         choices = CHOICES[setting.kind]
