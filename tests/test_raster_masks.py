@@ -79,3 +79,23 @@ def test_border_around_a_raster(tmp_path, margin):
     else:
         assert border.symmetric_difference(island).area < 0.01 * island.area, out
     assert "Outermost border: up to date" in run("tiler.core.prep_inputs", prep, "--status")
+
+
+def test_cell_size_picked_from_the_scale(tmp_path):
+    """A source in several cell sizes ({cell} in its path): the border's first look takes the coarsest, the land mask the coarsest that is at
+    most half the DEM's cell (46 m here: 40), never the finest it doesn't need (not even there)."""
+    make_project(tmp_path, overrides={"paths": {"BORDER_PATH": "interim/outer_border.gpkg", "OVERHANG_PATH": "interim/outer_border.gpkg"}})
+    prep = tmp_path / "prep.toml"
+    island = Point(*CENTRE).buffer(11_000)
+    for res in (200, 40):
+        write_mask(tmp_path / "ocean" / f"{res}m" / "ocean.tif", island, res=res, inside_value=0, outside_value=1)
+    set_line(prep, "LAND_SOURCE", '"ocean/{cell}m/ocean.tif"\nLAND_SOURCE_VALUES = [0]\nLAND_SOURCE_CELLS = [200, 40, 20]')
+    prep.write_text(prep.read_text(encoding="utf-8") + "\n[outer_border]\nBORDER_MARGIN_MM = 8\nBORDER_CLOSE_GAPS_MM = 5.0\nBORDER_SMOOTH_MM = 1.0\n"
+                    "BORDER_SMOOTH_PASSES = 2\nBORDER_STRAIGHT_MIN_MM = 60.0\nBORDER_MIN_PART_PERCENT = 5.0\n", encoding="utf-8")
+    out = run("tiler.core.prep_inputs", prep)
+    land = gpd.read_file(tmp_path / "interim" / "land_mask.gpkg").union_all()
+    assert land.symmetric_difference(island).area < 0.01 * island.area, out
+    assert "Land mask: up to date" in run("tiler.core.prep_inputs", prep, "--status")
+    from tiler.core.prep_inputs import at_cell
+    C = {"X_CELLS": [90, 15, 30], "DEM_RES_M": 100.0}
+    assert [at_cell(C, "X", "a/{cell}m", w) for w in (None, 50, 30, 10, ...)] == ["a/90m", "a/30m", "a/30m", "a/15m", "a/30m"]

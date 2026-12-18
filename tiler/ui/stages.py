@@ -47,8 +47,10 @@ def _where(prefix, example=""):
 
 
 def _values(prefix, what, example):
-    return Setting(f"{prefix}_SOURCE_VALUES", "Raster values", "classes", f"Only for a raster: the cell values that are {what}, separated by commas, "
-                   f"{example}. A cell of the map counts when at least half of it has one. Traced on cells half the DEM's")
+    return (Setting(f"{prefix}_SOURCE_VALUES", "Raster values", "classes", f"Only for a raster: the cell values that are {what}, separated by commas, "
+                    f"{example}. A cell of the map counts when at least half of it has one. Traced on cells half the DEM's"),
+            Setting(f"{prefix}_SOURCE_CELLS", "Cell sizes", "classes", "Only for a raster that comes in several cell sizes, with {cell} in its path "
+                    "(e.g. .../{cell}m/): the sizes there are, in m. The coarsest that is fine enough for the print is used, and only it is downloaded"))
 
 
 def _edits(prefix, more=""):
@@ -130,7 +132,7 @@ STAGES = (
           "land_mask.gpkg", "land_mask_debug.gpkg",
           (Setting("LAND_SOURCE", "Land", "mask", "Polygons: a coastline file, or the area itself for a map without a coast. Or a raster (a file, or a "
                    "folder of its tiles) whose cells say what is land: then set Raster values"),
-           _values("LAND", "land", "e.g. 0 in an ocean mask whose ocean is 1"),
+           *_values("LAND", "land", "e.g. 0 in an ocean mask whose ocean is 1"),
            _layer("LAND"), _where("LAND", "SQL filter on the attributes, e.g. STUSPS = 'IA' for one state of a national file; empty = everything"),
            Setting("LAND_MIN_ISLAND_KM2", "Smallest island", "number", "Smaller islands are dropped", "km²", "keep all"),
            Setting("LAND_FILL_HOLES_KM2", "Fill holes below", "number", "Smaller holes (lagoons, lakes) are filled", "km²", "none"),
@@ -186,7 +188,7 @@ STAGES = (
           "ice_mask.gpkg", "ice_mask_debug.gpkg",
           (Setting("ICE_SOURCE", "Glaciers", "masks", "Glacier polygons, or a raster (a file, or a folder of its tiles) whose cells say what is ice: "
                    "then set Raster values. Several count as one"),
-           _values("ICE", "ice", "e.g. 1 in an ice mask"),
+           *_values("ICE", "ice", "e.g. 1 in an ice mask"),
            _layer("ICE"),
            *_size("ICE_CLOSE_GAPS_M", "Close gaps", "Glaciers are joined across gaps up to twice this wide", "none, the outlines stay exact"),
            *_size("ICE_MIN_AREA_KM2", "Smallest glacier", "Smaller ones are dropped; glaciers less than the thinnest printed line apart count as one, "

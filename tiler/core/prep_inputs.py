@@ -85,9 +85,9 @@ _OPTIONAL_STAGES = {"outer_border": ("BORDER_MARGIN_MM", "BORDER_CLOSE_GAPS_MM",
                     "ice": ("ICE_SOURCE",),
                     "water": ("WATER_SOURCE",),
                     "info": ()}                                      # its settings are all optional: the section alone switches it on
-_OPTIONAL = ("VERBOSE", "BORDER_JOIN_ISLANDS_MM", "BORDER_MIN_PART_MM2", "BORDER_SEA_MM", "BORDER_NEIGHBOURS", "BORDER_NEIGHBOURS_WHERE", "BORDER_EDITS", "LAND_SOURCE_LAYER", "LAND_SOURCE_VALUES", "LAND_WHERE", "LAND_EDITS", "UNMAPPED_SOURCE_LAYER", "UNMAPPED_WHERE", "UNMAPPED_EASE_RATIO", "UNMAPPED_EASE_MAX_M",
+_OPTIONAL = ("VERBOSE", "BORDER_JOIN_ISLANDS_MM", "BORDER_MIN_PART_MM2", "BORDER_SEA_MM", "BORDER_NEIGHBOURS", "BORDER_NEIGHBOURS_WHERE", "BORDER_EDITS", "LAND_SOURCE_LAYER", "LAND_SOURCE_VALUES", "LAND_SOURCE_CELLS", "LAND_WHERE", "LAND_EDITS", "UNMAPPED_SOURCE_LAYER", "UNMAPPED_WHERE", "UNMAPPED_EASE_RATIO", "UNMAPPED_EASE_MAX_M",
              "UNMAPPED_EDITS", "DEM_RES_M", "COVER_YEAR",
-             "ALL_VEG_EDITS", "CROPS_EDITS", "FOREST_EDITS", "ICE_SOURCE_LAYER", "ICE_SOURCE_VALUES", "ICE_EDITS",
+             "ALL_VEG_EDITS", "CROPS_EDITS", "FOREST_EDITS", "ICE_SOURCE_LAYER", "ICE_SOURCE_VALUES", "ICE_SOURCE_CELLS", "ICE_EDITS",
              "WATER_SOURCE_LAYER", "WATER_WHERE", "WATER_JOIN_BY", "WATER_EDITS",
              "WATER_LINES_SOURCE", "WATER_LINES_SOURCE_LAYER", "WATER_LINES_WHERE",
              "BOWTIE_SMALLER_SIZES", "BOWTIE_TWO_FROM_WIDTHS", "BOWTIE_TWO_INSET", "REGION", "REGION_TEMPLATE", *print_sizes.KEYS)
@@ -448,12 +448,12 @@ class ByHand(SystemExit):
         self.files = files
 
 
-def need_source(C, key):
+def need_source(C, key, want=...):
     """Stop if a source isn't set, or if files of it that are on the project's list aren't there. Those a program can get are downloaded first
-    when the stage runs; --status only says how many there are."""
+    when the stage runs; --status only says how many there are. want: the cell size, for a path with {cell} in it (at_cell)."""
     if not C[key]:
         raise SystemExit(f"{key} is not set in the prep config")
-    need_files(C, key, C[key] if isinstance(C[key], list) else [C[key]])
+    need_files(C, key, water_sources(C, key, want))
 
 
 def need_files(C, key, paths):
@@ -737,6 +737,7 @@ def raster_values(C, key):
 
 
 RASTER_CELLS_ACROSS = 2000         # the outermost border's first look at a raster: about this many cells along its longer side
+FIRST_LOOK = "Reading the land raster, a first look"
 
 
 def raster_box(C, paths):
@@ -767,6 +768,8 @@ def read_raster_union(C, paths, values, cell, box, doing="Reading the raster"):
     for layer in layers:
         with rasterio.open(layer.path) as src:
             own.append(dem_sources_metres(src))
+    if min(own) > cell * 1.05 and doing != FIRST_LOOK:
+        info(f"  {', '.join(l.label for l in layers)}: cells of {min(own):,.0f} m, coarser than the {cell:,.0f} m the print could show")
     cell = max(cell, min(own))
     x0, y0, x1, y1 = box
     x0, y0 = math.floor(x0 / cell) * cell, math.floor(y0 / cell) * cell
@@ -811,18 +814,18 @@ def read_source(C, key, cell, box, where=None, **vector):
     return (found[0] if len(found) == 1 else polys_only(shapely.union_all(found))), n
 
 
-def source_params(C, key, cell=None):
+def source_params(C, key, cell=None, want=...):
     """For a signature: KEY_VALUES and the cell, only when the source has rasters, so the results of vector sources stay up to date."""
-    if not any(is_raster(p) for p in water_sources(C, key)):
+    if not any(is_raster(p) for p in water_sources(C, key, want)):
         return {}
     if C.get(where := key.replace("_SOURCE", "_WHERE")):
         raise SystemExit(f"config: {where} filters attributes, and {key} is a raster: leave it empty (its cells are picked with {key}_VALUES)")
     return {f"{key}_VALUES": raster_values(C, key), **({f"{key}_cell_m": round(cell, 3)} if cell else {})}
 
 
-def source_files(C, key):
+def source_files(C, key, want=...):
     """The raw files of a source setting, for a signature: of a folder of tiles only those on the project's list."""
-    return [f for p in water_sources(C, key) for f in (raster_files(C, [p]) if is_raster(p) and Path(p).is_dir() else [p])]
+    return [f for p in water_sources(C, key, want) for f in (raster_files(C, [p]) if is_raster(p) and Path(p).is_dir() else [p])]
 
 
 def connected(geoms):
@@ -1037,16 +1040,18 @@ def read_neighbours(C, land, reach):
 def border_land_from_raster(C, scale_of):
     """The land for the outermost border from a raster: a first look at the whole raster (RASTER_CELLS_ACROSS cells), which gives the scale;
     then, where the border is the land's own outline, the land again on the cells the stages after it use."""
-    values, paths = raster_values(C, "LAND_SOURCE"), [C["LAND_SOURCE"]]
+    values, paths = raster_values(C, "LAND_SOURCE"), water_sources(C, "LAND_SOURCE", None)
     with step("Reading the land raster, a first look"):
         x0, y0, x1, y1 = raster_box(C, paths)
         rough = max(x1 - x0, y1 - y0) / RASTER_CELLS_ACROSS
-        land, _ = read_raster_union(C, paths, values, rough, (x0, y0, x1, y1), "Reading the land raster")
+        land, _ = read_raster_union(C, paths, values, rough, (x0, y0, x1, y1), FIRST_LOOK)
     if land.is_empty or C["BORDER_MARGIN_MM"]:
         return land                                       # a border off the coast is smooth on the scale of millimetres: the first look will do
     cell = cell_size_m(scale_of(land), C["NOZZLE_MM"], C["CELL_NOZZLE_RATIO"]) / 2
     if cell >= rough * 0.9:
         return land
+    paths = water_sources(C, "LAND_SOURCE", cell)                   # with {cell} in it: the size the stages after use, downloaded now if need be
+    need_files(C, "LAND_SOURCE", paths)
     with step("Reading the land raster"):
         b = land.buffer(2 * rough).bounds
         return read_raster_union(C, paths, values, cell, b, "Reading the land raster")[0]
@@ -1055,7 +1060,7 @@ def border_land_from_raster(C, scale_of):
 def plan_border(C, create=False):
     out = Path(C["INTERIM_FOLDER"]) / "outer_border.gpkg"
     need_own_path(C, "BORDER_PATH", out, "outer_border")
-    need_source(C, "LAND_SOURCE")
+    need_source(C, "LAND_SOURCE", None)                   # with {cell} in it: the coarsest, for a first look
     keys = _OPTIONAL_STAGES["outer_border"]
     need_numbers(C, keys)
     if type(C["BORDER_SMOOTH_PASSES"]) is not int or C["BORDER_SMOOTH_PASSES"] > 6:
@@ -1068,8 +1073,8 @@ def plan_border(C, create=False):
     params |= {k: C[k] for k in extra if C[k] and not C["BORDER_MARGIN_MM"]}          # only when used: borders made before these came stay up to date
     if C["BORDER_MIN_PART_MM2"] and not C["BORDER_MARGIN_MM"] and not sea_strip_mm(C):
         params["small_parts"] = "at-the-final-scale"      # see stage_border; a strip of sea did this all along
-    raw = source_files(C, "LAND_SOURCE")
-    params |= source_params(C, "LAND_SOURCE")
+    raw = source_files(C, "LAND_SOURCE", None)
+    params |= source_params(C, "LAND_SOURCE", want=None)
     if sea_strip_mm(C):
         if not C["FIXED_SCALE"] and C["PRINT_SIZE_MM"] <= 2 * C["BORDER_SEA_MM"]:
             raise SystemExit("config: PRINT_SIZE_MM must be more than twice BORDER_SEA_MM")
@@ -1091,7 +1096,7 @@ def stage_border(C, force):
     if stage_is_current(C, "outer_border", "Outermost border", plan, force):
         return
     out, (dbg,), crs = plan.out, plan.others, C["CRS"]
-    info(f"Outermost border around the land in {os.path.basename(C['LAND_SOURCE'])}")
+    info(f"Outermost border around the land in {Path(water_sources(C, 'LAND_SOURCE', None)[0]).name}")
 
     def scale_of(g):
         if C["FIXED_SCALE"]:
@@ -1099,14 +1104,14 @@ def stage_border(C, force):
         x0, y0, x1, y1 = g.bounds
         real = {"long": max(x1 - x0, y1 - y0), "width": x1 - x0, "height": y1 - y0}[C["PRINT_SIZE_AXIS"]]
         return real * 1000.0 / (C["PRINT_SIZE_MM"] - 2 * C["BORDER_MARGIN_MM"])
-    if is_raster(C["LAND_SOURCE"]):
+    if is_raster(water_sources(C, "LAND_SOURCE", None)[0]):
         land = border_land_from_raster(C, scale_of)
     else:
         with step("Reading and dissolving the land polygons"):
             land, _ = read_union(source_path(C, "LAND_SOURCE"), crs, C["LAND_SOURCE_LAYER"], C["LAND_WHERE"])
     if land.is_empty:
         raise SystemExit(f"there are no polygons in {C['LAND_SOURCE']}" + (" that match LAND_WHERE" if C["LAND_WHERE"] else "")
-                         + (" with LAND_SOURCE_VALUES" if is_raster(C["LAND_SOURCE"]) else ""))
+                         + (" with LAND_SOURCE_VALUES" if is_raster(water_sources(C, "LAND_SOURCE", None)[0]) else ""))
     with step("Drawing the outline"):
         scale = scale_of(land)
         if C["BORDER_MARGIN_MM"] == 0:                     # the land's own outline (a state, a country without a coast): all of it, as it is
@@ -1187,7 +1192,7 @@ def stage_land_mask(C, force):
     if stage_is_current(C, "land_mask", "Land mask", plan, force):
         return
     out, (dbg,) = plan.out, plan.others
-    info(f"Land mask from {os.path.basename(C['LAND_SOURCE'])}")
+    info(f"Land mask from {Path(water_sources(C, 'LAND_SOURCE')[0]).name}")
     crs = C["CRS"]
     aoi = outer_border(C).buffer(C["LAND_CLIP_PAD_KM"] * 1000.0, join_style=2)
     with step("Reading and dissolving the land polygons"):
@@ -2199,9 +2204,28 @@ def _line_sizes():
     return [s.ground for s in print_sizes.SIZES["water"] if s.ground.startswith("WATER_LINES_")]
 
 
-def water_sources(C, key="WATER_SOURCE"):
-    """The files of WATER_SOURCE (or another key of _ONE_OR_MORE), as a list."""
-    return [C[key]] if isinstance(C[key], str) and C[key] else C[key] or []
+def water_sources(C, key="WATER_SOURCE", want=...):
+    """The files of WATER_SOURCE (or another key of _ONE_OR_MORE, or one of a single path), as a list, each with {cell} filled in (at_cell)."""
+    paths = [C[key]] if isinstance(C[key], str) and C[key] else C[key] or []
+    return [at_cell(C, key, p, want) for p in paths]
+
+
+CELL = "{cell}"                    # in a source path: the raster comes in several cell sizes (KEY_CELLS), one folder or file each
+
+
+def at_cell(C, key, path, want=...):
+    """A source path with {cell} in it, filled in with the coarsest of KEY_CELLS no coarser than `want` (m), or the finest there is.
+    want: ... = the cell the stages after the border trace masks on (mask_cell); None = the coarsest (the border's first look, or no border yet).
+    So a map only ever downloads the one size it needs."""
+    if CELL not in str(path):
+        return path
+    cells = C.get(f"{key}_CELLS")
+    if not isinstance(cells, list) or not cells or not all(isinstance(c, (int, float)) and not isinstance(c, bool) and c > 0 for c in cells):
+        raise SystemExit(f"config: {key} has {CELL} in it: set {key}_CELLS to the cell sizes it comes in, in m, e.g. [90, 30, 15]")
+    cells = sorted(set(cells), reverse=True)
+    want = mask_cell(C) if want is ... else want
+    pick = cells[0] if want is None else next((c for c in cells if c <= want * 1.001), cells[-1])
+    return str(path).replace(CELL, f"{pick:g}")
 
 
 def plan_water(C, create=False):
