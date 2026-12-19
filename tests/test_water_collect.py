@@ -115,7 +115,7 @@ def test_collected_and_used(tmp_path, server, monkeypatch):
     status = run("tiler.core.prep_inputs", prep, "--status")
     assert "Collect surface water: not run yet" in status and "Surface water: waiting for Collect surface water" in status and not server.asked, status
     out = run("tiler.core.prep_inputs", prep)
-    assert "OpenStreetMap water (Geofabrik extracts): 1 files" in out, out
+    assert "OpenStreetMap water (Geofabrik extracts): 1 file," in out, out
     plan = json.loads((tmp_path / "interim" / "water_plan.json").read_text(encoding="utf-8"))
     assert plan["provider"] == "osm" and [t["path"] for t in plan["tiles"]] == ["water/osm/isle-latest-free.shp.zip"]
     assert (tmp_path / "sources" / plan["tiles"][0]["path"]).read_bytes() == server.files[url]

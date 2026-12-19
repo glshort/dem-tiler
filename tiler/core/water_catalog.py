@@ -7,6 +7,11 @@ Two providers, one per map (their layers and attributes differ):
 Automatic: nhd when every point of the map lies in a US state and in no other country, else osm. Which state or region a point is in is read from
 Geofabrik's index of its regions (their outlines reach a little past the borders, so a point near a border counts as abroad too: osm then).
 
+Extra water from a raster (WATER_EXTRA, "automatic" or "none"), as for the heights: each vector provider has a detail on the ground (DETAIL_M:
+NHD's 1 : 24,000, about 12 m). When the map wants finer (half its cell, as heights do) and a raster with smaller cells covers the map (EXTRAS, the
+coarsest that is fine enough, else the finest), its water is added to the polygons where they have none (farm ponds, creeks NHD draws only as
+lines); the polygons keep their own outlines. Its files are the land cover provider's, so they are downloaded once for both.
+
 The area is given as points in longitude and latitude, as for the heights (dem_catalog.area_points)."""
 import json
 from functools import cache
@@ -22,6 +27,10 @@ VERSION = 1                        # of the rule and the providers: a new one pu
 INDEX = "https://download.geofabrik.de/index-v1.json"
 ROOT = Path(__file__).resolve().parents[2]
 PROVIDERS = ("automatic", "nhd", "osm")
+EXTRA = ("automatic", "none")      # WATER_EXTRA
+DETAIL_M = {"nhd": 12.0, "osm": 10.0}      # what the polygons show on the ground, about (NHD: 1 : 24,000 maps; OSM: traced on imagery, uneven)
+EXTRAS = {"iowa_hrlc": [1]}        # rasters that can add water, with their water classes (cover_catalog's providers: the same files)
+COVERED = 0.98                     # an extra raster is taken when it has data at this share of the points
 
 NHD_URL = "https://prd-tnm.s3.amazonaws.com/StagedProducts/Hydrography/NHD/State/GPKG/NHD_H_{}_State_GPKG.zip"
 NHD = {"name": "nhd", "label": "USGS National Hydrography Dataset (NHD), by state", "folder": "water/nhd/",
@@ -140,9 +149,31 @@ def _osm_path(url):
     return OSM["folder"] + urlparse(url).path.lstrip("/")
 
 
-def plan(points, which, say=print, index=None):
+def extra_wanted(kind, cell_m, extra="automatic"):
+    """Is extra water from a raster considered? When the map's cell is finer than twice the polygons' detail (source detail at most half the
+    map's cell, as for heights)."""
+    return extra == "automatic" and cell_m is not None and cell_m < 2 * DETAIL_M[kind]
+
+
+def choose_extra(kind, lon, lat, cell_m, extra="automatic", catalogue=None):
+    """(raster provider, its water classes) to add, or None: of those finer than the polygons that cover the map (COVERED of the points), the
+    coarsest with cells at most half the map's, else the finest. catalogue: {key: (provider, classes)} instead of the real ones (tests)."""
+    if not extra_wanted(kind, cell_m, extra) or not len(lon):
+        return None
+    if catalogue is None:
+        from tiler.core.cover_catalog import MAKE, YEARS
+        catalogue = {k: (MAKE[k](max(YEARS[k])), v) for k, v in EXTRAS.items()}
+    fit = [(p, v) for p, v in catalogue.values() if p.cell_m < DETAIL_M[kind] and p.covers(lon, lat).mean() >= COVERED]
+    if not fit:
+        return None
+    fine = [pv for pv in fit if pv[0].cell_m <= cell_m / 2]
+    return max(fine, key=lambda pv: pv[0].cell_m) if fine else min(fit, key=lambda pv: pv[0].cell_m)
+
+
+def plan(points, which, say=print, index=None, cell_m=None, extra="automatic", extras=None):
     """What to download for an area: a dict for the plan file, shaped like the DEM plan (sources, tiles), plus the layer, filter and the file
-    inside each download that the water stage reads."""
+    inside each download that the water stage reads, and the extra water from a raster ("extra": its source's name and water classes), if any.
+    cell_m: the map's cell on the ground; extras: as choose_extra's catalogue (tests)."""
     lon, lat = points
     regs = regions(index)
     within = inside(regs, lon, lat)
@@ -167,6 +198,19 @@ def plan(points, which, say=print, index=None):
         tiles = [Tile(_osm_path(r.shp), u, found.get(u)) for r, u in zip(picked, urls) if u in found]
         warnings += [f"{r.shp}: not there" for r, u in zip(picked, urls) if u not in found]
     about = {k: source[k] for k in ("name", "label", "folder", "info")}
-    return {"version": VERSION, "provider": source["name"], "layer": source["layer"], "where": source["where"], "inner": source["inner"],
-            "sources": [about], "warnings": warnings,
-            "tiles": [{"path": t.path, "url": t.url, "size": t.size, "source": source["name"]} for t in tiles]}
+    out = {"version": VERSION, "provider": source["name"], "layer": source["layer"], "where": source["where"], "inner": source["inner"],
+           "sources": [about], "warnings": warnings,
+           "tiles": [{"path": t.path, "url": t.url, "size": t.size, "source": source["name"]} for t in tiles]}
+    if picked := choose_extra(kind, np.asarray(lon), np.asarray(lat), cell_m, extra, extras):
+        p, values = picked
+        mine = p.covers(lon, lat)
+        more = p.tiles(np.asarray(lon)[mine], np.asarray(lat)[mine], say)
+        say(f"  extra water from {p.label} ({p.cell_m:g} m cells, classes {', '.join(map(str, values))}): {len(more)} files")
+        if p.cell_m > cell_m / 2:
+            warnings.append(f"{p.label} is the finest water there is here: {p.cell_m:g} m cells, the map could show {cell_m / 2:.1f} m")
+        out["sources"].append({**p.about(), "values": values})
+        out["extra"] = {"source": p.name, "values": values}
+        out["tiles"] += [{"path": t.path, "url": t.url, "size": t.size, "source": p.name} for t in more]
+    elif extra_wanted(kind, cell_m, extra):
+        say(f"  no raster finer than {source['label']} covers this map: polygons only")
+    return out

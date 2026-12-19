@@ -35,7 +35,7 @@ class Stage(NamedTuple):
 
 CHOICES = {"resampling": ("average", "bilinear", "cubic", "cubic_spline", "lanczos", "nearest", "med", "mode", "min", "max"),
            "dem_kind": ("automatic", "bare ground", "surface"), "cover_provider": cover_catalog.PROVIDERS, "cover_year": (cover_catalog.LATEST, *map(str, cover_catalog.ALL_YEARS)),
-           "water_provider": water_catalog.PROVIDERS}
+           "water_provider": water_catalog.PROVIDERS, "water_extra": water_catalog.EXTRA}
 RADIOS = {"grid_lines": (("latlon", "Latitude / longitude"), ("rectangular", "Rectangular"))}     # (value in the file, text); the first when not set
 
 
@@ -181,7 +181,9 @@ STAGES = (
     Stage("water_collect", "Collect surface water", "Finds and downloads lake and river polygons for the map's land: USGS NHD (per state) if the map "
           "is all in the US, else OpenStreetMap (Geofabrik extracts). Used by Surface water with no polygons set.",
           "water_plan.json", "",
-          (Setting("WATER_PROVIDER", "Provider", "water_provider", "Automatic: NHD if the whole map is in US states, else OpenStreetMap"),),
+          (Setting("WATER_PROVIDER", "Provider", "water_provider", "Automatic: NHD if the whole map is in US states, else OpenStreetMap"),
+           Setting("WATER_EXTRA", "Extra water", "water_extra", "Automatic: cells < 2× the polygons' detail (NHD 12 m, OSM 10 m): adds a finer "
+                   "raster's water where the polygons have none (Iowa 2009, 1 m). None: polygons only")),
           after=("outer_border", "land_mask")),
     Stage("water", "Surface water", "Printable lakes and rivers, joined and widened.",
           "water_mask.gpkg", "water_mask_debug.gpkg",

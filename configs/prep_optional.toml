@@ -152,9 +152,12 @@ ICE_EDITS = "ice_edits.gpkg"       # your own changes, like LAND_EDITS. Nothing 
 # Finds lake and river polygons for the land inside the outermost border and downloads them. Automatic: the USGS NHD (one file per state) when the
 # whole map lies in US states, else OpenStreetMap water from Geofabrik (the smallest regions that hold the map). Used by [water] when its
 # WATER_SOURCE is empty (""); its own WATER_SOURCE_LAYER and WATER_WHERE win over the provider's.
+# Extra water: when the map could show water finer than the polygons do (its cell under twice their detail: NHD about 12 m, OSM about 10 m) and a
+# finer raster covers it (Iowa's 1 m land cover, the same files as the land cover's), the raster's water is added where the polygons have none.
 # Output: interim/water_plan.json (the files, layers and filter picked).
 [water_collect]
 WATER_PROVIDER = "automatic"       # "automatic", "nhd" (US states) or "osm" (anywhere)
+WATER_EXTRA = "automatic"          # "automatic" (add a finer raster's water when the scale calls for it) or "none" (polygons only)
 
 
 # ---------------------------------------------------------------- stage 7: surface water (lakes and rivers)

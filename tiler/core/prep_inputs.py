@@ -90,7 +90,7 @@ _OPTIONAL_STAGES = {"outer_border": ("BORDER_MARGIN_MM", "BORDER_CLOSE_GAPS_MM",
                     "water": ("WATER_SOURCE",),
                     "info": ()}                                      # its settings are all optional: the section alone switches it on
 _OPTIONAL = ("VERBOSE", "BORDER_JOIN_ISLANDS_MM", "BORDER_MIN_PART_MM2", "BORDER_SEA_MM", "BORDER_NEIGHBOURS", "BORDER_NEIGHBOURS_WHERE", "BORDER_EDITS", "LAND_SOURCE_LAYER", "LAND_SOURCE_VALUES", "LAND_SOURCE_CELLS", "LAND_WHERE", "LAND_EDITS", "UNMAPPED_SOURCE_LAYER", "UNMAPPED_WHERE", "UNMAPPED_EASE_RATIO", "UNMAPPED_EASE_MAX_M",
-             "UNMAPPED_EDITS", "DEM_RES_M", "COVER_YEAR",
+             "UNMAPPED_EDITS", "DEM_RES_M", "COVER_YEAR", "WATER_EXTRA",
              "ALL_VEG_EDITS", "CROPS_EDITS", "FOREST_EDITS", "ICE_SOURCE_LAYER", "ICE_SOURCE_VALUES", "ICE_SOURCE_CELLS", "ICE_EDITS",
              "WATER_SOURCE_LAYER", "WATER_WHERE", "WATER_JOIN_BY", "WATER_EDITS",
              "WATER_LINES_SOURCE", "WATER_LINES_SOURCE_LAYER", "WATER_LINES_WHERE",
@@ -163,7 +163,10 @@ def load_config(path, **changes):
         C["COVER_YEAR"] = cover_catalog.LATEST
     if C["WATER_PROVIDER"] is not None and C["WATER_PROVIDER"] not in water_catalog.PROVIDERS:
         raise SystemExit(f"config: WATER_PROVIDER must be one of {', '.join(repr(k) for k in water_catalog.PROVIDERS)}")
-    elif str(C["COVER_YEAR"]).isdecimal():                # the app writes its choices as text
+    C["WATER_EXTRA"] = C["WATER_EXTRA"] or water_catalog.EXTRA[0]
+    if C["WATER_EXTRA"] not in water_catalog.EXTRA:
+        raise SystemExit(f"config: WATER_EXTRA must be one of {', '.join(repr(k) for k in water_catalog.EXTRA)}")
+    if str(C["COVER_YEAR"]).isdecimal():                  # the app writes its choices as text
         C["COVER_YEAR"] = int(C["COVER_YEAR"])
     if C["COVER_YEAR"] != cover_catalog.LATEST and C["COVER_YEAR"] not in cover_catalog.ALL_YEARS:
         raise SystemExit(f"config: COVER_YEAR must be \"latest\" or one of the years there is land cover for: {', '.join(map(str, cover_catalog.ALL_YEARS))}")
@@ -779,7 +782,7 @@ def read_raster_union(C, paths, values, cell, box, doing="Reading the raster"):
         with rasterio.open(layer.path) as src:
             own.append(dem_sources_metres(src))
     if min(own) > cell * 1.05 and doing != FIRST_LOOK:
-        info(f"  {', '.join(l.label for l in layers)}: cells of {min(own):,.0f} m, coarser than the {cell:,.0f} m the print could show")
+        info(f"  {', '.join(l.label for l in layers)}: cells of {min(own):,.3g} m, coarser than the {cell:,.3g} m the print could show")
     cell = max(cell, min(own))
     x0, y0, x1, y1 = box
     x0, y0 = math.floor(x0 / cell) * cell, math.floor(y0 / cell) * cell
@@ -1976,12 +1979,22 @@ def water_view(C):
     except (OSError, ValueError):
         raise Waiting("surface water needs water_plan.json: run the Collect surface water stage first", "water_collect")
     shared, inner = sources.shared_folder(C["_PROJECT"]), found.get("inner") or ""
-    files = [str(shared / t["path"]) + (f"/{inner}" if inner else "") for t in found["tiles"]]
+    files = [str(shared / t["path"]) + (f"/{inner}" if inner else "") for t in found["tiles"] if t.get("source", found["provider"]) == found["provider"]]
     out = dict(C)
     out["WATER_SOURCE"] = files[0] if len(files) == 1 else files
     out["WATER_SOURCE_LAYER"] = C["WATER_SOURCE_LAYER"] or found.get("layer")
     out["WATER_WHERE"] = C["WATER_WHERE"] or found.get("where")
+    if extra := found.get("extra"):
+        about = next(s for s in found["sources"] if s["name"] == extra["source"])
+        out["_WATER_EXTRA"] = {"paths": [str(shared / t["path"]) for t in found["tiles"] if t.get("source") == extra["source"]],
+                               "values": extra["values"], "label": about["label"], "cell_m": about.get("cell_m"),
+                               "detail_m": water_catalog.DETAIL_M.get(found["provider"], 0.0)}
     return out
+
+
+def extra_paths(C):
+    """The files of the extra water raster (water_view), if there is one."""
+    return (C.get("_WATER_EXTRA") or {}).get("paths", [])
 
 
 def plan_water_collect(C, create=False):
@@ -1990,6 +2003,8 @@ def plan_water_collect(C, create=False):
     need_result(masks[0], "Collect surface water", "land_mask")
     own, made = border_input(C)
     params = {"WATER_PROVIDER": C["WATER_PROVIDER"], "catalogue": water_catalog.VERSION, "CRS_WKT": C["CRS_WKT"]}
+    if any(water_catalog.extra_wanted(k, C["DEM_RES_M"], C["WATER_EXTRA"]) for k in water_catalog.DETAIL_M):
+        params["extra"] = water_catalog.EXTRAS           # only then: other plans stay up to date
     return Plan(stage_signature("water_collect", WATER_COLLECT_VERSION, params, own, masks + made), water_plan_path(C), [])
 
 
@@ -2008,7 +2023,7 @@ def stage_water_collect(C, force):
             lon, lat = dem_catalog.area_points(parts, C["CRS"], 3000.0, margin, outer_border(C).buffer(margin))
         if not len(lon):
             raise SystemExit("Collect surface water: there is no land inside the outermost border")
-        found = water_catalog.plan((lon, lat), C["WATER_PROVIDER"], info)
+        found = water_catalog.plan((lon, lat), C["WATER_PROVIDER"], info, cell_m=C["DEM_RES_M"], extra=C["WATER_EXTRA"])
         for text in found["warnings"]:
             warn(f"  {text}")
         if not found["tiles"]:
@@ -2017,9 +2032,11 @@ def stage_water_collect(C, force):
         dem_catalog.write_plan(tmp, found)
         put_result(C, "water_collect", tmp, plan.out)
         stage_done(C, "water_collect", plan)
-        size = sum(t["size"] or 0 for t in found["tiles"])
-        info(f"  {found['sources'][0]['label']}: {len(found['tiles']):,} files, {fetch.size_text(size)}")
-    need_files(C, "Collect surface water", water_sources(water_view(C)))
+        for s in found["sources"]:
+            mine = [t for t in found["tiles"] if t["source"] == s["name"]]
+            info(f"  {s['label']}: {len(mine):,} file{'s' if len(mine) != 1 else ''}, {fetch.size_text(sum(t['size'] or 0 for t in mine))}")
+    view = water_view(C)
+    need_files(C, "Collect surface water", water_sources(view) + extra_paths(view))
 
 
 def cover_raster(C, pre, path, force):
@@ -2318,6 +2335,26 @@ def stage_ice(C, force):
 
 # ---------------------------------------------------------------- stage 7: surface water (lakes and rivers)
 WATER_VERSION = "water-v1"
+WATER_EXTRA_VERSION = 1            # of the way extra water from a raster is added (add_extra_water)
+EXTRA_GAP_CELLS = 2                # extra water within this many raster cells of the polygons is theirs (at least; or the polygons' own detail)
+
+
+def add_extra_water(water, extra, cell, min_area=0.0, detail=0.0):
+    """The polygons `water` plus the raster's `extra` water where they have none. Within 2 x gap of the polygons (gap: their detail on the
+    ground, at least EXTRA_GAP_CELLS cells) the water is theirs: their outlines win, and a shore the raster draws a little elsewhere adds
+    nothing. Of the rest, pieces of at least min_area m2 are added, grown back over that strip within the raster's water so a creek still
+    reaches its lake (taking the raster's shore only right there). Returns (water, the pieces added)."""
+    if extra.is_empty:
+        return water, []
+    reach = 2 * max(EXTRA_GAP_CELLS * cell, detail)
+    own = polys_only(extra.difference(water.buffer(reach, quad_segs=4))) if not water.is_empty else extra
+    pieces = np.array([p for p in shapely.get_parts(own) if p.area >= max(min_area, cell * cell)], dtype=object)
+    if not len(pieces):
+        return water, []
+    grown = polys_only(shapely.intersection(shapely.union_all(shapely.buffer(pieces, reach + cell, quad_segs=2)), extra))
+    added = polys_only(shapely.difference(grown, water)) if not water.is_empty else grown
+    added = [p for p in shapely.get_parts(added) if p.intersects(shapely.union_all(pieces))]
+    return polys_only(shapely.union_all([water, *added])), added
 
 
 def _line_sizes():
@@ -2364,7 +2401,9 @@ def plan_water(C, create=False):
         params["WATER_JOIN_BY"] = C["WATER_JOIN_BY"]
     if C["WATER_LINES_SOURCE"]:
         params.update({k: C[k] for k in (*_line_sizes(), "WATER_LINES_SOURCE_LAYER", "WATER_LINES_WHERE")})
-    sources = [*water_sources(C), *water_sources(C, "WATER_LINES_SOURCE")]
+    if extra := C.get("_WATER_EXTRA"):                  # only then: other results stay up to date
+        params["extra"] = {"values": extra["values"], "cell_m": round(mask_cell(C), 3), "detail_m": extra["detail_m"], "version": WATER_EXTRA_VERSION}
+    sources = [*water_sources(C), *water_sources(C, "WATER_LINES_SOURCE"), *extra_paths(C)]
     return Plan(stage_signature("water", WATER_VERSION, params, [*sources, *own], [land_path, *made]),
                 folder / "water_mask.gpkg", [folder / "water_mask_debug.gpkg"])
 
@@ -2407,6 +2446,16 @@ def stage_water(C, force):
             water = polys_only(shapely.force_2d(water))
     if C["WATER_SOURCE"] and water.is_empty:
         warn("no lakes or rivers on this map: check WATER_SOURCE, WATER_WHERE and WATER_MIN_SOURCE_KM2")
+    extra_added = []
+    if extra := C.get("_WATER_EXTRA"):
+        cell = mask_cell(C)
+        raster, _ = read_raster_union(C, extra["paths"], extra["values"], cell, outer_border(C).bounds, f"Reading the water of {extra['label']}")
+        with step(f"Adding water the polygons lack, from {extra['label']}"):
+            cell = max(cell, extra["cell_m"] or 0)           # read_raster_union never traces finer than the raster
+            water, extra_added = add_extra_water(water, raster, cell, C["WATER_MIN_SOURCE_KM2"] * 1e6, extra["detail_m"])
+        more = sum(p.area for p in extra_added)
+        info(f"  {len(extra_added):,} pieces of water added from {extra['label']}, "
+             + (f"{more / 1e6:,.2f} km2" if more >= 1e5 else f"{more:,.0f} m2"))
     with step("Clipping to the land mask"):
         land = polys_only(gpd.read_file(land_path).to_crs(crs).geometry.union_all())
         source = [p for p in shapely.get_parts(polys_only(water.intersection(land))) if not p.is_empty]
@@ -2447,7 +2496,7 @@ def stage_water(C, force):
     final = [p for p in shapely.get_parts(water) if not p.is_empty]
     with step(f"Writing {out.name}"):
         write_result(C, "water", plan, final)
-        write_layers(dbg, {"source_on_land": parts_gdf(source, crs), "lines_on_land": gpd.GeoDataFrame(geometry=list(lines), crs=crs), "dropped_small": parts_gdf(dropped, crs),
+        write_layers(dbg, {"source_on_land": parts_gdf(source, crs), **({"extra_added": parts_gdf(extra_added, crs)} if extra else {}), "lines_on_land": gpd.GeoDataFrame(geometry=list(lines), crs=crs), "dropped_small": parts_gdf(dropped, crs),
                            "filled_islands": parts_gdf(filled, crs), "edits_added": parts_gdf(shapely.get_parts(added), crs),
                            "edits_removed": parts_gdf(shapely.get_parts(removed), crs)}, crs)
     if n_lines:
