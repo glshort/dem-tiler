@@ -1,8 +1,8 @@
 """A new project for an area of the user's own: a GeoPackage of land polygons (a circle somewhere in Iowa, an island, a county). No Qt in here.
 
 The file is copied into the project folder (hand-made files live there) and is the land source; its own outline is the map's edge (BORDER_MARGIN_MM 0,
-every piece kept). The projection comes from its extent (core/projection.py). Heights and land cover from the collect stages; vegetation from
-the land cover; no water, glaciers or neighbouring land, which have no source to come from (stages to add by hand)."""
+every piece kept). The projection comes from its extent (core/projection.py). Heights, land cover and lake and river polygons from the collect
+stages; vegetation from the land cover. No glaciers, rivers drawn as lines or neighbouring land, which have no source to come from (to add by hand)."""
 import shutil
 from pathlib import Path
 
@@ -14,7 +14,7 @@ from tiler.ui.project import ProjectError
 NAME = "Custom region"
 FILTER = "GeoPackage (*.gpkg)"
 POLYGONS = ("Polygon", "MultiPolygon", "Polygon Z", "MultiPolygon Z", "3D Polygon", "3D MultiPolygon")
-STAGES = ("all_veg", "forest")                       # from the land cover the collect stage finds
+STAGES = ("all_veg", "forest", "water")              # from the land cover and the water the collect stages find
 
 
 def polygon_layers(path):

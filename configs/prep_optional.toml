@@ -147,6 +147,15 @@ ICE_MIN_AREA_MM2 = ""              # drop glaciers smaller than this (mm2; 0.125
 ICE_EDITS = "ice_edits.gpkg"       # your own changes, like LAND_EDITS. Nothing is ever added outside the land mask
 
 
+# ---------------------------------------------------------------- stage 6b: collect surface water
+# Finds lake and river polygons for the land inside the outermost border and downloads them. Automatic: the USGS NHD (one file per state) when the
+# whole map lies in US states, else OpenStreetMap water from Geofabrik (the smallest regions that hold the map). Used by [water] when its
+# WATER_SOURCE is empty (""); its own WATER_SOURCE_LAYER and WATER_WHERE win over the provider's.
+# Output: interim/water_plan.json (the files, layers and filter picked).
+[water_collect]
+WATER_PROVIDER = "automatic"       # "automatic", "nhd" (US states) or "osm" (anywhere)
+
+
 # ---------------------------------------------------------------- stage 7: surface water (lakes and rivers)
 # 1. Source polygons picked by WATER_WHERE and WATER_MIN_SOURCE_MM2 -> dissolved, clipped to the land mask.
 # 2. Closed up (buffered out and back in by WATER_CLOSE_GAPS_MM), which joins braided rivers into one ribbon.
@@ -156,7 +165,7 @@ ICE_EDITS = "ice_edits.gpkg"       # your own changes, like LAND_EDITS. Nothing 
 # Leave out this section if the map has no lakes or rivers to paint.
 # Output: interim/water_mask.gpkg, interim/water_mask_debug.gpkg (source water on land, dropped pieces, filled islands).
 [water]
-WATER_SOURCE = ""                  # lake and river polygons, one file or a list of files with the same layers; "" if you only have rivers drawn as lines
+WATER_SOURCE = ""                  # lake and river polygons, one file or a list of files with the same layers; "" = from Collect surface water, or rivers drawn as lines only
 # WATER_SOURCE_LAYER = ""          # layer name inside a multi-layer gpkg, or a list of them (["NHDWaterbody", "NHDArea"]); omit = first layer
 # WATER_WHERE = ""                 # SQL filter on the attributes, e.g. "kind IN ('Lake', 'River')"; omit = every feature
 WATER_MIN_SOURCE_MM2 = ""          # only source polygons at least this big (mm2; 4.4); 0 = all

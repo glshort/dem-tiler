@@ -62,6 +62,7 @@ from tiler.core import fetch
 from tiler.core import gpkg_extent
 from tiler.core import print_sizes
 from tiler.core import sources
+from tiler.core import water_catalog
 from tiler.core.dem_sources import dem_layers, files_in
 from tiler.core.common import parse_crs, crs_label, check_print_settings, print_scale, cell_size_m, map_extent_m, file_bytes_id, tile_id_column, tile_label, utf8_output
 
@@ -81,6 +82,7 @@ _OPTIONAL_STAGES = {"outer_border": ("BORDER_MARGIN_MM", "BORDER_CLOSE_GAPS_MM",
                     "unmapped": ("UNMAPPED_SOURCE", "UNMAPPED_MIN_ISLAND_KM2"),      # required only if the section is there
                     "dem_collect": ("DEM_KIND",),
                     "cover_collect": ("COVER_PROVIDER",),
+                    "water_collect": ("WATER_PROVIDER",),
                     "all_veg": tuple(f"ALL_VEG_{k}" for k in _COVER_NEEDED),
                     "crops": tuple(f"CROPS_{k}" for k in _COVER_NEEDED),
                     "forest": tuple(f"FOREST_{k}" for k in _COVER_NEEDED),
@@ -159,6 +161,8 @@ def load_config(path, **changes):
         raise SystemExit(f"config: COVER_PROVIDER must be one of {', '.join(repr(k) for k in cover_catalog.PROVIDERS)}")
     if C["COVER_YEAR"] in (None, ""):
         C["COVER_YEAR"] = cover_catalog.LATEST
+    if C["WATER_PROVIDER"] is not None and C["WATER_PROVIDER"] not in water_catalog.PROVIDERS:
+        raise SystemExit(f"config: WATER_PROVIDER must be one of {', '.join(repr(k) for k in water_catalog.PROVIDERS)}")
     elif str(C["COVER_YEAR"]).isdecimal():                # the app writes its choices as text
         C["COVER_YEAR"] = int(C["COVER_YEAR"])
     if C["COVER_YEAR"] != cover_catalog.LATEST and C["COVER_YEAR"] not in cover_catalog.ALL_YEARS:
@@ -1942,6 +1946,80 @@ def stage_cover_collect(C, force):
     need_files(C, "Collect land cover", [cover_view(C)[f"{pre}_SOURCE"] for pre in COVER_PRES if cover_from_plan(C, pre)][:1])
 
 
+# ---------------------------------------------------------------- collect surface water
+WATER_COLLECT_VERSION = "water-collect-v1"
+
+
+def water_from_plan(C):
+    """Does the water stage use what Collect surface water picked? Yes when its WATER_SOURCE is empty and that stage is there."""
+    return C["WATER_PROVIDER"] is not None and C["WATER_SOURCE"] == ""
+
+
+def water_collect_off(C):
+    if water_from_plan(C):
+        return ""
+    return "not used: surface water has a source of its own, or is not used"
+
+
+def water_plan_path(C):
+    return Path(C["INTERIM_FOLDER"]) / fetch.WATER_PLAN
+
+
+def water_view(C):
+    """C with the plan's files, layer and filter for the water stage, when it uses the plan (a layer or filter of its own wins)."""
+    if not water_from_plan(C):
+        return C
+    try:
+        found = json.loads(water_plan_path(C).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise Waiting("surface water needs water_plan.json: run the Collect surface water stage first", "water_collect")
+    shared, inner = sources.shared_folder(C["_PROJECT"]), found.get("inner") or ""
+    files = [str(shared / t["path"]) + (f"/{inner}" if inner else "") for t in found["tiles"]]
+    out = dict(C)
+    out["WATER_SOURCE"] = files[0] if len(files) == 1 else files
+    out["WATER_SOURCE_LAYER"] = C["WATER_SOURCE_LAYER"] or found.get("layer")
+    out["WATER_WHERE"] = C["WATER_WHERE"] or found.get("where")
+    return out
+
+
+def plan_water_collect(C, create=False):
+    need_border(C, "Collect surface water")
+    masks = cover_masks(C)
+    need_result(masks[0], "Collect surface water", "land_mask")
+    own, made = border_input(C)
+    params = {"WATER_PROVIDER": C["WATER_PROVIDER"], "catalogue": water_catalog.VERSION, "CRS_WKT": C["CRS_WKT"]}
+    return Plan(stage_signature("water_collect", WATER_COLLECT_VERSION, params, own, masks + made), water_plan_path(C), [])
+
+
+def stage_water_collect(C, force):
+    if C["WATER_PROVIDER"] is None:
+        return
+    if off := water_collect_off(C):
+        info(f"Collect surface water: {off}")
+        return
+    plan = plan_water_collect(C, create=True)
+    if not stage_is_current(C, "water_collect", "Collect surface water", plan, force):
+        info(f"Collect surface water: {C['WATER_PROVIDER']}")
+        margin = C["DEM_RES_M"] * dem_catalog.MARGIN_CELLS
+        with step("Reading the land"):
+            parts = [g for p in cover_masks(C) for g in gpd.read_file(p).to_crs(C["CRS"]).geometry.values if g is not None]
+            lon, lat = dem_catalog.area_points(parts, C["CRS"], 3000.0, margin, outer_border(C).buffer(margin))
+        if not len(lon):
+            raise SystemExit("Collect surface water: there is no land inside the outermost border")
+        found = water_catalog.plan((lon, lat), C["WATER_PROVIDER"], info)
+        for text in found["warnings"]:
+            warn(f"  {text}")
+        if not found["tiles"]:
+            raise SystemExit("Collect surface water: no lake and river data found for this map")
+        tmp = plan.out.with_name(plan.out.name + ".part")
+        dem_catalog.write_plan(tmp, found)
+        put_result(C, "water_collect", tmp, plan.out)
+        stage_done(C, "water_collect", plan)
+        size = sum(t["size"] or 0 for t in found["tiles"])
+        info(f"  {found['sources'][0]['label']}: {len(found['tiles']):,} files, {fetch.size_text(size)}")
+    need_files(C, "Collect surface water", water_sources(water_view(C)))
+
+
 def cover_raster(C, pre, path, force):
     """Write `path`: the share (0..1) of every RES_M cell that is covered by the wanted classes. Reused when the source, classes and grid
     are unchanged (it is the slow part), so the settings after it are quick to try. Returns (cover, transform)."""
@@ -2269,6 +2347,7 @@ def at_cell(C, key, path, want=...):
 
 
 def plan_water(C, create=False):
+    C = water_view(C)
     for key in [k for k in ("WATER_SOURCE", "WATER_LINES_SOURCE") if C[k]] or ["WATER_SOURCE"]:         # one of the two will do
         need_source(C, key)
     folder = Path(C["INTERIM_FOLDER"])
@@ -2311,6 +2390,7 @@ def stage_water(C, force):
         info("Surface water: none (no [water] section)")
         return
     plan = plan_water(C, create=True)
+    C = water_view(C)
     if stage_is_current(C, "water", "Surface water", plan, force):
         return
     out, (dbg,), crs = plan.out, plan.others, C["CRS"]
@@ -2708,11 +2788,11 @@ def stage_info(C, force):
     template = parse_template_settings(read_template_raw(tpl)) if tpl and tpl.is_file() else {}
     plans, dates = {}, {}
     for path, found in fetch.plan_files(C["_PROJECT"]):
-        key = "dem" if path.name == fetch.DEM_PLAN else "cover"
+        key = {fetch.DEM_PLAN: "dem", fetch.WATER_PLAN: "water"}.get(path.name, "cover")
         plans[key], dates[key] = found, time.strftime("%Y-%m-%d", time.localtime(path.stat().st_mtime))
     C2 = {**C, "PROJECTION_LABEL": crs_label(C["CRS"]), "HAS_SEA": not (C["BORDER_MARGIN_MM"] == 0 and not C["BORDER_SEA_MM"])}
     with step("Gathering the facts"):
-        found = about.facts(C2, cfg, tiles, heights, template, plans.get("dem"), plans.get("cover"), dates, (w, h), ground)
+        found = about.facts(C2, cfg, tiles, heights, template, plans.get("dem"), plans.get("cover"), dates, (w, h), ground, plans.get("water"))
     tmp = plan.out.with_name(plan.out.name + ".part")
     tmp.write_text(about.markdown(found), encoding="utf-8", newline="\n")
     put_result(C, "info", tmp, plan.out)
@@ -2744,14 +2824,15 @@ STAGES = [Stage("print", "Print and printer", stage_print, plan_print, "PRINT_SI
           Stage("crops", "Cropland", stage_crops, plan_crops, "CROPS_SOURCE", ("outer_border", "land_mask", "cover_collect")),
           Stage("forest", "Forest", stage_forest, plan_forest, "FOREST_SOURCE", ("outer_border", "land_mask", "cover_collect")),
           Stage("ice", "Glaciers", stage_ice, plan_ice, "ICE_SOURCE", ("outer_border", "land_mask")),
-          Stage("water", "Surface water", stage_water, plan_water, "WATER_SOURCE", ("outer_border", "land_mask")),
+          Stage("water_collect", "Collect surface water", stage_water_collect, plan_water_collect, "WATER_PROVIDER", ("outer_border", "land_mask")),
+          Stage("water", "Surface water", stage_water, plan_water, "WATER_SOURCE", ("outer_border", "land_mask", "water_collect")),
           Stage("tile_grid", "Tile grid", stage_grid, plan_grid, "GRID_TILE_MARGIN_MM", ("outer_border",)),
           Stage("bowties", "Bow-tie connectors", stage_bowties, plan_bowties, "BOWTIE_WIDTH_MM", ("outer_border", "tile_grid")),
           Stage("mount_points", "Mounting holes", stage_mount, plan_mount, "MOUNT_EDGE_MM", ("outer_border", "tile_grid", "bowties")),
           Stage("layout_border", "Layout border", stage_layout, plan_layout, "LAYOUT_SETBACK_MM", ("outer_border",)),
           Stage("info", "Citations & Info", stage_info, plan_info, "_INFO",                          # last, as it tells of all the others
-                ("print", "outer_border", "land_mask", "unmapped", "dem_collect", "dem", "cover_collect", "all_veg", "crops", "forest", "ice", "water",
-                 "tile_grid", "bowties", "mount_points", "layout_border"))]
+                ("print", "outer_border", "land_mask", "unmapped", "dem_collect", "dem", "cover_collect", "all_veg", "crops", "forest", "ice",
+                 "water_collect", "water", "tile_grid", "bowties", "mount_points", "layout_border"))]
 
 
 def stage_status(C):
@@ -2767,7 +2848,7 @@ def stage_status(C):
     try:
         for s in STAGES:
             edited, sig, after, by_hand = False, None, [x.label for x in STAGES if x.name in stale and x.name in s.after], []
-            off = C[s.source] is not None and {"dem_collect": collect_off, "cover_collect": cover_collect_off}.get(s.name, lambda C: "")(C)
+            off = C[s.source] is not None and {"dem_collect": collect_off, "cover_collect": cover_collect_off, "water_collect": water_collect_off}.get(s.name, lambda C: "")(C)
             if C[s.source] is None or off:
                 out.append({"stage": s.name, "state": "off", "edited": False, "text": off or "not used",
                             "sig": None})

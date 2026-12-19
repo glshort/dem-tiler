@@ -3,7 +3,7 @@
 Only names and texts: what the settings do is in tiler/core/prep_inputs.py, starting values are in configs/prep_*.toml."""
 from typing import NamedTuple
 
-from tiler.core import cover_catalog
+from tiler.core import cover_catalog, water_catalog
 from tiler.core.print_sizes import SIZES, is_set
 
 
@@ -34,7 +34,8 @@ class Stage(NamedTuple):
 
 
 CHOICES = {"resampling": ("average", "bilinear", "cubic", "cubic_spline", "lanczos", "nearest", "med", "mode", "min", "max"),
-           "dem_kind": ("automatic", "bare ground", "surface"), "cover_provider": cover_catalog.PROVIDERS, "cover_year": (cover_catalog.LATEST, *map(str, cover_catalog.ALL_YEARS))}
+           "dem_kind": ("automatic", "bare ground", "surface"), "cover_provider": cover_catalog.PROVIDERS, "cover_year": (cover_catalog.LATEST, *map(str, cover_catalog.ALL_YEARS)),
+           "water_provider": water_catalog.PROVIDERS}
 RADIOS = {"grid_lines": (("latlon", "Latitude / longitude"), ("rectangular", "Rectangular"))}     # (value in the file, text); the first when not set
 
 
@@ -177,9 +178,14 @@ STAGES = (
            *_size("ICE_CLOSE_GAPS_M", "Close gaps", "Joins glaciers across gaps ≤ 2× this", "none (exact outlines)"),
            *_size("ICE_MIN_AREA_KM2", "Min. glacier", "Smaller dropped, unless within one line width of others that together exceed it", "keep all"),
            _edits("ICE", "Nothing added outside the land mask."))),
+    Stage("water_collect", "Collect surface water", "Finds and downloads lake and river polygons for the map's land: USGS NHD (per state) if the map "
+          "is all in the US, else OpenStreetMap (Geofabrik extracts). Used by Surface water with no polygons set.",
+          "water_plan.json", "",
+          (Setting("WATER_PROVIDER", "Provider", "water_provider", "Automatic: NHD if the whole map is in US states, else OpenStreetMap"),),
+          after=("outer_border", "land_mask")),
     Stage("water", "Surface water", "Printable lakes and rivers, joined and widened.",
           "water_mask.gpkg", "water_mask_debug.gpkg",
-          (Setting("WATER_SOURCE", "Polygons", "vectors", "Lakes and rivers; files with the same schema are merged"),
+          (Setting("WATER_SOURCE", "Polygons", "vectors", "Lakes and rivers; files with the same schema are merged; empty = Collect surface water"),
            _layer("WATER"), _where("WATER"),
            Setting("WATER_JOIN_BY", "Group by", "text", "Attribute (river name / ID); grouped polygons count as one for Min. source polygon; empty = none"),
            *_size("WATER_MIN_SOURCE_KM2", "Min. source polygon", "Smaller dropped", "keep all"),
@@ -194,7 +200,7 @@ STAGES = (
            Setting("WATER_LINES_WHERE", "Line filter", "text", "SQL WHERE, e.g. ORD_STRA >= 5; empty = all"),
            *_size("WATER_LINES_WIDTH_M", "Line width", "Painted width", "off"),
            *_size("WATER_LINES_MIN_LENGTH_M", "Min. line length", "Shorter networks dropped", "keep all"),
-           _edits("WATER"))),
+           _edits("WATER")), after=("outer_border", "land_mask", "water_collect")),
     Stage("tile_grid", "Tile grid", "Initial grid: fewest tiles that fit the plate. Hand edits (QGIS) are kept.",
           "tile_grid.gpkg", "tile_grid_debug.gpkg",
           (Setting("GRID_LINES", "Grid layout", "grid_lines", "Latitude / longitude: parallels and meridians (may curve or slant). "
@@ -230,8 +236,8 @@ STAGES = (
           "info.md", "",
           (Setting("REGION", "Region", "text", "e.g. Iowa, Southeast Alaska; empty = project name"),
            Setting("REGION_TEMPLATE", "Template", "text", "e.g. US states; empty = none")),
-          after=("print", "outer_border", "land_mask", "unmapped", "dem_collect", "dem", "cover_collect", "all_veg", "crops", "forest", "ice", "water",
-                 "tile_grid", "bowties", "mount_points", "layout_border")),
+          after=("print", "outer_border", "land_mask", "unmapped", "dem_collect", "dem", "cover_collect", "all_veg", "crops", "forest", "ice",
+                 "water_collect", "water", "tile_grid", "bowties", "mount_points", "layout_border")),
 )
 BY_NAME = {s.name: s for s in STAGES}
 BEFORE = {}                        # {stage: every stage that has to be ready first, directly or through another one}

@@ -28,14 +28,14 @@ STAGE_RESULTS = {"outer_border": ("BORDER_PATH", "outer_border.gpkg"), "tile_gri
                  "water": ("SURFACE_WATER_PATH", "water_mask.gpkg"), "bowties": ("BOWTIES_PATH", "bowties.gpkg"),
                  "mount_points": ("MOUNT_POINTS_PATH", "mount_points.gpkg"),
                  "layout_border": ("OVERHANG_PATH", "layout_border.gpkg")}
-STAGE_ORDER = ("outer_border", "land_mask", "unmapped", "dem_collect", "dem", "cover_collect", "all_veg", "forest", "crops", "ice", "water", "tile_grid", "bowties", "mount_points",
-               "layout_border", "info")
+STAGE_ORDER = ("outer_border", "land_mask", "unmapped", "dem_collect", "dem", "cover_collect", "all_veg", "forest", "crops", "ice", "water_collect", "water",
+               "tile_grid", "bowties", "mount_points", "layout_border", "info")
 
 # what a new project starts with besides the defaults: the prep stages write these files, so their names are known
 NEW_PROJECT_VALUES = {"DEM_PATH": "interim/dem.tif", "LAND_MASK_PATH": "interim/land_mask.gpkg",
                       "VERT_EXAG": ""}                       # "": the suggested one, until another is picked
 MADE_UNLESS_GIVEN = ("outer_border", "tile_grid")     # stages a project starts with as long as it has no file of its own
-NEW_PROJECT_STAGES = ("dem_collect", "cover_collect")      # and these, in new projects: heights and land cover found for the map
+NEW_PROJECT_STAGES = ("dem_collect", "cover_collect", "water_collect")      # and these, in new projects: heights, land cover and water found for the map
 
 _RESERVED = {"con", "prn", "aux", "nul", *(f"{p}{i}" for p in ("com", "lpt") for i in range(1, 10))}
 

@@ -155,6 +155,7 @@ def read(project):
 
 DEM_PLAN = "dem_plan.json"         # in the interim folder: what the stage "Collect source DEMs" picked (see dem_catalog)
 COVER_PLAN = "cover_plan.json"     # and what "Collect land cover" picked (see cover_catalog)
+WATER_PLAN = "water_plan.json"     # and what "Collect surface water" picked (see water_catalog)
 
 
 def plan_files(project):
@@ -175,6 +176,8 @@ def plan_files(project):
     if "cover_collect" in prep and any(section in prep and (prep[section].get(f"{pre}_SOURCE") == "")
                                        for section, pre in (("all_veg", "ALL_VEG"), ("crops", "CROPS"), ("forest", "FOREST"))):
         used.append(interim / COVER_PLAN)
+    if "water_collect" in prep and "water" in prep and prep["water"].get("WATER_SOURCE") == "":
+        used.append(interim / WATER_PLAN)
     out = []
     for path in used:
         try:

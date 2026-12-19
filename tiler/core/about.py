@@ -80,9 +80,9 @@ def _entry(name, info, purpose, path=""):
             "url": info.get("url", ""), "page": info.get("page", ""), "downloaded": info.get("downloaded", ""), "path": path}
 
 
-def data_sources(C, dem_plan=None, cover_plan=None, plan_dates=None):
+def data_sources(C, dem_plan=None, cover_plan=None, plan_dates=None, water_plan=None):
     """[dict] one per dataset the map uses, with what it is used for and its citation details, in the order of PURPOSES.
-    C: the prep config; the plans: the dicts of the collect stages, when the map uses them; plan_dates: {"dem" / "cover": date the plan was made}."""
+    C: the prep config; the plans: the dicts of the collect stages, when the map uses them; plan_dates: {"dem" / "cover" / "water": date the plan was made}."""
     project = C["_PROJECT"]
     shared = sources.shared_folder(project)
     datasets = fetch.read(project) or []
@@ -120,6 +120,10 @@ def data_sources(C, dem_plan=None, cover_plan=None, plan_dates=None):
             elif value == "" and key in ("FOREST_SOURCE", "ALL_VEG_SOURCE", "CROPS_SOURCE"):
                 if cover_plan:
                     from_plan(cover_plan, purpose, (plan_dates or {}).get("cover"))
+                continue
+            elif value == "" and key == "WATER_SOURCE" and C.get("WATER_PROVIDER") is not None:
+                if water_plan:
+                    from_plan(water_plan, purpose, (plan_dates or {}).get("water"))
                 continue
             else:
                 paths = value if isinstance(value, list) else [value] if value else []
@@ -160,7 +164,8 @@ def _sentences(*parts):
 
 
 # ---------------------------------------------------------------- the facts
-def facts(C, cfg, tiles=None, heights=None, template=None, dem_plan=None, cover_plan=None, plan_dates=None, size_mm=None, ground_m=None):
+def facts(C, cfg, tiles=None, heights=None, template=None, dem_plan=None, cover_plan=None, plan_dates=None, size_mm=None, ground_m=None,
+          water_plan=None):
     """Everything the text needs, as a dict.
     C: the prep config; cfg: the tiler's config (load_config of project.toml); tiles: number of tiles (None = no grid yet);
     heights: (lowest, highest) land in metres, or None; template: the slicer template's settings (parse_template_settings), or {};
@@ -204,7 +209,7 @@ def facts(C, cfg, tiles=None, heights=None, template=None, dem_plan=None, cover_
         "layer_mm": getattr(cfg, "LAYER_HEIGHT_ABOVE_SEA_MM", None), "colours": colour_rows,
         "dem_kind": (dem_plan or {}).get("kind", "") if C.get("DEM_FROM_PLAN") else "",
         "cover": cover_plan and {"label": cover_plan["sources"][0].get("label", ""), "year": cover_plan.get("year")} if cover_plan and cover_plan.get("sources") else None,
-        "sources": data_sources(C, dem_plan, cover_plan, plan_dates),
+        "sources": data_sources(C, dem_plan, cover_plan, plan_dates, water_plan),
         "connectors": bool(getattr(cfg, "BOWTIES_PATH", None)), "holes": bool(getattr(cfg, "MOUNT_POINTS_PATH", None)),
         "rounded_edge": bool(getattr(cfg, "BULLNOSE_ENABLED", False)), "marks": bool(getattr(cfg, "MARKS_ENABLED", False)),
     }

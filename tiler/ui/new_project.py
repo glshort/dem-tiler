@@ -334,8 +334,8 @@ class NewProjectDialog(QDialog):
         if kind == CUSTOM:
             self.about.setText(self._custom_problem or
                                f"Copied into the project as the land source; its outline is the map's edge, every piece kept. "
-                               f"Projection: {crs_label(parse_crs(self._custom_crs))} ({self._custom_crs}). Heights and land cover: "
-                               f"found by the stages. No water or glaciers (stages to add, with a source).")
+                               f"Projection: {crs_label(parse_crs(self._custom_crs))} ({self._custom_crs}). Heights, land cover, lakes and rivers: "
+                               f"found by the stages. No glaciers or river lines (to add, with a source).")
         elif (region := REGIONS.get(self.region)):
             self._suggest(region.NAME)
             self.about.setText(region.about(max(0, region.download_bytes() - region.bytes_here())))
