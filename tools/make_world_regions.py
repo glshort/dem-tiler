@@ -1,22 +1,24 @@
 """Makes configs/world_regions.json: continents, every country and its subdivisions, nested, for the New project dialog's tree (tiler/ui/regions.py reads it,
 and puts "World" on top).
 
-  python tools/make_world_regions.py <Sources>/outlines/natural_earth/ne_10m_admin_0_countries_lakes.zip [<cache folder> <ne_10m_admin_1_states_provinces.zip>] [--matches]
+  python tools/make_world_regions.py <Sources>/outlines/natural_earth/ne_10m_admin_0_countries_lakes.zip [<cache folder>] [--matches]
 
 Needs pycountry (requirements-tools.txt; the app itself doesn't). Countries and subdivisions are ISO 3166-1 / 3166-2 as pycountry has them, nested by
 their parent codes (France: regions, then departments); continents come from Natural Earth's countries. Run it again for a newer
 pycountry. Names of subdivisions are ISO's, often in the country's own language.
 With a cache folder: counties / districts from geoBoundaries gbOpen ADM2 under the ISO subdivisions (about 500 MB of simplified outlines, downloaded
-there once; nothing of them is needed afterwards) and Natural Earth's admin-1 units (14.9 MB, naciscdn.org). geoBoundaries has no parent field, so
+there once; nothing of them is needed afterwards) and Natural Earth's admin-1 units (14.9 MB, naciscdn.org, there too). geoBoundaries has no parent field, so
 each unit is placed by where it lies; its ADM1 units are matched to ISO's by code, name, or by lying in a Natural Earth unit. What could not be
 placed is printed."""
 import concurrent.futures as cf
 import difflib
+import io
 import json
 import sys
 import unicodedata
 import urllib.request
 import warnings
+import zipfile
 from importlib.metadata import version
 from pathlib import Path
 
@@ -90,9 +92,24 @@ def geoboundaries(folder):
     return {iso: v for iso, v in out.items() if "ADM1" in v and "ADM2" in v}
 
 
+NE_STATES = "https://naciscdn.org/naturalearth/10m/cultural/ne_10m_admin_1_states_provinces.zip"
+
+
+def natural_earth_states(folder):
+    """Natural Earth's admin-1 units (states / provinces with ISO 3166-2 codes), downloaded into folder once (14.9 MB)."""
+    path = Path(folder) / NE_STATES.rsplit("/", 1)[1]
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _download(NE_STATES, path)
+    return path
+
+
 def _download(url, path):
     data = urllib.request.urlopen(urllib.request.Request(url, headers=GB_HEADERS), timeout=300).read()
-    json.loads(data)                                                # whole and readable
+    if path.suffix == ".zip":                                       # whole and readable
+        zipfile.ZipFile(io.BytesIO(data)).testzip()
+    else:
+        json.loads(data)
     path.with_suffix(".part").write_bytes(data)
     path.with_suffix(".part").replace(path)
 
@@ -231,10 +248,10 @@ def add_counties(country, files, report, states=None):
 ENOUGH = 0.8                                                        # share of a country's ADM2 units that must find their ISO unit
 
 
-def tree(countries_zip, gb_folder=None, states_zip=None):
+def tree(countries_zip, cache=None):
     where = places(countries_zip)
-    gb = geoboundaries(gb_folder) if gb_folder else {}
-    states = pyogrio.read_dataframe(states_zip, columns=["iso_a2", "iso_3166_2", *NE_NAMES]) if states_zip else None
+    gb = geoboundaries(cache) if cache else {}
+    states = pyogrio.read_dataframe(natural_earth_states(cache), columns=["iso_a2", "iso_3166_2", *NE_NAMES]) if cache else None
     report = []
     continents = {}
     missing = []
@@ -263,15 +280,15 @@ def main():
     global MATCHES
     args = [a for a in sys.argv[1:] if a != "--matches"]
     MATCHES = len(args) < len(sys.argv) - 1
-    if len(args) not in (1, 3):
+    if len(args) not in (1, 2):
         sys.exit(__doc__)
     warnings.filterwarnings("ignore", "Geometry is in a geographic CRS")
-    countries, gb, states = (args + [None, None])[:3]
+    countries, cache = (args + [None])[:2]
     out = {"about": f"ISO 3166 from pycountry {version('pycountry')}; continents from Natural Earth {Path(countries).name}"
                     + ("; counties and districts from geoBoundaries gbOpen ADM2 (Runfola et al. 2020, PLoS ONE 15(4): e0231866; licences per country "
-                       f"as geoBoundaries lists them, names only kept here), matched to ISO with Natural Earth {Path(states).name}" if gb else "")
+                       f"as geoBoundaries lists them, names only kept here), matched to ISO with Natural Earth {NE_STATES.rsplit('/', 1)[1]}" if cache else "")
                     + ". Made by tools/make_world_regions.py: n name, c code (ISO only), t type, k parts.",
-           "world": tree(countries, gb, states)}
+           "world": tree(countries, cache)}
     path = ROOT / "configs" / "world_regions.json"
     path.write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
     count = lambda nodes: sum(1 + count(n.get("k", [])) for n in nodes)
