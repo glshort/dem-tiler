@@ -30,6 +30,10 @@ def test_world_list():
     world = regions.world()
     assert world["has"] and not next(n for n in world["k"] if n["n"] == "Africa")["has"]
     assert [n["c"] for n, _ in regions.find("ile-de")] == ["FR-IDF"]                                # accents left out
+    iowa = next(n for path, n in walk(world) if path[-1:] == ("Iowa",) and n.get("c") == "US-IA")
+    assert len(iowa["k"]) == 99 and {"c"} & iowa["k"][0].keys() == set() and iowa["k"][0]["t"] == "County / district"   # counties, no ISO code
+    assert ("World", "North America", "United States", "Iowa", "Story") in {above_names + (n["n"],) for n, above in regions.find("story")
+                                                                            for above_names in [tuple(a["n"] for a in above)]}
     found = [n["c"] for n, _ in regions.find("ia", only=True)]
     assert found[:2] == ["US-CA", "US-DC"] and "US-IA" in found and "US-OH" not in found and "FR" not in found   # tree order; IA as a code
 
@@ -52,8 +56,12 @@ def test_tree(app, tmp_path):
     assert not d.item("US-IA").isHidden() and usa.isExpanded() and d.item("US-OH").isHidden() and france.isHidden()
     d.search.setText("ia")
     assert not d.item("US-IA").isHidden() and not d.item("US-GA").isHidden()                         # IA as a code, Georgia by name
+    d.search.setText("story")                                                                       # a county: no code, not tickable
+    story = next(i for i in d._item_of.values() if i.node["n"] == "Story" and i.parent() is d.item("US-IA"))
+    assert not story.isHidden() and story.code == "" and not story.flags() & Qt.ItemFlag.ItemIsUserCheckable
     d.search.setText("e")
     assert str(SHOWN_AT_MOST) in d.note.text().replace(",", "") and not d.note.isHidden()
+    assert not d.item("FR").isHidden() and not d.item("US").isHidden()                              # countries before counties
     d.search.setText("")
     assert not d.item("US-OH").isHidden() and not usa.isExpanded() and d.note.isHidden()
 

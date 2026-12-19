@@ -1,6 +1,6 @@
 """The New project dialog: an empty project, or one from a region template: a place picked in a tree of the whole world (World, continents, countries,
 states / provinces, counties / districts), with its source data and settings filled in by the place's recipe (tiler/ui/regions.py). Places without a
-recipe are greyed out. Parts of a place are made when it is first opened (or found by a search): the tree has about 55,000 places."""
+recipe are greyed out. Parts of a place are made when it is first opened (or found by a search): the tree has about 50,000 places."""
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QLabel, QLineEdit, QTreeWidget,
@@ -248,13 +248,14 @@ class NewProjectDialog(QDialog):
         self.tree.setUpdatesEnabled(False)
         if text:
             hits = find(text, only)
-            shown = [self._reveal(above + (node,)) for node, above in hits[:SHOWN_AT_MOST]]   # made first: making parts shows them
+            first = sorted(hits, key=lambda hit: len(hit[1]))[:SHOWN_AT_MOST]                 # bigger places first: countries, states, counties
+            shown = [self._reveal(above + (node,)) for node, above in first]                 # made first: making parts shows them
             for item in self._item_of.values():
                 item.setHidden(True)
                 item.setExpanded(False)
             for item in shown + [i for i in self._pickable if i.ticked]:
                 self._show(item)
-            self.note.setText(f"The first {SHOWN_AT_MOST:,} of {len(hits):,} places found: type more to narrow it down." if len(hits) > SHOWN_AT_MOST
+            self.note.setText(f"{SHOWN_AT_MOST:,} of {len(hits):,} places found, the biggest: type more to narrow it down." if len(hits) > SHOWN_AT_MOST
                               else "" if hits else "Nothing found.")
         else:
             for item in self._item_of.values():
