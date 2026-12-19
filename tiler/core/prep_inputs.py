@@ -50,7 +50,7 @@ except ModuleNotFoundError:        # Python < 3.11: pip install tomli
 
 from tiler.core.coast import ease_coast
 from tiler.core import relief
-from tiler.core.outline import joined_outline, map_outline, with_sea
+from tiler.core.outline import CLEAR_SHARE, joined_outline, map_outline, with_sea
 from tiler.core.tile_grid import largest_tile_mm, make_grid
 from tiler.core.config import SLICERS, check_old_names, load_config as load_tiler_config, template_file, template_printer
 from tiler.core.layout import (EDGE_TOL_MM, Bowtie, bowtie_pockets, check_grid, exclude_tag, grid_clip_box, load_bowties, load_outline,
@@ -1000,7 +1000,7 @@ def stage_print(C, force):
 
 
 # ---------------------------------------------------------------- stage 0: outermost border
-BORDER_VERSION = "border-v2"
+BORDER_VERSION = "border-v3"                              # v3: smoothing held back where it would come within half the margin of the land
 
 
 def border_input(C):
@@ -1164,6 +1164,10 @@ def stage_border(C, force):
     info(f"  {len(parts)} outline{'s' if len(parts) != 1 else ''}, {line.area / 1e6:,.0f} km2, "
          + (f"about {C['BORDER_MARGIN_MM'] * scale / 1e6:,.0f} km off the coast" if C["BORDER_MARGIN_MM"] else "the land's own outline" + (f" and {sea_strip_mm(C) * scale / 1e6:,.0f} km of sea along its coasts" if sea_strip_mm(C) else ""))
          + edits_note(added, removed))
+    if C["BORDER_MARGIN_MM"] and report.get("smooth_share", 1.0) != 1.0:
+        share = report["smooth_share"]
+        info("  smoothing " + (f"cut to {share * C['BORDER_SMOOTH_MM']:g} mm" if share else "left out" if share == 0 else "and rounding left out")
+             + f": more would bring the border within {CLEAR_SHARE * C['BORDER_MARGIN_MM']:g} mm of the land (BORDER_MARGIN_MM is {C['BORDER_MARGIN_MM']:g})")
     for g in report["straight"]:
         x0, y0, x1, y1 = g.bounds
         info(f"  follows a straight land border for {g.length / 1000:,.0f} km, around {(x0 + x1) / 2:.0f}, {(y0 + y1) / 2:.0f}")

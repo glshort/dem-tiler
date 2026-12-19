@@ -60,6 +60,16 @@ def test_no_notch_where_a_straight_border_ends(turn):
     assert len(c) > 10 and turns.max() < 10                          # and no kink
 
 
+@pytest.mark.parametrize("smooth", [5_000, 10_000])
+def test_smoothing_never_cuts_into_the_land(smooth):
+    """A margin small next to the smoothing (New York at 10 mm with 5 mm of smoothing lost its NE corner): the smoothing gives way."""
+    land = Polygon([(0, 0), (500_000, 0), (500_000, 60_000), (420_000, 200_000), (300_000, 260_000), (60_000, 250_000), (0, 120_000)])
+    line, report = map_outline(land, margin=10_000, close=55_000, simplify=smooth, passes=4, min_straight=0, tol=250)
+    assert line.contains(land) and line.boundary.distance(land) >= 5_000 and report["smooth_share"] != 1.0
+    wide, report = map_outline(land, margin=40_000, close=55_000, simplify=5_000, passes=4, min_straight=0, tol=250)
+    assert report["smooth_share"] == 1.0                                          # room enough: as asked
+
+
 def test_outline_bridges_bays_and_leaves_out_far_islands():
     land = country().difference(box(300_000, -50_000, 400_000, 400_000)).union(Point(-600_000, 400_000).buffer(20_000)).union(
         Point(-60_000, 400_000).buffer(8_000))

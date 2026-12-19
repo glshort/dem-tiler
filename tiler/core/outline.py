@@ -12,6 +12,8 @@ from shapely.ops import substring
 
 MAX_TURN_DEG = 5.0                 # edges that turn less than this still count as one straight line (a parallel is slightly curved on most maps)
 CORNER_SHARE = 0.3                 # a line's end is a corner if the land turns away there (by about 22 degrees or more), see _corner
+CLEAR_SHARE = 0.5                  # the smoothed outline keeps at least this share of the margin off the land, see map_outline
+SMOOTH_TRIES = 4                   # the smoothing asked for, then halved this many times less one, then none
 
 
 def polygons(g):
@@ -250,6 +252,24 @@ def map_outline(land, margin, close, simplify, passes, min_straight, tol, min_pa
         land = shapely.union_all([p for p in polygons(land) if not any(d.intersects(p) for d in dropped)])
         plain = grown(land)
 
+    # The smoothing is in print mm, but its pull inwards is not tied to the margin: rounding a corner cut off by the simplification can come
+    # further in than `simplify` itself (a 10 mm margin with 5 mm smoothing crossed the NE corner of New York). So it is halved until the line
+    # stays at least CLEAR_SHARE of the margin off the land, and dropped at last.
+    tries = [simplify / 2 ** k for k in range(SMOOTH_TRIES)] + [0.0] if simplify > 0 else [0.0]
+    for i, smooth in enumerate(tries):
+        outline, report = _drawn(land, plain, dropped, margin, close, smooth, passes, min_straight, tol, grown)
+        if outline.buffer(-CLEAR_SHARE * margin).covers(land):
+            break
+        if i == len(tries) - 1 and passes:
+            outline, report = _drawn(land, plain, dropped, margin, close, 0.0, 0, min_straight, tol, grown)
+            smooth = None
+    # share of the smoothing asked for that was used: less than 1 when the margin left no room (None = no rounding either)
+    report["smooth_share"] = None if smooth is None else smooth / simplify if simplify > 0 else 1.0
+    return outline, report
+
+
+def _drawn(land, plain, dropped, margin, close, simplify, passes, min_straight, tol, grown):
+    """map_outline with one amount of smoothing."""
     report = {"dropped": dropped, "straight": []}
     strips, cuts, bands, pinned, guides = [], [], [], [], []
     width = 2.5 * margin                                  # how far the land is continued past a straight border
