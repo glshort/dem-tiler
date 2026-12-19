@@ -521,7 +521,9 @@ def test_status_changes_nothing_and_agrees_with_a_run(tmp_path):
 
     run("tiler.core.prep_inputs", prep, "--only", "land_mask,unmapped,dem")
     assert [states(prep)[s] for s in ("land_mask", "unmapped", "dem")] == [current] * 3
-    (tmp_path / "land_edits.gpkg").unlink()                           # a run would make an empty one: no change
+    from tiler.core import gpkg_extent
+    assert gpkg_extent.extent(tmp_path / "land_edits.gpkg")          # empty layers, but an extent for QGIS (the border's)
+    (tmp_path / "land_edits.gpkg").unlink()                          # a run would make an empty one: no change
     assert states(prep)["land_mask"] == current
 
     mask = tmp_path / "interim" / "land_mask.gpkg"

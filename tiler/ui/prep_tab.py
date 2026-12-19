@@ -15,6 +15,7 @@ from tiler.core.sources import shared_folder
 from tiler.core.take_in import take_in
 from tiler.ui import neighbours
 from tiler.ui.by_hand import ByHandBox, DownloadsWatch, DropPage
+from tiler.core import gpkg_extent
 from tiler.ui.open_file import KEY as QGIS_KEY, open_file, qgis_program
 from tiler.ui.prep_process import PrepProcess
 from tiler.ui.preview import Preview
@@ -588,10 +589,13 @@ class PrepTab(QWidget):
         self._open(self._interim(name))
 
     def open_edits(self):
-        self._open(self._edits_path())
+        """With the stage's result below, to draw on; empty layers get the result's extent (without one QGIS can't place them)."""
+        path, result = self._edits_path(), self._interim(self.stage.result)
+        gpkg_extent.give_extent(path, gpkg_extent.extent(result))
+        self._open(path, under=[result])
 
-    def _open(self, path):
-        if not open_file(path, self.window_.settings):
+    def _open(self, path, under=()):
+        if not open_file(path, self.window_.settings, under):
             self.window_.error("Can't open file", f"No program for {path}. File > Set QGIS path.")
 
     def choose_qgis(self):

@@ -59,6 +59,7 @@ from tiler.core.mount_holes import place_holes
 from tiler.core import cover_catalog
 from tiler.core import dem_catalog
 from tiler.core import fetch
+from tiler.core import gpkg_extent
 from tiler.core import print_sizes
 from tiler.core import sources
 from tiler.core.dem_sources import dem_layers, files_in
@@ -907,6 +908,8 @@ def edits_id(C, key, create):
         for layer in EDIT_LAYERS:
             gpd.GeoDataFrame({"note": np.array([], dtype=str)}, geometry=[], crs=C["CRS"]).to_file(
                 tmp, layer=layer, driver="GPKG", geometry_type="MultiPolygon")
+        if C.get("BORDER_PATH") and os.path.exists(C["BORDER_PATH"]):     # empty layers have no extent: QGIS needs one to open them alone
+            gpkg_extent.give_extent(tmp, gpkg_extent.extent(C["BORDER_PATH"]))
         os.replace(tmp, path)
         info(f"Created {path}: draw polygons in its 'add' and 'remove' layers to change the result by hand")
     missing = set(EDIT_LAYERS) - set(gpd.list_layers(path).name)

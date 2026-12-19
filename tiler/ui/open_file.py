@@ -31,11 +31,13 @@ def qgis_program(settings):
 GEO = (".gpkg", ".tif", ".tiff", ".shp", ".geojson", ".vrt")   # what goes to QGIS; anything else (info.md, print.json) to the system's own program
 
 
-def open_file(path, settings):
-    """True if a program was started for it."""
+def open_file(path, settings, under=()):
+    """True if a program was started for it. `under`: layers QGIS opens first, below it (the first sets the project's projection);
+    left out for any other program."""
     program = qgis_program(settings) if Path(path).suffix.lower() in GEO else None
+    files = [str(p) for p in under if Path(p).is_file()] + [str(path)]
     if program and program.endswith(".app"):              # macOS: a folder, not a program
-        return QProcess.startDetached("open", ["-a", program, str(path)])[0]
+        return QProcess.startDetached("open", ["-a", program, *files])[0]
     if program:
-        return QProcess.startDetached(program, [str(path)])[0]
+        return QProcess.startDetached(program, files)[0]
     return QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))

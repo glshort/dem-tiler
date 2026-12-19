@@ -6,6 +6,7 @@ import sys
 import threading
 import time
 import zipfile
+from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")               # before Qt starts
 
@@ -1033,6 +1034,28 @@ def test_open_a_result(window, prep_tab, monkeypatch, tmp_path):
     window.settings.setValue("qgis", str(program))
     prep_tab.open(prep_tab.stage.result)
     assert opened[1][0] == str(program) and opened[1][1][0].endswith("ice_mask.gpkg") and len(window.errors) == 1
+
+
+def test_open_edits_with_the_result_below(window, prep_tab, monkeypatch, tmp_path):
+    """The edits file's empty layers get the result's extent (QGIS can't place them without one), and the result opens first, below them."""
+    from tiler.core import gpkg_extent
+    opened = []
+    monkeypatch.setattr("tiler.ui.open_file.QProcess.startDetached", lambda *a: (opened.append(a) or True, 1))
+    program = tmp_path / "qgis.exe"
+    program.touch()
+    window.settings.setValue("qgis", str(program))
+    select(prep_tab, "ice")
+    edits, result = tmp_path / "ice_edits.gpkg", tmp_path / "ice_mask.gpkg"
+    gpd.GeoDataFrame(geometry=[Point(CENTRE).buffer(1000)], crs=CRS).to_file(result, driver="GPKG")
+    for layer in ("add", "remove"):                                 # as made before: empty, no extent
+        gpd.GeoDataFrame({"note": np.array([], dtype=str)}, geometry=[], crs=CRS).to_file(edits, layer=layer, driver="GPKG",
+                                                                                          geometry_type="MultiPolygon")
+    monkeypatch.setattr(prep_tab, "_edits_path", lambda: edits)
+    monkeypatch.setattr(prep_tab, "_interim", lambda name: result)
+    assert gpkg_extent.extent(edits) is None and gpkg_extent.extent(result)
+    prep_tab.open_edits()
+    assert gpkg_extent.extent(edits) == gpkg_extent.extent(result)
+    assert opened[0][0] == str(program) and [Path(p) for p in opened[0][1]] == [result, edits]
 
 
 
