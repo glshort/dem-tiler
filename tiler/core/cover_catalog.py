@@ -6,6 +6,7 @@ so a stage asks the plan for them instead of a fixed list. One provider and one 
 
 Automatic: the first national source whose data really covers the map (NLCD for the lower 48, NLCD for Alaska, NRCan for Canada; read from a coarse
 copy, so a point across a border counts as abroad), else ESA WorldCover, which covers the world. Esri's annual map is used only when asked for.
+Before those, when the map's cell is under 60 m (twice the national 30 m), a regional fine source that covers the whole map (FINE: Iowa's 1 m).
 The year: COVER_YEAR, "latest" (the default) = the provider's most recent.
 
 The area is given as points in longitude and latitude, as for the heights (dem_catalog.area_points)."""
@@ -152,6 +153,47 @@ class NRCan(Provider):
         return self.blocks.tiles(lon, lat, say)
 
 
+# ---------------------------------------------------------------- Iowa, 1 m
+class IowaHRLC(Provider):
+    """Iowa DNR's 2009 high resolution land cover, 1 m, one zip per county (an ERDAS .img inside, UTM 15N). The counties and their outlines
+    are in configs/iowa_hrlc.json (tools/make_iowa_hrlc.py), so nothing is asked of the server to plan."""
+    CLASSES = ("1 water, 2 wetland, 3 coniferous forest, 4 deciduous short (< 3.5 m), 5 deciduous medium, 6 deciduous tall (> 12 m), 7 grass 1, "
+               "8 grass 2, 9 cut hay, 10 corn, 11 soybeans, 12 barren / fallow, 13 structures, 14 roads / impervious, 15 shadow / no data")
+
+    def __init__(self, year=2009):
+        super().__init__("iowa_hrlc_2009", "iowa_hrlc", "Iowa high resolution land cover 2009", 1.0,
+                         {"forest": [3, 4, 5, 6], "all_veg": [2, 7, 8], "crops": [9, 10, 11]},
+                         {"what": f"Iowa DNR high resolution land cover 2009, 1 m, UTM 15N, one zip per county ({self.CLASSES})",
+                          "page": "https://geodata.iowa.gov/pages/high-resolution-land-cover-in-2009-county-downloads",
+                          "licence": "public (State of Iowa)",
+                          "cite": "Iowa Department of Natural Resources (2014). High Resolution Land Cover of Iowa in 2009. Iowa Geospatial Data Clearinghouse"},
+                         year)
+
+    @staticmethod
+    @cache
+    def counties():
+        """{number: (outline, bytes)} and the download address pattern."""
+        import shapely.geometry
+        d = json.loads((ROOT / "configs" / "iowa_hrlc.json").read_text(encoding="utf-8"))
+        return {n: (shapely.geometry.shape(c["outline"]), c["bytes"]) for n, c in d["counties"].items()}, d["url"]
+
+    def _which(self, lon, lat):
+        import shapely
+        counties, _ = self.counties()
+        lon, lat = np.asarray(lon, float), np.asarray(lat, float)
+        return {n: shapely.contains_xy(outline, lon, lat) for n, (outline, _) in counties.items()}
+
+    def covers(self, lon, lat):
+        inside = self._which(lon, lat).values()
+        return np.any(list(inside), axis=0) if len(lon) else np.zeros(0, bool)
+
+    def tiles(self, lon, lat, say=print):
+        counties, url = self.counties()
+        numbers = sorted(n for n, hit in self._which(lon, lat).items() if hit.any())
+        say(f"  {self.label}: {len(numbers)} counties")
+        return [Tile(f"{self.folder}HRLC_2009_{n}.zip", at(url.format(int(n))), counties[n][1]) for n in numbers]
+
+
 # ---------------------------------------------------------------- the world
 class WorldCover(Provider):
     """ESA WorldCover, 10 m, the whole world, 3 x 3 degree tiles on AWS; tiles of nothing but sea don't exist. 2020 is v100, 2021 v200."""
@@ -210,9 +252,11 @@ class Esri(Provider):
 
 # ---------------------------------------------------------------- the rule
 YEARS = {"nlcd": (2001, 2004, 2006, 2008, 2011, 2013, 2016, 2019, 2021), "nlcd_alaska": (2001, 2011, 2016), "nrcan": (2010, 2015, 2020),
-         "worldcover": (2020, 2021), "esri": (2017, 2018, 2019, 2020, 2021, 2022, 2023)}
-MAKE = {"nlcd": NLCD, "nlcd_alaska": lambda y: NLCD(y, "AK"), "nrcan": NRCan, "worldcover": WorldCover, "esri": Esri}
+         "worldcover": (2020, 2021), "esri": (2017, 2018, 2019, 2020, 2021, 2022, 2023), "iowa_hrlc": (2009,)}
+MAKE = {"nlcd": NLCD, "nlcd_alaska": lambda y: NLCD(y, "AK"), "nrcan": NRCan, "worldcover": WorldCover, "esri": Esri, "iowa_hrlc": IowaHRLC}
 AUTOMATIC = ("nlcd", "nlcd_alaska", "nrcan", "worldcover")             # in this order; the last covers the world
+FINE = ("iowa_hrlc",)              # automatic, before those, when the map's cell is finer than twice theirs (30 m): regional sources, finer and older
+NATIONAL_CELL_M = 30.0
 PROVIDERS = ("automatic", *MAKE)
 ALL_YEARS = tuple(sorted({y for ys in YEARS.values() for y in ys}, reverse=True))
 
@@ -228,9 +272,16 @@ def _years_text(keys):
     return "; ".join(f"{k}: {', '.join(map(str, YEARS[k]))}" for k in keys)
 
 
-def choose(which, lon, lat, year=LATEST, catalogue=None):
+def fine_wanted(cell_m):
+    """Are the regional fine sources considered? When the map's cell is finer than twice the national sources' (as for heights: source cells at
+    most half the map's)."""
+    return cell_m is not None and cell_m < 2 * NATIONAL_CELL_M
+
+
+def choose(which, lon, lat, year=LATEST, catalogue=None, cell_m=None):
     """The provider for a map: the one named, or (automatic) the first national one that covers the map (COVERED of the points) and has the
-    year, else the world one. catalogue: {key: make(year)} instead of the real ones (tests)."""
+    year, else the world one; before those, a FINE one that covers the map when the map's cell is fine enough to need it (fine_wanted) and
+    the year is "latest" or its own. catalogue: {key: make(year)} instead of the real ones (tests)."""
     make, years = (catalogue, {k: YEARS.get(k, (2021,)) for k in catalogue}) if catalogue is not None else (MAKE, YEARS)
 
     def pick(key):
@@ -241,7 +292,8 @@ def choose(which, lon, lat, year=LATEST, catalogue=None):
             raise SystemExit(f"COVER_YEAR {year}: {which} has {', '.join(map(str, years[which]))}")
         return p
     keys = [k for k in AUTOMATIC if k in make]
-    for key in keys[:-1]:
+    fine = [k for k in FINE if k in make] if fine_wanted(cell_m) else []
+    for key in fine + keys[:-1]:
         p = pick(key)
         if p is not None and len(lon) and p.covers(lon, lat).mean() >= COVERED:
             return p
@@ -259,10 +311,11 @@ def roles(provider, crops_used):
     return out
 
 
-def plan(points, which, crops_used, say=print, catalogue=None, year=LATEST):
-    """What to download for an area: a dict for the plan file, shaped like the DEM plan (sources, tiles), plus the provider's roles."""
+def plan(points, which, crops_used, say=print, catalogue=None, year=LATEST, cell_m=None):
+    """What to download for an area: a dict for the plan file, shaped like the DEM plan (sources, tiles), plus the provider's roles.
+    cell_m: the map's cell on the ground (for the FINE sources)."""
     lon, lat = points
-    p = choose(which, lon, lat, year, catalogue)
+    p = choose(which, lon, lat, year, catalogue, cell_m)
     mine = p.covers(lon, lat)
     tiles = p.tiles(np.asarray(lon)[mine], np.asarray(lat)[mine], say) if mine.any() else []
     warnings = [] if mine.all() else [f"{p.label} has no data at {100 * (1 - mine.mean()):.1f}% of the map's area points: no land cover there"]

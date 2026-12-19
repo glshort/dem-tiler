@@ -68,6 +68,26 @@ def test_the_provider_and_year(monkeypatch):
     assert blocks.folder == "land_cover/nrcan_landcover_2020/" and blocks.stem() == "landcover-2020-classification"
 
 
+def test_iowa_at_fine_scales(monkeypatch):
+    """Iowa's 1 m county files: automatic only when the map's cell is under 60 m, the whole map is in Iowa and the year allows it."""
+    monkeypatch.setattr(cover_catalog.NLCD, "coarse", staticmethod(fake_coarse))
+    ames = np.array([-93.65, -93.60]), np.array([42.02, 42.04])
+    omaha = np.array([-95.9, -96.0]), np.array([41.25, 41.26])                 # Council Bluffs, Iowa, and Omaha, Nebraska
+    assert cover_catalog.choose("automatic", *ames, cell_m=5.0).name == "iowa_hrlc_2009"
+    assert cover_catalog.choose("automatic", *ames, cell_m=100.0).name == "nlcd_2021"
+    assert cover_catalog.choose("automatic", *ames).name == "nlcd_2021"
+    assert cover_catalog.choose("automatic", *ames, cell_m=5.0, year=2021).name == "nlcd_2021"
+    assert cover_catalog.choose("automatic", *omaha, cell_m=5.0).name == "nlcd_2021"
+    assert cover_catalog.choose("iowa_hrlc", *omaha).name == "iowa_hrlc_2009"
+    p = cover_catalog.IowaHRLC()
+    assert p.covers(*omaha).tolist() == [True, False]
+    tiles = p.tiles(*ames, say=lambda *a: None)
+    assert [t.path for t in tiles] == ["land_cover/iowa_hrlc_2009/HRLC_2009_85.zip"] and tiles[0].url.endswith("/HRLC_2009_85.zip")      # Story County
+    assert tiles[0].size > 50_000_000
+    found = cover_catalog.plan(ames, "automatic", True, say=lambda *a: None, cell_m=5.0)
+    assert found["roles"] == {"forest": [3, 4, 5, 6], "all_veg": [2, 7, 8], "crops": [9, 10, 11]} and found["year"] == 2009
+
+
 def test_plan_names_the_year(monkeypatch, server):
     monkeypatch.setenv(dem_catalog.STAND_IN, server.url)
     url = "/esa-worldcover.s3.eu-central-1.amazonaws.com/v100/2020/map/ESA_WorldCover_10m_2020_v100_N48W156_Map.tif"
@@ -154,3 +174,22 @@ def test_tiles_in_two_projections(tmp_path):
     set_line(prep, "FOREST_SOURCE", '"two_zones"')
     run("tiler.core.prep_inputs", prep)                  # stopped before: "its tiles don't fit together"
     assert abs(area(tmp_path / "interim" / "forest_mask.gpkg") / forest_before - 1) < 0.03
+
+
+def test_overlapping_tiles_padded_with_zeros(tmp_path):
+    """Tiles on one grid that overlap, each 0 outside its own part and without a nodata value (as Iowa's county files may be): the 0s of the
+    one read last don't cover the other's classes."""
+    _, prep = make_project(tmp_path, variant="veg")
+    run("tiler.core.prep_inputs", prep)
+    forest_before = area(tmp_path / "interim" / "forest_mask.gpkg")
+    folder = tmp_path / "counties"
+    folder.mkdir()
+    with rasterio.open(tmp_path / "land_cover.tif") as src:
+        a, profile = src.read(1), src.profile | {"nodata": None}
+    half = a.shape[1] // 2
+    for name, part in (("a_west", np.arange(a.shape[1]) < half), ("b_east", np.arange(a.shape[1]) >= half)):      # most forest is in the west
+        with rasterio.open(folder / f"{name}.tif", "w", **profile) as dst:
+            dst.write(np.where(part, a, 0).astype(a.dtype), 1)
+    set_line(prep, "FOREST_SOURCE", '"counties"')
+    run("tiler.core.prep_inputs", prep)
+    assert abs(area(tmp_path / "interim" / "forest_mask.gpkg") / forest_before - 1) < 0.01

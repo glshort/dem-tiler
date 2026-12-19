@@ -1913,6 +1913,8 @@ def plan_cover_collect(C, create=False):
     need_result(masks[0], "Collect land cover", "land_mask")
     own, made = border_input(C)
     params = {"COVER_PROVIDER": C["COVER_PROVIDER"], "COVER_YEAR": C["COVER_YEAR"], "crops": C["CROPS_SOURCE"] is not None, "catalogue": cover_catalog.VERSION, "CRS_WKT": C["CRS_WKT"]}
+    if C["COVER_PROVIDER"] == "automatic" and cover_catalog.fine_wanted(C["DEM_RES_M"]):
+        params["fine"] = list(cover_catalog.FINE)                # only then: other plans stay up to date
     return Plan(stage_signature("cover_collect", COVER_COLLECT_VERSION, params, own, masks + made), cover_plan_path(C), [])
 
 
@@ -1931,7 +1933,7 @@ def stage_cover_collect(C, force):
             lon, lat = dem_catalog.area_points(parts, C["CRS"], 3000.0, margin, outer_border(C).buffer(margin))
         if not len(lon):
             raise SystemExit("Collect land cover: there is no land inside the outermost border")
-        found = cover_catalog.plan((lon, lat), C["COVER_PROVIDER"], C["CROPS_SOURCE"] is not None, info, year=C["COVER_YEAR"])
+        found = cover_catalog.plan((lon, lat), C["COVER_PROVIDER"], C["CROPS_SOURCE"] is not None, info, year=C["COVER_YEAR"], cell_m=C["DEM_RES_M"])
         for text in found["warnings"]:
             warn(f"  {text}")
         if not found["tiles"]:

@@ -1,4 +1,4 @@
-﻿"""Height rasters for the DEM stage: single files, and folders of tiles as most agencies hand them out.
+"""Height rasters for the DEM stage: single files, and folders of tiles as most agencies hand them out.
 
 The tiles of a folder that fit together (same projection and cell size) are joined into one virtual raster first. Warped one by one, every
 tile would leave a seam: a cell of the print that lies across two of them would only see one. Land cover comes in tiles too (heights=False).
@@ -71,8 +71,10 @@ def _finite(v):
     return v == v and abs(v) != float("inf")
 
 
-def _join(tiles, nodata):
-    """One virtual raster (GDAL's VRT format) of tiles with the same projection and cell size. Where they overlap, the last one wins."""
+def _join(tiles, nodata, heights=True):
+    """One virtual raster (GDAL's VRT format) of tiles with the same projection and cell size. Where they overlap, the last one wins.
+    Land cover tiles (heights False) without a nodata value of their own: 0 is taken as none (no land cover source has a class 0; county
+    files padded with 0 to their rectangle would otherwise cover their neighbours)."""
     rx, ry = tiles[0]["res"]
     x0, y1 = min(t["bounds"].left for t in tiles), max(t["bounds"].top for t in tiles)
     W = round((max(t["bounds"].right for t in tiles) - x0) / rx)
@@ -82,7 +84,7 @@ def _join(tiles, nodata):
            f'<VRTRasterBand dataType="Float32" band="1"><NoDataValue>{nodata!r}</NoDataValue>']
     for t in tiles:
         w, h = t["size"]
-        own = nodata if t["nodata"] is None else float(t["nodata"])
+        own = float(t["nodata"]) if t["nodata"] is not None else nodata if heights else 0.0
         out.append(f'<ComplexSource><SourceFilename relativeToVRT="0">{escape(t["path"])}</SourceFilename><SourceBand>1</SourceBand>'
                    f'<SourceProperties RasterXSize="{w}" RasterYSize="{h}" DataType={quoteattr(t["type"])} '
                    f'BlockXSize="{t["block"][1]}" BlockYSize="{t["block"][0]}"/>'
@@ -134,7 +136,7 @@ def _folder_layers(folder, bounds, crs, nodata, info, unpack, heights, only):
         if len(tiles) == 1:
             layers.append(Layer(f"{name}/{os.path.basename(tiles[0]['path'])}", tiles[0]["path"]))
         else:
-            memory = _join(tiles, nodata)
+            memory = _join(tiles, nodata, heights)
             layers.append(Layer(f"{name}: {len(tiles):,} tiles of {tiles[0]['metres']:.3g} m cells", memory.name, memory))
     return layers
 
