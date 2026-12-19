@@ -82,6 +82,41 @@ def test_no_polygons(tmp_path):
         custom_region.look(path)
 
 
+def test_file_saved_after_it_was_picked(app, tmp_path):
+    """Picked while its layer was still empty (QGIS edits not saved yet): checked again when the dialog gets focus back."""
+    path = tmp_path / "home.gpkg"
+    gpd.GeoDataFrame(geometry=gpd.GeoSeries([], crs=26915), crs=26915).to_file(path, layer="home", driver="GPKG",
+                                                                                     geometry_type="Polygon")
+    d = NewProjectDialog(tmp_path / "projects")
+    d.use_file(path)
+    assert "holds no shapes" in d.problem.text() and not d.ok.isEnabled()
+    gpd.GeoDataFrame(geometry=[Point(AMES).buffer(500)], crs=26915).to_file(path, layer="home", driver="GPKG")
+    d.show()
+    d.activateWindow()
+    app.processEvents()
+    d._check_file()                                                 # offscreen platforms may not send the activation event
+    d._update()
+    assert d.problem.text() == "" and d.ok.isEnabled()
+
+
+def test_copy_keeps_what_is_in_the_wal(tmp_path):
+    """A GeoPackage open in QGIS keeps new features in its -wal file; the copy into the project has them."""
+    import sqlite3
+    path = tmp_path / "home.gpkg"
+    gpd.GeoDataFrame(geometry=[Point(AMES).buffer(500)], crs=26915).to_file(path, layer="home", driver="GPKG")
+    held = sqlite3.connect(path)                                    # stands in for QGIS: WAL mode, no checkpoint while it is open
+    for name in ("ST_IsEmpty", "ST_MinX", "ST_MaxX", "ST_MinY", "ST_MaxY"):     # the GPKG triggers' functions (GDAL's own, not in plain SQLite)
+        held.create_function(name, 1, lambda g: 0)
+    held.execute("PRAGMA journal_mode=WAL")
+    held.execute("PRAGMA wal_autocheckpoint=0")
+    held.execute("INSERT INTO home (geom) SELECT geom FROM home")
+    held.commit()
+    assert (tmp_path / "home.gpkg-wal").is_file()
+    custom_region.copy_gpkg(path, tmp_path / "copy.gpkg")
+    held.close()
+    assert len(gpd.read_file(tmp_path / "copy.gpkg", layer="home")) == 2
+
+
 def test_dialog_and_window(app, tmp_path, circle, monkeypatch):
     d = NewProjectDialog(tmp_path / "projects")
     monkeypatch.setattr("tiler.ui.new_project.QFileDialog.getOpenFileName", lambda *a: ("", ""))

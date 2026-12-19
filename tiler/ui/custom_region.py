@@ -4,6 +4,7 @@ The file is copied into the project folder (hand-made files live there) and is t
 every piece kept). The projection comes from its extent (core/projection.py). Heights, land cover and lake and river polygons from the collect
 stages; vegetation from the land cover. No glaciers, rivers drawn as lines or neighbouring land, which have no source to come from (to add by hand)."""
 import shutil
+import sqlite3
 from pathlib import Path
 
 import geopandas as gpd
@@ -39,13 +40,27 @@ def look(path):
     return layers, projection.suggest(bounds)
 
 
+def copy_gpkg(path, copy):
+    """Copies a GeoPackage with what QGIS still holds in its -wal file while the layer is open (a plain file copy leaves that out)."""
+    source = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        target = sqlite3.connect(copy)
+        try:
+            source.backup(target)
+        finally:
+            target.close()
+    finally:
+        source.close()
+    shutil.copystat(path, copy)
+
+
 def fill(project, path, print_mm):
     """Set up a new, empty project for the land in `path`, and save it."""
     layers, crs = look(path)
     copy = project.folder / Path(path).name
     try:
-        shutil.copy2(path, copy)
-    except OSError as e:
+        copy_gpkg(path, copy)
+    except (OSError, sqlite3.Error) as e:
         raise ProjectError(f"{Path(path).name} can't be copied into the project: {e}")
     for stage in STAGES:
         project.add_stage(stage)

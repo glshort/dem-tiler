@@ -3,7 +3,7 @@ states / provinces, counties / districts), with its source data and settings fil
 recipe are greyed out. Parts of a place are made when it is first opened (or found by a search): the tree has about 50,000 places."""
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
                                QLineEdit, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
@@ -216,11 +216,7 @@ class NewProjectDialog(QDialog):
     def use_file(self, path):
         """Start from these land polygons (tests call it in place of the file dialog)."""
         self.custom_path = str(path)
-        try:
-            _, crs = custom_region.look(path)
-            self._custom_crs, self._custom_problem = crs, ""
-        except custom_region.ProjectError as e:
-            self._custom_crs, self._custom_problem = None, str(e)
+        self._check_file()
         self.file_label.setText(Path(path).name)
         self.file_label.setToolTip(str(path))
         self._suggest(Path(path).stem)
@@ -228,6 +224,23 @@ class NewProjectDialog(QDialog):
             self.kind.setCurrentIndex(CUSTOM)
         else:
             self._update()
+
+    def _check_file(self):
+        """Reads the picked file again: it may have changed since (polygons drawn in QGIS and saved after it was picked)."""
+        try:
+            _, crs = custom_region.look(self.custom_path)
+            self._custom_crs, self._custom_problem = crs, ""
+        except custom_region.ProjectError as e:
+            self._custom_crs, self._custom_problem = None, str(e)
+
+    def changeEvent(self, event):
+        """Back from another window (QGIS): the picked file is checked again."""
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.ActivationChange and self.isActiveWindow() and self.custom_path:
+            before = (self._custom_crs, self._custom_problem)
+            self._check_file()
+            if (self._custom_crs, self._custom_problem) != before:
+                self._update()
 
     @property
     def custom(self):
