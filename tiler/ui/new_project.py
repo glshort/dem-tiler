@@ -1,19 +1,22 @@
-"""The New project dialog: an empty project, or one from a region template: a place picked in a tree of the whole world (World, continents, countries,
+"""The New project dialog: an empty project, a custom region (land polygons of the user's own, tiler/ui/custom_region.py), or one from a region template: a place picked in a tree of the whole world (World, continents, countries,
 states / provinces, counties / districts), with its source data and settings filled in by the place's recipe (tiler/ui/regions.py). Places without a
 recipe are greyed out. Parts of a place are made when it is first opened (or found by a search): the tree has about 50,000 places."""
+from pathlib import Path
+
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QPalette
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QLabel, QLineEdit, QTreeWidget,
-                               QTreeWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
+                               QLineEdit, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
+from tiler.core.common import crs_label, parse_crs
 from tiler.core.fetch import size_text
-from tiler.ui import greenland, svalbard, us_states
+from tiler.ui import custom_region, greenland, svalbard, us_states
 from tiler.ui.project import ProjectError, check_name
 from tiler.ui.regions import US_STATES, find, path_to, recipe_of, recipes, world
 
 # Recipes for one region each: modules with NAME, CODES, fill(project, print_mm), download_bytes(), bytes_here() and about(left)
 REGIONS = {r.NAME: r for r in (greenland, svalbard)}
-EMPTY, REGION = range(2)                                            # what the project starts with
+EMPTY, REGION, CUSTOM = range(3)                                    # what the project starts with
 SHOWN_AT_MOST = 500                                                 # search hits put in the tree
 
 
@@ -53,7 +56,19 @@ class NewProjectDialog(QDialog):
         self.name = QLineEdit()
         self.name.setPlaceholderText("Folder name")
         self.kind = QComboBox()
-        self.kind.addItems(["Empty project", "Region template"])
+        self.kind.addItems(["Empty project", "Region template", "Custom region..."])
+        self.kind.setItemData(CUSTOM, "Land polygons of your own (GeoPackage): the map's edge, projection and scale come from them",
+                              Qt.ItemDataRole.ToolTipRole)
+        self.custom_path, self._custom_crs, self._custom_problem, self._last_kind = None, None, "", EMPTY
+        self.file_label = QLabel()
+        self.file_label.setWordWrap(True)
+        change = QPushButton("Change...")
+        change.clicked.connect(self.choose_file)
+        self.file_part = QWidget()
+        row = QHBoxLayout(self.file_part)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(self.file_label, 1)
+        row.addWidget(change)
 
         self.search = QLineEdit(placeholderText="Name or code (Iowa, US-IA, GL)", clearButtonEnabled=True)
         self.only = QCheckBox("Recipes only")
@@ -116,6 +131,8 @@ class NewProjectDialog(QDialog):
         form = QFormLayout()
         form.addRow("Start with", self.kind)
         form.addRow("Name", self.name)
+        form.addRow("Land", self.file_part)
+        self._top_form = form
         column.addLayout(form)
         column.addWidget(self.places_part, 1)
         column.addWidget(self.map_part)
@@ -180,9 +197,42 @@ class NewProjectDialog(QDialog):
                 self._show(item)
 
     def _kind_changed(self):
+        if self.kind.currentIndex() == CUSTOM and self.custom_path is None and not self.choose_file():
+            self.kind.setCurrentIndex(self._last_kind)                  # no file picked: back to what it was
+            return
+        self._last_kind = self.kind.currentIndex()
         self._update()
         self.layout().activate()
         self.resize(520, 640 if self.kind.currentIndex() == REGION else self.minimumSizeHint().height())
+
+    def choose_file(self):
+        """Asks for the land polygons; True if a file was picked."""
+        start = str(Path(self.custom_path).parent) if self.custom_path else ""
+        path, _ = QFileDialog.getOpenFileName(self, "Land polygons", start, custom_region.FILTER)
+        if path:
+            self.use_file(path)
+        return bool(path)
+
+    def use_file(self, path):
+        """Start from these land polygons (tests call it in place of the file dialog)."""
+        self.custom_path = str(path)
+        try:
+            _, crs = custom_region.look(path)
+            self._custom_crs, self._custom_problem = crs, ""
+        except custom_region.ProjectError as e:
+            self._custom_crs, self._custom_problem = None, str(e)
+        self.file_label.setText(Path(path).name)
+        self.file_label.setToolTip(str(path))
+        self._suggest(Path(path).stem)
+        if self.kind.currentIndex() != CUSTOM:
+            self.kind.setCurrentIndex(CUSTOM)
+        else:
+            self._update()
+
+    @property
+    def custom(self):
+        """The land polygons a custom region starts from, or None."""
+        return self.custom_path if self.kind.currentIndex() == CUSTOM else None
 
     @property
     def codes(self):
@@ -277,10 +327,16 @@ class NewProjectDialog(QDialog):
         kind, states, sea, around = self.kind.currentIndex(), self.states, self.sea_mm, self.around
         self.sea.setEnabled(bool(states) and us_states.on_a_coast(states) and not around)
         self.places_part.setVisible(kind == REGION)
-        self.map_part.setVisible(kind == REGION)
+        self.map_part.setVisible(kind in (REGION, CUSTOM))
+        self._top_form.setRowVisible(self.file_part, kind == CUSTOM)
         for row in (self.edge, self.sea):
             self.form.setRowVisible(row, bool(states))
-        if (region := REGIONS.get(self.region)):
+        if kind == CUSTOM:
+            self.about.setText(self._custom_problem or
+                               f"Copied into the project as the land source; its outline is the map's edge, every piece kept. "
+                               f"Projection: {crs_label(parse_crs(self._custom_crs))} ({self._custom_crs}). Heights and land cover: "
+                               f"found by the stages. No water or glaciers (stages to add, with a source).")
+        elif (region := REGIONS.get(self.region)):
             self._suggest(region.NAME)
             self.about.setText(region.about(max(0, region.download_bytes() - region.bytes_here())))
         elif states:
@@ -300,7 +356,8 @@ class NewProjectDialog(QDialog):
             self._suggest("")
             self.about.setText("Select a place. Recipes: " + "; ".join(f"{r.name} ({len(r.codes)})" if r.several else r.name for r in recipes())
                                + ". Grey = no recipe. US states: multiple selection.")
-        problem = "No place selected" if kind == REGION and not self.codes else ""
+        problem = ("No place selected" if kind == REGION and not self.codes
+                   else self._custom_problem or ("No file selected" if not self.custom_path else "") if kind == CUSTOM else "")
         if not problem and self.name.text().strip():
             try:
                 check_name(self.name.text().strip(), self.projects)
