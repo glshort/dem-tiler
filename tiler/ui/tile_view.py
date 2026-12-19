@@ -292,19 +292,19 @@ class TileView(QWidget):
         elif self.tile is not None and self._drawn and self.tag == KEYS:
             t = self.tile
             some = [f"{n} for the {what}, {mm:g} mm thick" for n, what, mm in ((t.tile_keys, "tiles", round(t.high_mm, 2)), (t.layout_keys, "layout", self._drawn[2])) if n]
-            text = f"Bowties: {'; '.join(some)}; {t.plates} plate{'' if t.plates == 1 else 's'}" + (" (being updated)" if coming else "")
+            text = f"Bowties: {'; '.join(some)}; {t.plates} plate{'' if t.plates == 1 else 's'}" + (" (updating)" if coming else "")
         elif self.tile is not None and self._drawn and self.tag == LAYOUT:
             n = self.tile.sheets
-            text = f"Layout: {n} sheet{'' if n == 1 else 's'}, {self._drawn[2]:g} mm thick" + ("" if self.solid.start() else ", from above, north up") + (" (being updated)" if coming else "")
+            text = f"Layout: {n} sheet{'' if n == 1 else 's'}, {self._drawn[2]:g} mm thick" + ("" if self.solid.start() else ", top view, north up") + (" (updating)" if coming else "")
         elif self.tile is not None and self._drawn:
             w, h = self.tile.size_mm
             high = self._bent(self._drawn[3]).highest_mm(self._drawn[1])
-            text = f"Tile {self.label}: {w:.0f} x {h:.0f} mm, " + ("" if self.solid.start() else "from above, north up, ") + (f"land up to {high:.1f} mm above the sea" if high else "no land") + (
-                " (being updated)" if coming else "")
+            text = f"Tile {self.label}: {w:.0f} × {h:.0f} mm, " + ("" if self.solid.start() else "top view, north up, ") + (f"land ≤ {high:.1f} mm above sea" if high else "no land") + (
+                " (updating)" if coming else "")
         elif not self.may_read():
-            text = f"The prep stages are running: {name} can be seen once they are done."
+            text = "Prep running: preview after it finishes."
         elif coming:
-            text = f"Working out {name}..."
+            text = f"Rendering {name}..."
         else:
             text = f"{name[0].upper()}{name[1:]} can't be shown: {self.error}" if self.error else ""
         self.text.setText(text)

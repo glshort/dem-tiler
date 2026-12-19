@@ -45,7 +45,7 @@ def test_tree(app, tmp_path):
     assert len(d._item_of) < 400 and [i.code for i in d._pickable] == ["GL"]                       # countries are made, their parts when opened
     france, usa = d.item("FR"), d.item("US")
     assert not france.flags() & Qt.ItemFlag.ItemIsUserCheckable and "No recipe" in france.toolTip(0)
-    assert not usa.flags() & Qt.ItemFlag.ItemIsUserCheckable and "some of its parts" in usa.toolTip(0)
+    assert not usa.flags() & Qt.ItemFlag.ItemIsUserCheckable and "some subdivisions" in usa.toolTip(0)
     assert france.foreground(0).color() != usa.foreground(0).color()                                 # grey, and not grey
     assert usa.parent().isExpanded() and not usa.isExpanded() and not d.item("KE").parent().isExpanded()   # Africa: no recipe
     assert france.childCount() == 0 and france.childIndicatorPolicy() == france.ChildIndicatorPolicy.ShowIndicator

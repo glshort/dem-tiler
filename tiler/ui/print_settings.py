@@ -75,26 +75,25 @@ class PrintSettings(QWidget):
         self.axis = QComboBox()
         for value, text in AXES:
             self.axis.addItem(text, value)
-        self.size_note = QLabel("SCALE is set in project.toml, so the print size is not used.")
+        self.size_note = QLabel("Ignored: SCALE set in project.toml.")
         self.nozzle = QDoubleSpinBox(decimals=2, minimum=0.05, maximum=2, singleStep=0.1, suffix=" mm")
         for box in (self.size, self.nozzle):
             box.setLocale(QLocale.c())                              # decimal point on every system, like the TOML files
         self.slicer = QComboBox()
         for value, text in SLICERS.items():
             self.slicer.addItem(text, value)
-        self.slicer.setToolTip("The slicer the tile files are meant for. With Bambu Studio you pick the printer, and its settings go into every tile file;\n"
-                               "with PrusaSlicer you type in the size of the bed.")
+        self.slicer.setToolTip("Target slicer. Bambu Studio: printer settings go into each tile file. PrusaSlicer: enter bed size; its own profile applies.")
         self.bed_x, self.bed_y = (QDoubleSpinBox(decimals=1, minimum=50, maximum=2000, singleStep=10, suffix=" mm") for _ in "xy")
         for box in (self.bed_x, self.bed_y):
-            box.setToolTip("The bed's printable area: every tile has to fit it, with room for the wipe tower")
+            box.setToolTip("Printable area; tiles must fit with the wipe tower")
             box.setLocale(QLocale.c())
         self.printer = QComboBox()
         self.printer_note = QLabel()
         self.printer_note.setWordWrap(True)
         self.template = PathField("Slicer template", TEMPLATE_FILTER)
-        self.template.edit.setPlaceholderText("Built in, for the target printer")
-        self.template.setToolTip("Only needed for other filament or print settings: a project saved in Bambu Studio for the target printer, with the\n"
-                                 "filaments in the slots of the Generate tab. Its settings go into every tile file. Empty = the one that comes with this app.")
+        self.template.edit.setPlaceholderText("Built-in (target printer)")
+        self.template.setToolTip("Custom filament / print settings only: Bambu Studio project saved for the target printer, filaments in the\n"
+                                 "Generate tab's slots. Its settings go into every tile file. Empty = built-in.")
 
         size_row = QHBoxLayout()
         size_row.addWidget(self.size)
@@ -222,7 +221,7 @@ class PrintSettings(QWidget):
         current = current_printer(self.project)
         if current is None:                                         # sizes typed into the file, or shared by several printers
             w, d = (_number(self.project.get(k)) for k in ("DUAL_W_MM", "DUAL_D_MM"))
-            self.printer.addItem(f"Not chosen ({w:g} x {d:g})", None)
+            self.printer.addItem(f"None ({w:g} × {d:g})", None)
         for p in PRINTERS:
             self.printer.addItem(p.label, p)
         self.printer.setCurrentIndex(0 if current is None else self.printer.findText(current.label))
@@ -244,8 +243,8 @@ class PrintSettings(QWidget):
         printer, template = self.printer.currentData(), self.project.get("BAMBU_TEMPLATE_3MF")
         made_for = template_printer(self.project.slicer_template)
         wrong = self.bambu and printer is not None and made_for is not None and made_for != printer.name
-        self.printer_note.setText(f"{template or 'The built-in slicer template'} was saved for the {made_for}. Save a project for the {printer.name} in Bambu "
-                                  f"Studio and pick it below (Slicer template), or leave that empty: its printer settings go into every tile file." if wrong else "")
+        self.printer_note.setText(f"{template or 'Built-in slicer template'} is for the {made_for}, not the {printer.name}. Pick a matching "
+                                  f"template or clear the field." if wrong else "")
         self.printer_note.setVisible(wrong)
 
     def _crs_edited(self, text):
@@ -257,7 +256,7 @@ class PrintSettings(QWidget):
     def _check_crs(self):
         text = self.crs.text().strip()
         if not text:
-            note = "Needed: a projected coordinate system in metres that suits the area."
+            note = "Required: projected CRS in metres."
         else:
             try:
                 note = crs_label(parse_crs(int(text) if text.isascii() and text.isdigit() else text))

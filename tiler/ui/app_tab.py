@@ -71,7 +71,7 @@ class LoginRow(QWidget):
             line.addWidget(w, 1)
         for w in (self.save_button, self.check_button, self.remove_button):
             line.addWidget(w)
-        form.addRow("Or a login", line)
+        form.addRow("Login", line)
         form.addRow("", self.state)
         rows = QVBoxLayout(self)
         rows.setContentsMargins(0, 6, 0, 0)
@@ -86,25 +86,25 @@ class LoginRow(QWidget):
         found = accounts.token(self.account)
         self.remove_token_button.setEnabled(bool(found))
         if not found:
-            self.token_state.setText("None stored.")
+            self.token_state.setText("Not set")
             return
         facts, state = accounts.token_facts(found), accounts.token_state(found)
         when = facts["expires"].astimezone().strftime("%Y-%m-%d") if facts["expires"] else None
         who = f" for {facts['user']}" if facts["user"] else ""
         self.token_state.setText(
-            {"expired": f"Stored{who}, but it ran out on {when}: make a new one" + (". Until then the login below is used." if accounts.stored(self.account) else "."),
-             "soon": f"Stored{who}. It runs out on {when}: make a new one soon.",
-             "valid": f"Stored{who}" + (f", runs out on {when}." if when else ".") + " It is used before the login."}[state]
-            + f" Kept, encrypted, in {accounts.keychain_name() or 'the system keychain'}.")
+            {"expired": f"Expired {when}{who}: renew." + (" Using login meanwhile." if accounts.stored(self.account) else ""),
+             "soon": f"Stored{who}; expires {when}: renew soon.",
+             "valid": f"Stored{who}" + (f"; expires {when}." if when else ".") + " Overrides login."}[state]
+            + f" Encrypted, {accounts.keychain_name() or 'system keychain'}.")
 
     def save_token(self):
         try:
             accounts.store_token(self.account, self.token.text())
         except accounts.NotAToken as e:
-            self.window_.error("Nothing stored", str(e)[0].upper() + str(e)[1:])
+            self.window_.error("Not saved", str(e)[0].upper() + str(e)[1:])
             return
         except accounts.NoKeychain as e:
-            self.window_.error("The token can't be stored", str(e))
+            self.window_.error("Can't store token", str(e))
             return
         self.token.clear()
         self.changed.emit()
@@ -124,21 +124,21 @@ class LoginRow(QWidget):
             self.user.setText(found[0])
         self.remove_button.setEnabled(where == "keychain")
         self.check_button.setEnabled(not self._busy and bool(found or (self.user.text() and self.password.text())))
-        self.state.setText(text or ({"keychain": f"Stored, encrypted, in {accounts.keychain_name() or 'the system keychain'}.",
-                                     "netrc": "Taken from your .netrc file. That is a plain text file, not encrypted: Save stores it in the system keychain "
-                                              "instead, and you can then take it out of .netrc."}.get(where)
-                                    or ("Not stored." if accounts.valid_token(self.account)
-                                        else "Not stored: without a token or a login, files that need one have to be downloaded by hand.")))
+        keychain = accounts.keychain_name() or "system keychain"
+        self.state.setText(text or ({"keychain": f"Stored (encrypted, {keychain})",
+                                     "netrc": f"From .netrc (plain text). Save moves it to {keychain}; then remove it from .netrc."}.get(where)
+                                    or ("Not set" if accounts.valid_token(self.account)
+                                        else "Not set: login-only files are manual downloads.")))
 
     def save(self):
         user, password = self.user.text().strip(), self.password.text()
         if not user or not password:
-            self.window_.error("Nothing stored", "Fill in both the user name and the password")
+            self.window_.error("Not saved", "User name and password required.")
             return
         try:
             accounts.store(self.account, user, password)
         except accounts.NoKeychain as e:
-            self.window_.error("The login can't be stored", str(e))
+            self.window_.error("Can't store login", str(e))
             return
         self.password.clear()
         self.changed.emit()
@@ -162,7 +162,7 @@ class LoginRow(QWidget):
 
     def _show_check(self, ok, text):
         self._busy = False
-        self.show_state(("Works: " if ok else "Not working: " if ok is False else "") + text + ".")
+        self.show_state(("OK: " if ok else "Failed: " if ok is False else "") + text + ".")
 
 
 class AppTab(QWidget):
@@ -175,7 +175,7 @@ class AppTab(QWidget):
         self.window_ = window
 
         self.folder_text = QLineEdit(readOnly=True)
-        browse, self.default_button = QPushButton("Browse..."), QPushButton("Use default")
+        browse, self.default_button = QPushButton("Browse..."), QPushButton("Default")
         browse.clicked.connect(self.browse)
         self.default_button.clicked.connect(lambda: self.set_folder(default_folder()))
         self.default_button.setToolTip(str(default_folder()))
@@ -185,23 +185,21 @@ class AppTab(QWidget):
         line.addWidget(self.default_button)
         self.places = QLabel()
         self.places.setWordWrap(True)
-        about = QLabel("Files are never moved: what is in the old place stays there. Projects elsewhere can still be opened with File > Open folder.")
+        about = QLabel("Existing files are not moved. Projects elsewhere: File > Open folder.")
         about.setWordWrap(True)
 
-        self.downloads = self._number(DOWNLOADS_KEY, fetch.AT_ONCE, DOWNLOADS_MOST, "How many files a prep stage downloads side by side, when it needs some. "
-                                      "Stages running at the same time each download that many.\nCounts from the next stage you start.")
-        self.stages = self._number(STAGES_KEY, STAGES_AT_ONCE, len(STAGES), "How many prep stages may run side by side. Lower it if the computer runs out of memory.")
-        self.tiles = self._number(TILES_KEY, TILES_AT_ONCE, max(16, os.cpu_count() or 1), "How many tiles are built side by side, and how many previews are worked out "
-                                  "side by side.\nBig tiles take a lot of memory, up to 20 GB each for a map the size of Alaska, their previews up to 4 GB: lower it if "
-                                  "tiles fail.\nCounts from the next build you start.")
+        self.downloads = self._number(DOWNLOADS_KEY, fetch.AT_ONCE, DOWNLOADS_MOST, "Per stage. Applies from the next stage started.")
+        self.stages = self._number(STAGES_KEY, STAGES_AT_ONCE, len(STAGES), "Lower if memory runs out.")
+        self.tiles = self._number(TILES_KEY, TILES_AT_ONCE, max(16, os.cpu_count() or 1), "Tile builds and preview renders. Big tiles: up to 20 GB each "
+                                  "(Alaska-size map), previews up to 4 GB. Lower if memory runs out.\nApplies from the next build started.")
 
         form = QFormLayout()
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        form.addRow("Folder for projects and sources", line)
+        form.addRow("Storage folder", line)
         form.addRow("", self.places)
         form.addRow("", about)
-        for label, field in (("Downloads: files at a time", self.downloads), ("Prep: stages run at a time", self.stages),
-                             ("Generate: tiles and previews at a time", self.tiles)):
+        for label, field in (("Parallel downloads", self.downloads), ("Parallel prep stages", self.stages),
+                             ("Parallel tiles / previews", self.tiles)):
             line = QHBoxLayout()                                    # else the field is as wide as the window
             line.addWidget(field)
             line.addStretch(1)
@@ -211,12 +209,10 @@ class AppTab(QWidget):
         logins = QGroupBox("Logins")
         rows = QVBoxLayout(logins)
         store = accounts.keychain_name()
-        about = QLabel("Some sources need an account. With a token or login stored here, the stages download their files like any other.\n"
-                       + (f"Tokens and passwords are stored by the operating system, encrypted, in {store}: never in a project, in the app's own "
-                          "settings or in a plain file. " if store else
-                          "This system has no keychain the app can use, so nothing can be stored here; a ~/.netrc file (plain text) still works. ")
-                       + "They are sent only over https: a password only to the account's own sign-in page, a token only to the account's own "
-                         "data servers. Neither is shown again once saved.")
+        about = QLabel("For sources that require an account. "
+                       + (f"Stored encrypted in {store}, never in project files. " if store else
+                          "No usable keychain on this system: nothing can be stored; ~/.netrc (plain text) still works. ")
+                       + "Sent over https only: password to the sign-in page, token to the data hosts. Not shown again once saved.")
         about.setWordWrap(True)
         rows.addWidget(about)
         self.logins = {}
@@ -247,13 +243,13 @@ class AppTab(QWidget):
         return projects_in(home_folder(self.folder))
 
     def browse(self):
-        folder = QFileDialog.getExistingDirectory(self, "Folder for projects and sources", str(self.folder))
+        folder = QFileDialog.getExistingDirectory(self, "Storage folder", str(self.folder))
         if folder:
             self.set_folder(folder)
 
     def set_folder(self, folder):
         if self.window_.running:
-            self.window_.error("The folder can't be changed now", "Something is still running in the Prep or Generate tab. Wait until that is done, or stop it")
+            self.window_.error("Can't change folder", "Prep or build running. Wait or stop it.")
             return
         if Path(folder) == default_folder():
             self.window_.settings.remove(FOLDER_KEY)

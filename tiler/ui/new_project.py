@@ -31,8 +31,8 @@ class PlaceItem(QTreeWidgetItem):
             self.setToolTip(0, f"{kind}. Recipe: {recipe.name}")
         else:
             self.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
-            self.setToolTip(0, (f"{kind}. " if kind else "") + ("No recipe for it as a whole; some of its parts have one" if node["has"]
-                                                                 else "No recipe for this place yet"))
+            self.setToolTip(0, (f"{kind}. " if kind else "") + ("No recipe; some subdivisions have one" if node["has"]
+                                                                 else "No recipe"))
             if not node["has"]:
                 for column in range(2):
                     self.setForeground(column, grey)
@@ -51,12 +51,12 @@ class NewProjectDialog(QDialog):
         self.setWindowTitle("New project")
         self.projects = projects
         self.name = QLineEdit()
-        self.name.setPlaceholderText("becomes the folder name")
+        self.name.setPlaceholderText("Folder name")
         self.kind = QComboBox()
         self.kind.addItems(["Empty project", "Region template"])
 
-        self.search = QLineEdit(placeholderText="Search by name or code (Iowa, US-IA, GL)", clearButtonEnabled=True)
-        self.only = QCheckBox("Only places with a recipe")
+        self.search = QLineEdit(placeholderText="Name or code (Iowa, US-IA, GL)", clearButtonEnabled=True)
+        self.only = QCheckBox("Recipes only")
         self.note = QLabel()
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Place", "Code"])
@@ -75,15 +75,15 @@ class NewProjectDialog(QDialog):
         self._open_default()
 
         self.size = QDoubleSpinBox(minimum=10, maximum=100_000, decimals=0, value=300, singleStep=50, suffix=" mm")
-        self.size.setToolTip("Length of the map's longer side on the print. It can be changed later.")
+        self.size.setToolTip("Longer side of the print. Changeable later.")
         self.edge = QComboBox()
-        self.edge.addItems(["The state line", "Around the state, with the land beyond"])
-        self.edge.setToolTip("The state line: the map is the state's own outline (with a strip of sea, if you like).\n"
-                             "Around the state: the map goes on past it, with the neighbouring land in one plain colour and sea all round,\n"
-                             "drawn 20 mm out from the state's coast. It can be changed later, in the Prep tab (Outermost border, Unmapped land).")
+        self.edge.addItems(["State line", "State + surroundings"])
+        self.edge.setToolTip("State line: the state's own outline (optional sea strip).\n"
+                             "State + surroundings: neighbouring land in one colour, sea all round, border 20 mm off the coast.\n"
+                             "Changeable later: Prep > Outermost border, Unmapped land.")
         self.sea = QDoubleSpinBox(minimum=0, maximum=100, decimals=0, value=0, singleStep=5, suffix=" mm", specialValueText="none")
-        self.sea.setToolTip("Width on the print. For states on the sea or a Great Lake: none = the map ends at the shore. The strip stops where a neighbour's\n"
-                            "coast begins. It can be changed later, in the Prep tab (Outermost border).")
+        self.sea.setToolTip("Print width; coastal / Great Lakes states only. none = map ends at the shore. Stops at neighbouring coasts.\n"
+                            "Changeable later: Prep > Outermost border.")
         self.about = QLabel()
         self.about.setWordWrap(True)
         self.places_part = QWidget()
@@ -99,8 +99,8 @@ class NewProjectDialog(QDialog):
         column.setContentsMargins(0, 0, 0, 0)
         self.form = QFormLayout()
         self.form.addRow("Print size", self.size)
-        self.form.addRow("Edge of the map", self.edge)
-        self.form.addRow("Strip of sea", self.sea)
+        self.form.addRow("Map edge", self.edge)
+        self.form.addRow("Sea strip", self.sea)
         column.addLayout(self.form)
         column.addWidget(self.about)
 
@@ -255,8 +255,8 @@ class NewProjectDialog(QDialog):
                 item.setExpanded(False)
             for item in shown + [i for i in self._pickable if i.ticked]:
                 self._show(item)
-            self.note.setText(f"{SHOWN_AT_MOST:,} of {len(hits):,} places found, the biggest: type more to narrow it down." if len(hits) > SHOWN_AT_MOST
-                              else "" if hits else "Nothing found.")
+            self.note.setText(f"{SHOWN_AT_MOST:,} of {len(hits):,} shown (largest). Refine search." if len(hits) > SHOWN_AT_MOST
+                              else "" if hits else "No matches")
         else:
             for item in self._item_of.values():
                 item.setHidden(only and not item.node["has"] and not item.ticked)
@@ -288,19 +288,19 @@ class NewProjectDialog(QDialog):
             scale = float(f"{us_states.rough_scale(states, self.size.value()):.2g}")
             here = us_states.bytes_here(states, sea > 0, around)
             left = max(0, us_states.download_bytes(states, sea > 0, around) - here)
-            unknown = " (and the glacier outlines, size not known yet)" if us_states.has_unknown_sizes(states) else ""
+            unknown = " (+ glacier outlines, size unknown)" if us_states.has_unknown_sizes(states) else ""
             hand = us_states.by_hand(states, around)
-            self.about.setText(f"{len(states)} picked. " + (f"About {size_text(left)} to download" if left else "Nothing to download") + unknown
-                               + (f" ({size_text(here)} more is here already)" if here and left else "")
-                               + f" besides heights and land cover, which the stages find for the map (scale about 1 : {scale:,.0f}). "
-                               + ("The map goes on past the state line, with sea all round." if around
-                                  else f"The map ends {sea:g} mm off the coast, and elsewhere at the outline." if sea else "The map ends at the outline.")
-                               + (f" By hand, when its stage asks: {', '.join(hand)}." if hand else ""))
+            self.about.setText(f"{len(states)} selected, " + (f"~{size_text(left)} to download" if left else "nothing to download") + unknown
+                               + (f" ({size_text(here)} already here)" if here and left else "")
+                               + f", excluding heights and land cover (found by the stages). Scale ~1 : {scale:,.0f}. "
+                               + ("Extends past the state line; sea all round." if around
+                                  else f"Edge: {sea:g} mm offshore, else state line." if sea else "Edge: state line.")
+                               + (f" Manual downloads (when the stage asks): {', '.join(hand)}." if hand else ""))
         else:
             self._suggest("")
-            self.about.setText("Tick a place. Recipes so far: " + "; ".join(f"{r.name} ({len(r.codes)})" if r.several else r.name for r in recipes())
-                               + ". Places in grey have none yet. US states can be ticked together.")
-        problem = "No place is picked yet." if kind == REGION and not self.codes else ""
+            self.about.setText("Select a place. Recipes: " + "; ".join(f"{r.name} ({len(r.codes)})" if r.several else r.name for r in recipes())
+                               + ". Grey = no recipe. US states: multiple selection.")
+        problem = "No place selected" if kind == REGION and not self.codes else ""
         if not problem and self.name.text().strip():
             try:
                 check_name(self.name.text().strip(), self.projects)

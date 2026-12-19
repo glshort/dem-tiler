@@ -192,7 +192,7 @@ class SolidView(QWidget):
         super().__init__()
         self.background = QColor(background)
         self.setMinimumHeight(140)
-        self.setToolTip("Drag to turn, right-drag to move, wheel to zoom")
+        self.setToolTip("Drag: rotate · Right-drag: pan · Wheel: zoom")
         self.turned, self.up = ANGLE
         self.target, self.away, self.fitted = QVector3D(), 1.0, True
         self.tile, self.rise = None, 1.0

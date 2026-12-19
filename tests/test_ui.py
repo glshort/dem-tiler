@@ -125,7 +125,7 @@ def test_create_edit_save_reopen(window, tmp_path):
     assert window.tabs.currentWidget() is window.prep_tab and not window.isWindowModified() and not window.save_action.isEnabled()
     assert window.prep_tab.stage.name == "print"
     tab = print_form(window)
-    assert tab.size.text() == "not set" and "Needed" in tab.crs_note.text()
+    assert tab.size.text() == "not set" and "Required" in tab.crs_note.text()
     tab.crs.setText("4326")
     assert "not projected" in tab.crs_note.text()
     tab.crs.setText("3338")
@@ -160,7 +160,7 @@ def test_target_printer(window, tmp_path):
     project.set("BED_W_MM", 300.0)
     window.prep_tab._show_stage()
     box = window.prep_tab.print_form.printer
-    assert box.currentText() == "Not chosen (256 x 256)"
+    assert box.currentText() == "None (256 × 256)"
 
 
 def test_slicer(window, tmp_path):
@@ -197,7 +197,7 @@ def test_printer_of_an_older_project(window, tmp_path):
     tab = print_form(window)
     assert tab.printer.currentText() == "H2D Pro (300 x 320)" and not window.isWindowModified() and tab.printer_note.isHidden()
     tab.printer.setCurrentIndex(tab.printer.findText("H2C (300 x 320)"))
-    assert "saved for the H2D Pro" in tab.printer_note.text() and not tab.printer_note.isHidden()
+    assert "is for the H2D Pro" in tab.printer_note.text() and not tab.printer_note.isHidden()
     assert window.save()
     with open(cfg, "rb") as fh:
         fitting = tomllib.load(fh)["plate_fitting"]
@@ -374,13 +374,13 @@ def test_files_got_by_hand(window, prep_tab, tmp_path):
     assert not (shared / "ice" / "glaciers.gpkg").exists()
     tab.watch.look()
     assert (shared / "ice" / "glaciers.gpkg").read_bytes() == glaciers and (downloads / "glaciers.gpkg").exists()
-    assert "ice/glaciers.gpkg: taken into the sources folder" in tab.log.toPlainText()
+    assert "ice/glaciers.gpkg: copied into sources" in tab.log.toPlainText()
     tab.wait(tab.idle)
     assert tab.items["ice"].text(1) in ("Not run yet", "Waiting for Land mask"), tab.items["ice"].text(1)
     assert tab.panel.widget().findChild(ByHandBox) is None and not tab.watch.timer.isActive()
 
     tab._take([str(downloads / "glaciers.gpkg")])                    # dropped once more: it is there already
-    assert "Not taken: glaciers.gpkg: not one of the files this project still needs" in tab.log.toPlainText()
+    assert "Rejected: glaciers.gpkg: not one of the files this project still needs" in tab.log.toPlainText()
 
 
 def test_run_from_the_prep_tab(window, prep_tab, tmp_path):
@@ -397,14 +397,14 @@ def test_run_from_the_prep_tab(window, prep_tab, tmp_path):
     assert {tab.items[s.name].text(1) for s in STAGES} == {"Up to date", "Not used", "Your own file"} and "Done in" in tab.log.toPlainText()
     assert "\x1e" not in tab.log.toPlainText() and any("running" in x for x in labels)
     assert "Glaciers: Glacier" in tab.log.toPlainText()              # every line says whose it is
-    assert tab.buttons["result"].isEnabled() and tab.buttons["run"].text() == "Run again"
+    assert tab.buttons["result"].isEnabled() and tab.buttons["run"].text() == "Rerun"
     tab.run()
     tab.wait(tab.idle)
-    assert "Everything is up to date" in tab.log.toPlainText()
+    assert "All up to date" in tab.log.toPlainText()
 
     select(tab, "forest")                                            # a changed setting: saved, and only that stage runs
     tab.fields["FOREST_GROW_M"].setValue(0)
-    assert "unsaved" in tab.note.text() and window.isWindowModified()
+    assert "Unsaved" in tab.note.text() and window.isWindowModified()
     tab.log.clear()
     tab.run()
     tab.wait(tab.idle)
@@ -545,7 +545,7 @@ def test_a_stage_others_are_reading(queue):
     answer(None)
     tab.run("land_mask")
     assert tab.going() == {"forest", "ice"} and set(tab._queue) == {"water", "info"} and tab.items["dem"].text(1) == "Current"
-    assert asked == ["Forest and Glaciers are running, and read the result of Land mask."]
+    assert asked == ["Forest and Glaciers running; read Land mask's result."]
     answer(1)                                                        # let them finish
     tab.run("land_mask")
     assert tab.going() == {"forest", "ice"} and set(tab._queue) == {"water", "land_mask", "info"}
@@ -564,7 +564,7 @@ def test_a_stage_others_are_reading(queue):
     tab.run()                                                        # the rest that is out of date joins the queue
     assert set(tab._queue) == {"unmapped", "dem_collect", "dem", "cover_collect", "all_veg", "crops", "forest", "ice", "water", "info"}
     tab.run("water")
-    assert "Surface water is in the queue already" in tab.log.toPlainText()
+    assert "Surface water already queued" in tab.log.toPlainText()
 
 
 def test_a_question_holds_the_queue(queue):
@@ -654,7 +654,7 @@ def test_settings_of_the_stages(window, prep_tab):
         select(tab, s.name)
     assert not window.isWindowModified()
     select(tab, "dem")
-    assert tab.fields["DEM_RES_M"].text() == "from the print size"
+    assert tab.fields["DEM_RES_M"].text() == "auto"
     tab.fields["DEM_RES_M"].setValue(250)
     tab.fields["DEM_RES_M"].setValue(0)
     assert project.get("DEM_RES_M", which="prep") == ""
@@ -1027,7 +1027,7 @@ def test_open_a_result(window, prep_tab, monkeypatch, tmp_path):
     monkeypatch.setattr("tiler.ui.open_file.QProcess.startDetached", lambda *a: (opened.append(a) or True, 1))
     select(prep_tab, "ice")
     prep_tab.open(prep_tab.stage.result)
-    assert opened[0].endswith("/interim/ice_mask.gpkg") and "Choose QGIS" in window.errors[0]
+    assert opened[0].endswith("/interim/ice_mask.gpkg") and "Set QGIS path" in window.errors[0]
     program = tmp_path / "qgis.exe"
     program.touch()
     window.settings.setValue("qgis", str(program))
@@ -1089,7 +1089,7 @@ def test_build_from_the_generate_tab(window, generate):
     tab.tick(tab.due_button.click() or tab.ticked)
     assert tab.ticked == ["tile_02", "tile_04", "layout"]
     tab.fields["VERT_EXAG"].setValue(3)
-    assert "unsaved" in tab.note.text() and window.isWindowModified()
+    assert "Unsaved" in tab.note.text() and window.isWindowModified()
     tab.tick(["tile_01"])
     questions = []
     window.ask = lambda *a: questions.append(a[0])
@@ -1133,10 +1133,10 @@ def test_what_is_up_to_date_is_asked_about(window, generate, monkeypatch):
     window.choose = lambda *a: 0
     tab.build()
     window.prep_tab.run()                                            # not at the same time
-    assert "being built" in window.errors.pop() and not window.prep_tab.running
+    assert "Build running" in window.errors.pop() and not window.prep_tab.running
     run = tab._run
     run.event.emit({"event": "tile", "tag": "tile_01", "state": "running", "text": "Painting"})
-    assert tab.progress_text.text() == "1 being built, 0 waiting" and tile_texts(tab)[0] == "Running: Painting"
+    assert tab.progress_text.text() == "1 running, 0 queued" and tile_texts(tab)[0] == "Running: Painting"
     run.event.emit({"event": "tile", "tag": "tile_01", "state": "fail", "text": "MemoryError()", "warnings": []})
     run.ended.emit(True)
     assert tab.tiles["tile_01"]["state"] == "failed" and "tile_01" in tab.ticked
@@ -1155,12 +1155,12 @@ def test_suggested_exaggeration(window, generate):
     assert tab.heights["factor"] > 0 and tab.heights["text"] in tab.heights_text.text() and tab.fields["VERT_EXAG"].value() == 2
     tab.heights = {"factor": 12, "text": "12 (some words)"}
     tab._show_heights()
-    assert "x 12" in tab.heights_text.text() and tab.heights_button.isEnabled() and not window.project.modified
+    assert "× 12" in tab.heights_text.text() and tab.heights_button.isEnabled() and not window.project.modified
     tab.heights_button.click()
     assert window.project.get("VERT_EXAG") == 12 and window.project.modified and not tab.heights_button.isEnabled()
     tab.heights = None
     tab._show_heights()
-    assert "Prep tab" in tab.heights_text.text() and tab.heights_button.isHidden()
+    assert "pending DEM" in tab.heights_text.text() and tab.heights_button.isHidden()
 
 
 def test_new_projects_take_the_suggested_exaggeration(window, generate):
@@ -1171,7 +1171,7 @@ def test_new_projects_take_the_suggested_exaggeration(window, generate):
     window.project.save()
     tab.heights = {"factor": 12, "text": "12 (some words)"}
     tab._show_heights()
-    assert tab.fields["VERT_EXAG"].value() == 12 and "in use until you pick another" in tab.heights_text.text()
+    assert tab.fields["VERT_EXAG"].value() == 12 and "active until changed" in tab.heights_text.text()
     assert window.project.get("VERT_EXAG") == "" and not window.project.modified and not tab.heights_button.isEnabled()
     tab.fields["VERT_EXAG"].setValue(5)
     assert window.project.get("VERT_EXAG") == 5 and "in use" not in tab.heights_text.text()
@@ -1288,7 +1288,7 @@ def test_settings_of_the_tiler(window, generate):
     assert not tab.fields["MOUNT_HOLE_DIAMETER_MM"].isEnabled()
     project.set("MOUNT_POINTS_PATH", "my_holes.gpkg", section="paths")
     tab._enable_colours()
-    assert tab.fields["MOUNT_HOLE_DIAMETER_MM"].isEnabled() and tab.fields["MOUNT_HOLE_DEPTH_MM"].text() == "like the connectors"
+    assert tab.fields["MOUNT_HOLE_DIAMETER_MM"].isEnabled() and tab.fields["MOUNT_HOLE_DEPTH_MM"].text() == "= pocket depth"
     tab.fields["MOUNT_HOLE_DIAMETER_MM"].setValue(4)
     tab.fields["MOUNT_HOLE_DEPTH_MM"].setValue(6)
     assert (project.get("MOUNT_HOLE_DIAMETER_MM"), project.get("MOUNT_HOLE_DEPTH_MM")) == (4, 6)
@@ -1320,7 +1320,7 @@ def test_list_says_what_does_not_fit(window, generate):
     assert not any("fit the printer" in t for t in tile_texts(tab)) and "tile_grid" in tab.preview.items
     window.project.set("DUAL_W_MM", 20.0)
     assert window.save()
-    tab.wait(lambda: tab.idle() and all("does not fit the printer" in t for t in tile_texts(tab)))
+    tab.wait(lambda: tab.idle() and all("too big for plate" in t for t in tile_texts(tab)))
 
 
 def previews_done(tab):
@@ -1421,7 +1421,7 @@ def test_tile_previews(window, generate, monkeypatch):
     tab.wait(lambda: previews_done(tab))
     assert started == [] and view.tile is first                      # not while the tab stays open
     reopen(window, tab)
-    assert started == ["tile_01", "tile_02", "tile_03", "tile_04"] and view._todo == ["layout"] and max(most) == 4 and view.tile is first and "being updated" in view.text.text()
+    assert started == ["tile_01", "tile_02", "tile_03", "tile_04"] and view._todo == ["layout"] and max(most) == 4 and view.tile is first and "updating" in view.text.text()
     assert tile_texts(tab) == ["Building preview"] * 4
     assert window.may_prep() and not view._runs and not view._todo   # ended at once
     assert tile_texts(tab) == ["Pending"] * 4                        # the old pictures are still there, but out of date
@@ -1520,7 +1520,7 @@ def test_logins_in_app_settings(window, monkeypatch):
     """Stored in the keychain (one in memory, see conftest), the password field emptied, the state said; removed again."""
     from tiler.core import accounts
     row = window.app_tab.logins["earthdata"]
-    assert "Not stored" in row.state.text() and not row.remove_button.isEnabled()
+    assert "Not set" in row.state.text() and not row.remove_button.isEnabled()
     monkeypatch.setattr(accounts, "check", lambda account, user, password, context=None: (True, f"{account.name} takes this login"))
     row.user.setText("someone")
     row.password.setText("secret")
@@ -1529,12 +1529,12 @@ def test_logins_in_app_settings(window, monkeypatch):
     for _ in range(100):
         app = QApplication.instance()
         app.processEvents()
-        if "Works" in row.state.text():
+        if "OK:" in row.state.text():
             break
         time.sleep(0.02)
-    assert "Works" in row.state.text() and row.remove_button.isEnabled()
+    assert "OK:" in row.state.text() and row.remove_button.isEnabled()
     row.remove()
-    assert accounts.stored(accounts.ACCOUNTS["earthdata"]) is None and "Not stored" in row.state.text() and row.user.text() == ""
+    assert accounts.stored(accounts.ACCOUNTS["earthdata"]) is None and "Not set" in row.state.text() and row.user.text() == ""
     row.save()                                                       # nothing typed in
     assert window.errors and accounts.stored(accounts.ACCOUNTS["earthdata"]) is None
 
@@ -1549,13 +1549,13 @@ def test_token_in_app_settings(window):
         return base64.urlsafe_b64encode(json.dumps(d).encode()).decode().rstrip("=")
     token = f"{part({'typ': 'JWT'})}.{part({'uid': 'someone', 'exp': int(time.time()) + 40 * 86400})}.c2ln"
     row = window.app_tab.logins["earthdata"]
-    assert row.token_state.text() == "None stored." and not row.remove_token_button.isEnabled()
+    assert row.token_state.text() == "Not set" and not row.remove_token_button.isEnabled()
     row.token.setText("not a token")
     row.save_token()
     assert window.errors and accounts.token(accounts.ACCOUNTS["earthdata"]) is None
     row.token.setText(token)
     row.save_token()
     assert accounts.token(accounts.ACCOUNTS["earthdata"]) == token and row.token.text() == ""
-    assert "for someone" in row.token_state.text() and "runs out on" in row.token_state.text() and row.state.text() == "Not stored."
+    assert "for someone" in row.token_state.text() and "expires" in row.token_state.text() and row.state.text() == "Not set"
     row.remove_token()
-    assert accounts.token(accounts.ACCOUNTS["earthdata"]) is None and row.token_state.text() == "None stored."
+    assert accounts.token(accounts.ACCOUNTS["earthdata"]) is None and row.token_state.text() == "Not set"

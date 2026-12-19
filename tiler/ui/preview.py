@@ -464,7 +464,7 @@ class Preview(QWidget):
         self.fit_button = QPushButton("Zoom to fit")
         self.fit_button.clicked.connect(self.view.fit)
         self.all_button = QPushButton("Show all")
-        self.all_button.setToolTip("Switch on every layer this project has")
+        self.all_button.setToolTip("All layers on")
         self.all_button.clicked.connect(self.show_all)
         width = max(b.sizeHint().width() for b in (self.fit_button, self.all_button))
         for row in rows:
@@ -517,8 +517,8 @@ class Preview(QWidget):
             there = path is not None and path.is_file()
             state = self._state(layer)
             box.setEnabled(there or bool(state))
-            box.setToolTip({"running": "Being made now", "waiting": "Will be made in this run"}.get(state) or
-                           (str(path) if there else "Not made yet" if path else "Not used in this project"))
+            box.setToolTip({"running": "Running", "waiting": "Queued"}.get(state) or
+                           (str(path) if there else "Not built" if path else "Not used"))
             box.setIcon(_swatch(layer, state, self._angle))
             if not there or self.crs is None:
                 self._drop(layer.name)
@@ -574,13 +574,13 @@ class Preview(QWidget):
     def _show_note(self):
         waiting = [la.label for la in LAYERS if la.name in self.jobs and self.boxes[la.name].isChecked() and self.jobs[la.name] != self._done(la.name)]
         if self.project and self.crs is None:
-            text = "Set the projection under Print and printer to see the map."
+            text = "No projection set (Print and printer)."
         elif waiting:
             text = f"Reading {', '.join(waiting)}..."
         else:
             text = "\n".join(f"{la.label} can't be shown: {self.errors[la.name]}" for la in LAYERS if la.name in self.errors and self.boxes[la.name].isChecked())
             if not text and not self.items and self.project:
-                text = "Nothing to show yet: run the stages, or pick your own outermost border and tile grid."
+                text = "Nothing to show: run the stages, or set own border and grid."
         self.note.setText(text)
         self.note.setVisible(bool(text))
         self._place_note()

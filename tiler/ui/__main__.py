@@ -9,7 +9,7 @@ APP_NAME = "DEM Tiler"
 
 def show_error(*error):
     """For the app without a terminal (started with a double click on Windows), where errors would go unseen."""
-    box = QMessageBox(QMessageBox.Icon.Critical, APP_NAME, f"Something went wrong: {error[1]}")
+    box = QMessageBox(QMessageBox.Icon.Critical, APP_NAME, f"Error: {error[1]}")
     box.setDetailedText("".join(traceback.format_exception(*error)))
     box.exec()
 

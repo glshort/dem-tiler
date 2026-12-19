@@ -127,11 +127,11 @@ def test_check_sha256(tmp_path, shared_sources):
     seen = []
     assert archive.check(shared_sources, todo, lambda d, t: seen.append((d, t))) == {"dem/1.tif": True, "dem/2.tif": False}
     assert seen[-1] == (2 * len(DATA), 2 * len(DATA)) and archive.to_check(shared_sources, entries) == []
-    assert archive.file_status(shared_sources, dem, "dem/1.tif")["text"] == "Ready, checked"
+    assert archive.file_status(shared_sources, dem, "dem/1.tif")["text"] == "Ready, verified"
     assert archive.file_status(shared_sources, dem, "dem/2.tif")["state"] == "problem"
     (shared_sources / "dem" / "3.tif").write_bytes(DATA)
     s = archive.status(shared_sources, dem)
-    assert s["state"] == "problem" and s["text"].startswith("1 of 3 files: not the listed file")
+    assert s["state"] == "problem" and s["text"]== "Error: sha256 mismatch, 1 of 3 files"
     (shared_sources / "dem" / "2.tif").write_bytes(DATA)                      # downloaded again: no longer checked
     assert archive.file_status(shared_sources, dem, "dem/2.tif")["text"] == "Ready"
     assert [f.path for f in archive.to_check(shared_sources, entries)] == ["dem/2.tif", "dem/3.tif"]
@@ -161,7 +161,7 @@ def test_removal(tmp_path, shared_sources):
     entries = {e.path: e for e in archive.inventory(shared_sources, projects)}
     assert archive.goes_with(entries["dem/"], "dem/1.cpg") == "dem/1.tif" and archive.goes_with(entries["dem/"], "dem/readme.txt") is None
     assert archive.removal(shared_sources, entries["dem/"], unused_only=True) == [shared_sources / "dem" / "readme.txt"]
-    assert archive.file_status(shared_sources, entries["dem/"], "dem/1.cpg")["text"] == "Goes with 1.tif"
+    assert archive.file_status(shared_sources, entries["dem/"], "dem/1.cpg")["text"] == "Sidecar of 1.tif"
     assert archive.removal(shared_sources, entries["dem/"], "dem/1.tif") == [shared_sources / "dem" / "1.cpg", shared_sources / "dem" / "1.tif"]
 
 
@@ -205,8 +205,8 @@ def test_check_and_remove_in_the_tab(tmp_path, shared_sources):
         if tab.checker is None:
             break
         time.sleep(0.05)
-    assert tab.checker is None and errors == ["1 file is not the listed one"]
-    assert tab.items["dem/"].text(3).startswith("1 of 3 files: not the listed file")
+    assert tab.checker is None and errors == ["sha256 mismatch: 1 file"]
+    assert tab.items["dem/"].text(3)== "Error: sha256 mismatch, 1 of 3 files"
     assert "18 bytes in files no project lists" in tab.summary.text() and tab.unused_button.isEnabled()
 
     tab.list.setCurrentItem(tab.items["dem/"])

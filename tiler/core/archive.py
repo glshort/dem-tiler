@@ -16,7 +16,7 @@ LIVE_S = 5                         # a .part written to this recently is still c
 NOT_OURS = (".part", ".part.from", ".taking")
 CHECKED = ".checked.json"          # below the shared folder: what checking files against their sha256 found
 HIDDEN = (fetch.LOCKS, sources.UNPACKED, CHECKED)
-WRONG = "Not the listed file (another sha256)"
+WRONG = "Error: sha256 mismatch"
 
 
 @dataclass
@@ -276,7 +276,7 @@ def file_status(root, entry, path, now=None, done=None):
     if f is None:
         there = fetch._size(root / path)
         if path in entry.unlisted and (owner := goes_with(entry, path)):
-            return {"state": "current", "text": f"Goes with {PurePosixPath(owner).name}", "size": there}
+            return {"state": "current", "text": f"Sidecar of {PurePosixPath(owner).name}", "size": there}
         return ({"state": None, "text": "No project lists it", "size": there} if path in entry.unlisted
                 else {"state": "current", "text": "Ready", "size": there})
     part = fetch.part_of(root, f)
@@ -292,7 +292,7 @@ def file_status(root, entry, path, now=None, done=None):
         if found is False:
             out |= {"state": "problem", "text": WRONG}
         elif found:
-            out["text"] = "Ready, checked"
+            out["text"] = "Ready, verified"
     return out
 
 
@@ -341,7 +341,7 @@ def status(root, entry, done=None):
         done = checks(root) if done is None else done
         found = [check_result(root, f, done) for f in entry.files.values()]
         if (bad := found.count(False)):
-            return out | {"state": "problem", "text": WRONG if len(found) == 1 else f"{bad} of {len(found)} files: {WRONG[0].lower()}{WRONG[1:]}"}
+            return out | {"state": "problem", "text": WRONG if len(found) == 1 else f"{WRONG}, {bad} of {len(found)} files"}
         if found and all(found):
-            out["text"] = "Ready, checked"
+            out["text"] = "Ready, verified"
     return out

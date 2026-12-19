@@ -60,7 +60,7 @@ class ByHandBox(QGroupBox):
     opened = Signal()
 
     def __init__(self, project, paths):
-        super().__init__("Files to get by hand")
+        super().__init__("Manual downloads")
         column = QVBoxLayout(self)
         root = shared_folder(project)
         for ds, files in datasets_needing(project, paths):
@@ -87,7 +87,7 @@ class ByHandBox(QGroupBox):
         row.addWidget(pick)
         row.addStretch(1)
         column.addLayout(row)
-        note = QLabel(f"Or drop the files onto this panel. Files that arrive in {downloads_folder()} are taken by themselves, as copies.")
+        note = QLabel(f"Or drop files here. New files in {downloads_folder()} are copied in automatically.")
         note.setWordWrap(True)
         column.addWidget(note)
 
@@ -96,7 +96,7 @@ class ByHandBox(QGroupBox):
         self.opened.emit()
 
     def _pick(self):
-        paths, _ = QFileDialog.getOpenFileNames(self, "The downloaded files", str(downloads_folder()))
+        paths, _ = QFileDialog.getOpenFileNames(self, "Select downloaded files", str(downloads_folder()))
         if paths:
             self.picked.emit(paths)
 

@@ -39,24 +39,22 @@ RADIOS = {"grid_lines": (("latlon", "Latitude / longitude"), ("rectangular", "Re
 
 
 def _layer(prefix):
-    return Setting(f"{prefix}_SOURCE_LAYER", "Layer", "layers",
-                   "Name of the layer, for a file with several; more than one: separate them with commas; empty = the first one")
+    return Setting(f"{prefix}_SOURCE_LAYER", "Layer", "layers", "Comma-separated; empty = first layer")
 
 
 def _where(prefix, example=""):
-    return Setting(f"{prefix}_WHERE", "Filter", "text", example or "SQL filter on the attributes, e.g. kind IN ('Lake', 'River'); empty = everything")
+    return Setting(f"{prefix}_WHERE", "Filter", "text", example or "SQL WHERE, e.g. kind IN ('Lake', 'River'); empty = all")
 
 
 def _values(prefix, what, example):
-    return (Setting(f"{prefix}_SOURCE_VALUES", "Raster values", "classes", f"Only for a raster: the cell values that are {what}, separated by commas, "
-                    f"{example}. A cell of the map counts when at least half of it has one. Traced on cells half the DEM's"),
-            Setting(f"{prefix}_SOURCE_CELLS", "Cell sizes", "classes", "Only for a raster that comes in several cell sizes, with {cell} in its path "
-                    "(e.g. .../{cell}m/): the sizes there are, in m. The coarsest that is fine enough for the print is used, and only it is downloaded"))
+    return (Setting(f"{prefix}_SOURCE_VALUES", "Raster values", "classes", f"Raster sources only: values meaning {what}, comma-separated, "
+                    f"{example}. Map cell counts at ≥ 50%; traced at ½ DEM cell"),
+            Setting(f"{prefix}_SOURCE_CELLS", "Cell sizes", "classes", "Rasters with {cell} in the path (e.g. .../{cell}m/): available sizes (m). "
+                    "Coarsest sufficient one is used and downloaded"))
 
 
 def _edits(prefix, more=""):
-    return Setting(f"{prefix}_EDITS", "Hand edits", "edits",
-                   "Your own changes, applied on every run: polygons in the add and remove layers of this file. " + more)
+    return Setting(f"{prefix}_EDITS", "Edits", "edits", "Applied every run: polygons in the add / remove layers. " + more)
 
 
 _SIZE = {s.ground: s for sizes in SIZES.values() for s in sizes}
@@ -77,188 +75,161 @@ def shown(stage, project):
 
 
 def _cover(prefix):
-    return (Setting(f"{prefix}_SOURCE", "Land cover", "raster", "Raster with a class number in every cell, or a folder of its tiles; empty = what the stage "
-                    "Collect land cover found"),
-            Setting(f"{prefix}_CLASSES", "Classes", "classes", "Numbers of the classes that count, separated by commas; empty = those of Collect land cover"),
-            *_size(f"{prefix}_RES_M", "Cell size", "The land cover is averaged to cells of this size", "", 250),
-            Setting(f"{prefix}_MIN_COVER", "Share of a cell", "number", "A cell counts when at least this share of it is covered (0.5 = half)",
-                    default=0.5, maximum=1),
-            *_size(f"{prefix}_MIN_PATCH_KM2", "Smallest patch", "Smaller patches, and smaller gaps in them, are dropped", "keep all"),
-            *_size(f"{prefix}_CLOSE_GAPS_M", "Close gaps", "Gaps up to twice this wide are closed"),
-            *_size(f"{prefix}_GROW_M", "Grow", "Then the outlines are grown by this much"),
-            *_size(f"{prefix}_FILL_HOLES_KM2", "Fill holes below", "Smaller holes are filled"),
-            *_size(f"{prefix}_MIN_PIECE_KM2", "Smallest piece", "At the end, smaller pieces are dropped: too small to print", "keep all"),
-            Setting(f"{prefix}_SMOOTH_PASSES", "Smoothing passes", "whole", "Each pass rounds the corners and doubles the points", "", "none", maximum=5),
-            _edits(prefix, "Nothing is added outside the land mask."))
+    return (Setting(f"{prefix}_SOURCE", "Source", "raster", "Classified raster or tile folder; empty = Collect land cover"),
+            Setting(f"{prefix}_CLASSES", "Classes", "classes", "Comma-separated; empty = from Collect land cover"),
+            *_size(f"{prefix}_RES_M", "Cell size", "Land cover averaged to this", "", 250),
+            Setting(f"{prefix}_MIN_COVER", "Min. cell cover", "number", "Fraction, 0.5 = half", default=0.5, maximum=1),
+            *_size(f"{prefix}_MIN_PATCH_KM2", "Min. patch", "Smaller patches and gaps dropped", "keep all"),
+            *_size(f"{prefix}_CLOSE_GAPS_M", "Close gaps", "Gaps ≤ 2× this"),
+            *_size(f"{prefix}_GROW_M", "Grow", "Outlines then grown by this"),
+            *_size(f"{prefix}_FILL_HOLES_KM2", "Fill holes below", "Smaller holes filled"),
+            *_size(f"{prefix}_MIN_PIECE_KM2", "Min. piece", "Final pass; smaller pieces dropped (unprintable)", "keep all"),
+            Setting(f"{prefix}_SMOOTH_PASSES", "Smoothing passes", "whole", "Chaikin passes; each doubles the vertices", "", "none", maximum=5),
+            _edits(prefix, "Nothing added outside the land mask."))
 
 
 STAGES = (
-    Stage("print", "Print and printer", "What the map is printed on and how big: the projection, the size of the print, the printer, its nozzle, and the "
-          "slicer template whose printer, filament and print settings go into every tile file. Nearly everything after depends on these; a new "
-          "print size counts in the list at once, even before it is saved.",
+    Stage("print", "Print and printer", "Projection, print size, printer, nozzle, slicer template (printer / filament / print settings for every tile file). "
+          "Most later stages depend on these. Unsaved print size updates statuses immediately.",
           "print.json", "",
-          (Setting("CRS", "Projection", "crs", "A projected coordinate system in metres that suits the area: an EPSG number or a PROJ string", section="print"),
-           Setting("PRINT_SIZE_MM", "Print size", "number", "Of the whole map (the outermost border's bounding box)", "mm", "not set", section="print"),
-           Setting("PRINT_SIZE_AXIS", "Along the", "axis", "The longer side, the width (east-west) or the height (north-south)", section="print"),
-           Setting("SLICER", "Slicer", "slicer", "Bambu Studio (pick the printer) or PrusaSlicer (type in the bed's size)", section="plate_fitting"),
-           Setting("TARGET_PRINTER", "Target printer", "printer", "Sets the size of the plate the tiles have to fit", section="plate_fitting"),
-           Setting("NOZZLE_MM", "Nozzle", "number", "The detail is sized for it", "mm", section="print"),
-           Setting("BAMBU_TEMPLATE_3MF", "Slicer template", "template", "A project saved in Bambu Studio; empty = the one that comes with this app for the "
-                   "target printer", section="plate_fitting")),
+          (Setting("CRS", "Projection", "crs", "Projected CRS in metres: EPSG code or PROJ string", section="print"),
+           Setting("PRINT_SIZE_MM", "Print size", "number", "Outermost border's bounding box", "mm", "not set", section="print"),
+           Setting("PRINT_SIZE_AXIS", "Along the", "axis", "Width (E-W) or height (N-S)", section="print"),
+           Setting("SLICER", "Slicer", "slicer", "Bambu Studio (pick printer) or PrusaSlicer (enter bed size)", section="plate_fitting"),
+           Setting("TARGET_PRINTER", "Target printer", "printer", "Sets plate size", section="plate_fitting"),
+           Setting("NOZZLE_MM", "Nozzle", "number", "Sets feature sizes", "mm", section="print"),
+           Setting("BAMBU_TEMPLATE_3MF", "Slicer template", "template", "Bambu Studio project; empty = built-in for the target printer", section="plate_fitting")),
           after=(), optional=False),
-    Stage("outer_border", "Outermost border", "The outline of the whole map: a smooth line around the land polygons of the land mask's source file (not the land "
-          "mask itself), which bridges bays and follows straight land borders exactly. You can change the result by hand. Sizes are on the print. "
-          "The print is scaled so that this outline has the size set in Print and printer: a bigger or smaller border changes the scale of everything.",
+    Stage("outer_border", "Outermost border", "Map outline: smoothed hull of the land source (not the land mask); bridges bays, follows straight borders exactly. "
+          "Sets the scale (its bounding box = print size). Hand-editable. Sizes in print mm.",
           "outer_border.gpkg", "outer_border_debug.gpkg",
-          (Setting("BORDER_MARGIN_MM", "Distance from the coast", "number",
-                   "None: the land's own outline is the border (a state, a country without a coast); of the settings below only those that start with Outline count then",
-                   "mm", "none, the land's outline"),
-           Setting("BORDER_JOIN_ISLANDS_MM", "Outline: join islands", "number", "Only without a distance from the coast: water up to twice this wide between "
-                   "islands, or in a bay, becomes part of the map. Neighbouring land in the same file never does", "mm", "none"),
-           Setting("BORDER_MIN_PART_MM2", "Outline: smallest piece", "number", "Only without a distance from the coast: smaller separate pieces are left out",
-                   "mm²", "keep all"),
-           Setting("BORDER_SEA_MM", "Outline: strip of sea", "number", "Only without a distance from the coast: sea this wide along the coasts. It stops at "
-                   "neighbouring land, and half way to it across a strait", "mm", "none"),
-           Setting("BORDER_NEIGHBOURS", "Outline: neighbours", "vector", "Land polygons of the neighbouring countries, so the strip of sea stays off them. The "
-                   "rest of the land polygons' own file counts anyway. Optional"),
-           _where("BORDER_NEIGHBOURS", "SQL filter that leaves out the map's own country, e.g. ADM0_A3 <> 'USA'; empty = everything"),
-           Setting("BORDER_CLOSE_GAPS_MM", "Bridge bays", "number", "Bays and straits up to twice this wide are bridged", "mm", "none"),
-           Setting("BORDER_SMOOTH_MM", "Even out bends below", "number", "Smaller bends in the line disappear", "mm", "none"),
-           Setting("BORDER_SMOOTH_PASSES", "Smoothing passes", "whole", "Each pass rounds the corners and doubles the points", "", "none", maximum=6),
-           Setting("BORDER_STRAIGHT_MIN_MM", "Follow straight borders from", "number",
-                   "Where the land ends in a straight line at least this long, the border runs exactly parallel to it, with sharp corners", "mm", "never"),
-           Setting("BORDER_MIN_PART_PERCENT", "Leave out parts below", "number", "Far-off islands with less than this share of the land are left out",
+          (Setting("BORDER_MARGIN_MM", "Coast margin", "number", "0 = land outline is the border; only Outline: settings apply then",
+                   "mm", "none (land outline)"),
+           Setting("BORDER_JOIN_ISLANDS_MM", "Outline: island join", "number", "Margin 0 only. Water ≤ 2× this between islands or in bays becomes map. "
+                   "Neighbouring land never does", "mm", "none"),
+           Setting("BORDER_MIN_PART_MM2", "Outline: min. part", "number", "Margin 0 only. Smaller separate parts dropped", "mm²", "keep all"),
+           Setting("BORDER_SEA_MM", "Outline: sea strip", "number", "Margin 0 only. Sea band along coasts; stops at neighbouring land, halfway across straits",
+                   "mm", "none"),
+           Setting("BORDER_NEIGHBOURS", "Outline: neighbours", "vector", "Neighbouring land, kept free of the sea strip. Optional"),
+           _where("BORDER_NEIGHBOURS", "SQL WHERE excluding the map's own country, e.g. ADM0_A3 <> 'USA'; empty = all"),
+           Setting("BORDER_CLOSE_GAPS_MM", "Bridge bays", "number", "Bays / straits ≤ 2× this", "mm", "none"),
+           Setting("BORDER_SMOOTH_MM", "Smooth bends below", "number", "Smaller bends removed", "mm", "none"),
+           Setting("BORDER_SMOOTH_PASSES", "Smoothing passes", "whole", "Chaikin passes; each doubles the vertices", "", "none", maximum=6),
+           Setting("BORDER_STRAIGHT_MIN_MM", "Min. straight border", "number",
+                   "Straight land edges this long or more are followed exactly, sharp corners", "mm", "never"),
+           Setting("BORDER_MIN_PART_PERCENT", "Min. part share", "number", "Far-off islands below this share of land dropped",
                    "% of the land", "keep all", maximum=100),
            _edits("BORDER")), after=("print",), own="BORDER_PATH", meant_to_be_edited=True),
-    Stage("land_mask", "Land mask", "What is land and what is sea: the land polygons, clipped to the outermost border.",
+    Stage("land_mask", "Land mask", "Land polygons, clipped to the outermost border.",
           "land_mask.gpkg", "land_mask_debug.gpkg",
-          (Setting("LAND_SOURCE", "Land", "mask", "Polygons: a coastline file, or the area itself for a map without a coast. Or a raster (a file, or a "
-                   "folder of its tiles) whose cells say what is land: then set Raster values"),
+          (Setting("LAND_SOURCE", "Source", "mask", "Polygons (coastline, or the area if landlocked), or raster / tile folder with Raster values"),
            *_values("LAND", "land", "e.g. 0 in an ocean mask whose ocean is 1"),
-           _layer("LAND"), _where("LAND", "SQL filter on the attributes, e.g. STUSPS = 'IA' for one state of a national file; empty = everything"),
-           Setting("LAND_MIN_ISLAND_KM2", "Smallest island", "number", "Smaller islands are dropped", "km²", "keep all"),
-           Setting("LAND_FILL_HOLES_KM2", "Fill holes below", "number", "Smaller holes (lagoons, lakes) are filled", "km²", "none"),
-           Setting("LAND_CLIP_PAD_KM", "Margin", "number", "Land is kept up to this far outside the outermost border", "km"),
+           _layer("LAND"), _where("LAND", "SQL WHERE, e.g. STUSPS = 'IA' for one state of a national file; empty = all"),
+           Setting("LAND_MIN_ISLAND_KM2", "Min. island", "number", "Smaller dropped", "km²", "keep all"),
+           Setting("LAND_FILL_HOLES_KM2", "Fill holes below", "number", "Lagoons, lakes", "km²", "none"),
+           Setting("LAND_CLIP_PAD_KM", "Clip margin", "number", "Land kept this far outside the outermost border", "km"),
            _edits("LAND")), after=("outer_border",), optional=False),
-    Stage("unmapped", "Unmapped land", "Neighbouring land that is on the map but not its subject: real terrain in one plain colour. It is fitted "
-          "to the land mask, which wins where the two overlap.",
+    Stage("unmapped", "Unmapped land", "Neighbouring land outside the subject: real terrain, one colour. Land mask wins on overlap.",
           "unmapped_mask.gpkg", "unmapped_mask_debug.gpkg",
-          (Setting("UNMAPPED_SOURCE", "Land polygons", "vectors", "Land of the neighbouring countries or states; several files count as one"),
+          (Setting("UNMAPPED_SOURCE", "Source", "vectors", "Neighbouring land; files are merged"),
            _layer("UNMAPPED"),
-           Setting("UNMAPPED_WHERE", "Filter", "filters", "SQL filter on the attributes; with several files one for all, or one per file "
-                   "separated by ; (empty = all of that file)"),
-           Setting("UNMAPPED_MIN_ISLAND_KM2", "Smallest island", "number", "Smaller islands are dropped", "km²", "keep all"),
-           Setting("UNMAPPED_EASE_RATIO", "Ease coast steps over", "number",
-                   "Where the two coasts don't meet at the border, the unmapped one is bent to the mapped one over this many times the step (2 or more)",
-                   "x the step", "off", 10),
-           Setting("UNMAPPED_EASE_MAX_M", "Biggest step to ease", "number", "Bigger steps are reported and left alone", "m", default=1000),
-           _edits("UNMAPPED", "The land mask still wins."))),
-    Stage("dem_collect", "Collect source DEMs", "Finds height rasters just fine enough for the print, for the land on the map, and downloads them: "
-          "cells at most half the DEM's. Bare ground (the ground itself) first where trees would show on the print, a surface model (tops of trees "
-          "and buildings) where they wouldn't; Copernicus fills what the others leave. Not used while the DEM stage has height rasters of its own.",
+           Setting("UNMAPPED_WHERE", "Filter", "filters", "SQL WHERE: one for all files, or one per file separated by ; (empty = all)"),
+           Setting("UNMAPPED_MIN_ISLAND_KM2", "Min. island", "number", "Smaller dropped", "km²", "keep all"),
+           Setting("UNMAPPED_EASE_RATIO", "Coast step easing", "number",
+                   "Where coasts don't meet at the border, unmapped coast is bent to the mapped one over this multiple of the step (≥ 2)",
+                   "× step", "off", 10),
+           Setting("UNMAPPED_EASE_MAX_M", "Max. step eased", "number", "Larger steps reported, not eased", "m", default=1000),
+           _edits("UNMAPPED", "Land mask still wins."))),
+    Stage("dem_collect", "Collect source DEMs", "Finds and downloads height rasters for the map's land, cells ≤ ½ DEM cell. Bare ground where canopy would "
+          "show at print scale, else surface; Copernicus fills gaps. Off while DEM lists its own sources.",
           "dem_plan.json", "",
-          (Setting("DEM_KIND", "Kind", "dem_kind", "Automatic: bare ground where 30 m of trees would be more than 0.08 mm on the print at the default "
-                   "exaggeration (x 2), i.e. at scales finer than 1 : 750,000; a surface model at coarser ones. Bare ground and surface: always that kind "
-                   "first"),),
+          (Setting("DEM_KIND", "Model type", "dem_kind", "Automatic: bare ground finer than 1 : 750,000 (30 m canopy > 0.08 mm at × 2), else surface. "
+                   "Others: that type first"),),
           after=("outer_border", "land_mask", "unmapped")),
-    Stage("dem", "DEM", "The terrain: the height rasters on one grid, 0 m at sea, holes on land filled.",
+    Stage("dem", "DEM", "Height rasters on one grid; sea 0 m; land holes filled.",
           "dem.tif", "dem_debug.gpkg",
-          (Setting("DEM_SOURCES", "Height rasters", "rasters",
-                   "Files, or folders of tiles (subfolders and packed downloads in them count too). The first one with data wins; the next ones fill its gaps. "
-                   "Empty: those of the stage Collect source DEMs"),
-           Setting("DEM_RES_M", "Cell size", "number", "Normally worked out from the print size and the nozzle", "m", "from the print size"),
-           Setting("DEM_RESAMPLING", "Resampling", "resampling", "Average is best when the source is finer than the print"),
-           Setting("DEM_FILL_MAX_DIST_KM", "Fill holes up to", "number", "Holes are filled up to this far from the nearest data", "km"),
-           Setting("DEM_FILL_SMOOTHING", "Smoothing passes", "whole", "Over the filled cells only; none leaves streaks in big holes", "", "none", maximum=100)),
+          (Setting("DEM_SOURCES", "Sources", "rasters",
+                   "Files or tile folders (subfolders, archives included). First with data wins; later ones fill gaps. Empty = Collect source DEMs"),
+           Setting("DEM_RES_M", "Cell size", "number", "Default: from print size and nozzle", "m", "auto"),
+           Setting("DEM_RESAMPLING", "Resampling", "resampling", "average for sources finer than the DEM cell"),
+           Setting("DEM_FILL_MAX_DIST_KM", "Max. fill distance", "number", "From nearest data", "km"),
+           Setting("DEM_FILL_SMOOTHING", "Fill smoothing", "whole", "Filled cells only; 0 leaves streaks in large holes", "", "none", maximum=100)),
           after=("outer_border", "land_mask", "unmapped", "dem_collect"), optional=False),
-    Stage("cover_collect", "Collect land cover", "Finds land cover for the land on the map and downloads it, with the classes each layer needs: NLCD (30 m) "
-          "for the lower 48 or Alaska, NRCan (30 m) for Canada, ESA WorldCover (10 m) anywhere else, or Esri's 10 m map; the most recent year unless you pick one. Used by All vegetation, Forest and Cropland when their "
-          "land cover is left empty.",
+    Stage("cover_collect", "Collect land cover", "Finds and downloads land cover for the map's land: NLCD (30 m, US), NRCan (30 m, Canada), ESA WorldCover "
+          "(10 m, elsewhere), Esri (10 m, on request). Latest year by default. Used by vegetation stages with no source set.",
           "cover_plan.json", "",
-          (Setting("COVER_PROVIDER", "Provider", "cover_provider", "Automatic: the national source whose data covers the whole map (NLCD in the lower 48, NLCD Alaska, "
-                   "NRCan in Canada), else ESA WorldCover. Esri's 10 m map only when picked here"),
-           Setting("COVER_YEAR", "Year", "cover_year", "latest = the provider's most recent. "
+          (Setting("COVER_PROVIDER", "Provider", "cover_provider", "Automatic: national source covering the whole map (NLCD L48, NLCD Alaska, NRCan), "
+                   "else ESA WorldCover. Esri: only if picked"),
+           Setting("COVER_YEAR", "Year", "cover_year", "latest = provider's most recent. "
                    + "; ".join(f"{k}: {', '.join(map(str, y))}" for k, y in cover_catalog.YEARS.items()))),
           after=("outer_border", "land_mask")),
-    Stage("all_veg", "All vegetation", "Everything green, as smooth patches from a land cover raster. Forest is painted over it; it is painted over cropland.",
+    Stage("all_veg", "All vegetation", "All vegetation, as smoothed patches from land cover. Above cropland, below forest.",
           "all_veg_mask.gpkg", "all_veg_mask_debug.gpkg", _cover("ALL_VEG"), after=("outer_border", "land_mask", "cover_collect")),
-    Stage("crops", "Cropland", "Fields as smooth patches from a land cover raster, painted under the other vegetation: leave the crop classes out of All vegetation.",
+    Stage("crops", "Cropland", "Cropland, as smoothed patches from land cover; below other vegetation. Exclude crop classes from All vegetation.",
           "crops_mask.gpkg", "crops_mask_debug.gpkg", _cover("CROPS"), after=("outer_border", "land_mask", "cover_collect")),
-    Stage("forest", "Forest", "Forest as smooth patches from a land cover raster, painted over the other vegetation.",
+    Stage("forest", "Forest", "Forest, as smoothed patches from land cover; above other vegetation.",
           "forest_mask.gpkg", "forest_mask_debug.gpkg", _cover("FOREST"), after=("outer_border", "land_mask", "cover_collect")),
     Stage("ice", "Glaciers", "Glacier outlines, clipped to the land mask.",
           "ice_mask.gpkg", "ice_mask_debug.gpkg",
-          (Setting("ICE_SOURCE", "Glaciers", "masks", "Glacier polygons, or a raster (a file, or a folder of its tiles) whose cells say what is ice: "
-                   "then set Raster values. Several count as one"),
+          (Setting("ICE_SOURCE", "Source", "masks", "Polygons, or raster / tile folder with Raster values. Merged"),
            *_values("ICE", "ice", "e.g. 1 in an ice mask"),
            _layer("ICE"),
-           *_size("ICE_CLOSE_GAPS_M", "Close gaps", "Glaciers are joined across gaps up to twice this wide", "none, the outlines stay exact"),
-           *_size("ICE_MIN_AREA_KM2", "Smallest glacier", "Smaller ones are dropped; glaciers less than the thinnest printed line apart count as one, "
-                   "so a field of small ones stays", "keep all"),
-           _edits("ICE", "Nothing is added outside the land mask."))),
-    Stage("water", "Surface water", "Lakes and rivers big enough to print, joined up and widened.",
+           *_size("ICE_CLOSE_GAPS_M", "Close gaps", "Joins glaciers across gaps ≤ 2× this", "none (exact outlines)"),
+           *_size("ICE_MIN_AREA_KM2", "Min. glacier", "Smaller dropped, unless within one line width of others that together exceed it", "keep all"),
+           _edits("ICE", "Nothing added outside the land mask."))),
+    Stage("water", "Surface water", "Printable lakes and rivers, joined and widened.",
           "water_mask.gpkg", "water_mask_debug.gpkg",
-          (Setting("WATER_SOURCE", "Water polygons", "vectors", "Lakes and rivers; several files with the same layers and attributes count as one"),
+          (Setting("WATER_SOURCE", "Polygons", "vectors", "Lakes and rivers; files with the same schema are merged"),
            _layer("WATER"), _where("WATER"),
-           Setting("WATER_JOIN_BY", "Belongs together by", "text", "Attribute with a river's name or number: polygons that share it count as one for "
-                   "the smallest size in the source; empty = each for itself"),
-           *_size("WATER_MIN_SOURCE_KM2", "Smallest in the source", "Smaller source polygons are left out", "keep all"),
-           *_size("WATER_CLOSE_GAPS_M", "Close gaps", "Gaps up to twice this wide are closed"),
-           *_size("WATER_MIN_AREA_KM2", "Smallest piece", "Then smaller pieces are dropped", "keep all"),
-           *_size("WATER_FILL_HOLES_KM2", "Fill islands below", "Smaller islands are filled"),
-           *_size("WATER_GROW_M", "Widen", "On each side, so rivers show on the print"),
-           *_size("WATER_MIN_WIDTH_M", "Narrowest river", "Narrower stretches are widened to this", "off"),
-           *_size("WATER_MIN_LAND_M", "Narrowest land between water", "Narrower strips of land are filled", "off"),
-           Setting("WATER_LINES_SOURCE", "Rivers drawn as lines", "vectors", "Most river data of the world comes as lines; several files with the same "
-                   "attributes count as one. Optional"),
+           Setting("WATER_JOIN_BY", "Group by", "text", "Attribute (river name / ID); grouped polygons count as one for Min. source polygon; empty = none"),
+           *_size("WATER_MIN_SOURCE_KM2", "Min. source polygon", "Smaller dropped", "keep all"),
+           *_size("WATER_CLOSE_GAPS_M", "Close gaps", "Gaps ≤ 2× this"),
+           *_size("WATER_MIN_AREA_KM2", "Min. piece", "Smaller dropped", "keep all"),
+           *_size("WATER_FILL_HOLES_KM2", "Fill islands below", "Smaller islands filled"),
+           *_size("WATER_GROW_M", "Widen", "Per side"),
+           *_size("WATER_MIN_WIDTH_M", "Min. river width", "Narrower stretches widened to this", "off"),
+           *_size("WATER_MIN_LAND_M", "Min. land width", "Narrower land between water is filled", "off"),
+           Setting("WATER_LINES_SOURCE", "River lines", "vectors", "Line source; same-schema files merged. Optional"),
            _layer("WATER_LINES"),
-           Setting("WATER_LINES_WHERE", "Filter for the lines", "text", "SQL filter that keeps the rivers that suit the scale, e.g. ORD_STRA >= 5; empty = everything"),
-           *_size("WATER_LINES_WIDTH_M", "Width of the lines", "Rivers drawn as lines are painted this wide", "not painted"),
-           *_size("WATER_LINES_MIN_LENGTH_M", "Shortest line", "Lines that are shorter, with everything connected to them, are left out", "keep all"),
+           Setting("WATER_LINES_WHERE", "Line filter", "text", "SQL WHERE, e.g. ORD_STRA >= 5; empty = all"),
+           *_size("WATER_LINES_WIDTH_M", "Line width", "Painted width", "off"),
+           *_size("WATER_LINES_MIN_LENGTH_M", "Min. line length", "Shorter networks dropped", "keep all"),
            _edits("WATER"))),
-    Stage("tile_grid", "Tile grid", "A first grid: rows and columns, as few tiles as fit on the target printer. Move its lines "
-          "in QGIS as you like: your version is kept.",
+    Stage("tile_grid", "Tile grid", "Initial grid: fewest tiles that fit the plate. Hand edits (QGIS) are kept.",
           "tile_grid.gpkg", "tile_grid_debug.gpkg",
-          (Setting("GRID_LINES", "Grid layout", "grid_lines", "Latitude / longitude: the lines follow parallels and meridians, so they may be curved or "
-                   "slanted on the print. Rectangular: straight lines along the map's x and y, rectangles on the print whatever the projection"),
-           Setting("GRID_TILE_MARGIN_MM", "Margin on the plate", "number", "Free space around a tile, on every side", "mm", "none"),
-           Setting("GRID_JOIN_BELOW_PERCENT", "Join pieces below", "number", "Smaller pieces are joined to a neighbour where that still fits",
-                   "% of a full tile", "never", maximum=100)),
+          (Setting("GRID_LINES", "Grid layout", "grid_lines", "Latitude / longitude: parallels and meridians (may curve or slant). "
+                   "Rectangular: straight, along map x / y"),
+           Setting("GRID_TILE_MARGIN_MM", "Plate margin", "number", "Clearance around each tile", "mm", "none"),
+           Setting("GRID_JOIN_BELOW_PERCENT", "Merge pieces below", "number", "Into a neighbour, if it still fits", "% of tile", "never", maximum=100)),
           after=("outer_border",), own="GRID_PATH", meant_to_be_edited=True),
-    Stage("bowties", "Bow-tie connectors", "Keys that join the tiles: each one sits in a pocket in the back of two tiles, in the middle of the edge they "
-          "share; two in a long edge, a smaller one where it is short. The keys get a file of their own, next to the tiles. Move, add, resize or delete "
-          "them in QGIS as you like: your version is kept.",
+    Stage("bowties", "Bow-tie connectors", "Keys joining adjacent tiles, in pockets centred on the shared edge (two on long edges, smaller on short ones). "
+          "Separate 3MF. Hand edits (QGIS) are kept.",
           "bowties.gpkg", "",
-          (Setting("BOWTIE_WIDTH_MM", "Width at the ends", "number", "Along the shared edge, where the key is widest", "mm", default=20),
-           Setting("BOWTIE_WAIST_MM", "Width at the waist", "number", "Along the shared edge, where the tiles meet. Has to be less than the width at the ends, "
-                   "or the key doesn't hold", "mm", default=15),
-           Setting("BOWTIE_LENGTH_MM", "Length", "number", "Across the shared edge, half in each tile", "mm", default=20),
-           Setting("DOVETAIL_HEIGHT_MM", "Depth of the pocket", "number", "From the back; has to stay below sea level, inside the solid base. Also counts for "
-                   "connectors you changed by hand", "mm", default=7.4, section="dovetail"),
-           Setting("DOVETAIL_CLEARANCE_MM", "Clearance on each side", "number", "How much larger the pocket is than the key, all around. Also counts for "
-                   "connectors you changed by hand", "mm", "none, an exact fit", section="dovetail"),
-           Setting("DOVETAIL_HEIGHT_CLEARANCE_MM", "Clearance in height", "number", "How much thinner the key is than the pocket is deep", "mm",
+          (Setting("BOWTIE_WIDTH_MM", "End width", "number", "Along the seam, widest point", "mm", default=20),
+           Setting("BOWTIE_WAIST_MM", "Waist width", "number", "At the seam; must be < end width", "mm", default=15),
+           Setting("BOWTIE_LENGTH_MM", "Length", "number", "Across the seam, half per tile", "mm", default=20),
+           Setting("DOVETAIL_HEIGHT_MM", "Pocket depth", "number", "From the back; must stay below sea level. Applies to hand-edited connectors too",
+                   "mm", default=7.4, section="dovetail"),
+           Setting("DOVETAIL_CLEARANCE_MM", "Side clearance", "number", "Pocket oversize, all around. Applies to hand-edited connectors too",
+                   "mm", "none (exact fit)", section="dovetail"),
+           Setting("DOVETAIL_HEIGHT_CLEARANCE_MM", "Height clearance", "number", "Key thickness below pocket depth", "mm",
                    "none", default=0.2, section="dovetail"),
-           Setting("BOWTIE_WALL_MM", "Least wall", "number", "Plastic between a pocket and the edge of the map, or a mounting hole", "mm", "none", default=3)),
+           Setting("BOWTIE_WALL_MM", "Min. wall", "number", "Pocket to map edge or mounting hole", "mm", "none", default=3)),
           after=("outer_border", "tile_grid"), own="BOWTIES_PATH", own_needed=False, meant_to_be_edited=True),
-    Stage("mount_points", "Mounting holes", "Screw holes in the back of the tiles: one in each sharp corner, more only where a part would stick out far, clear "
-          "of the connectors. Move, add or delete points in QGIS as you like: your version is kept. The size of the holes is set in the Generate tab.",
+    Stage("mount_points", "Mounting holes", "Screw holes in tile backs: one per sharp corner, more where overhang is large; clear of connectors. "
+          "Hand edits (QGIS) are kept. Hole size: Generate tab.",
           "mount_points.gpkg", "",
-          (Setting("MOUNT_EDGE_MM", "Distance from the edges", "number", "Where a tile is narrow or small, the holes come closer to its edges", "mm", default=30),
-           Setting("MOUNT_OVERHANG_MM", "Biggest overhang", "number", "How far a part of a tile may stick out beyond its holes. Lower = more holes", "mm",
-                   default=40)),
+          (Setting("MOUNT_EDGE_MM", "Edge distance", "number", "Reduced on narrow or small tiles", "mm", default=30),
+           Setting("MOUNT_OVERHANG_MM", "Max. overhang", "number", "Beyond the holes. Lower = more holes", "mm", default=40)),
           after=("outer_border", "tile_grid", "bowties"), own="MOUNT_POINTS_PATH", own_needed=False, meant_to_be_edited=True),
-    Stage("layout_border", "Layout border", "The outermost border, moved inward: the outline of the layout templates, flat sheets that show where the tiles and "
-          "their screws go on the wall. They are built in the Generate tab (Layout, in the list of tiles).", "layout_border.gpkg", "",
-          (Setting("LAYOUT_SETBACK_MM", "Setback", "number", "Distance from the outermost border, on the print: how far the layout stays behind the edge of the tiles",
-                   "mm", "none", default=5),),
+    Stage("layout_border", "Layout border", "Outermost border, inset: outline of the layout sheets (wall templates for tiles and screws). "
+          "Built in Generate (Layout).", "layout_border.gpkg", "",
+          (Setting("LAYOUT_SETBACK_MM", "Setback", "number", "Inset from the outermost border", "mm", "none", default=5),),
           after=("outer_border",), own="OVERHANG_PATH", own_needed=False),
-    Stage("info", "Citations & Info", "A page about the map, to start a label, caption or web page from: citations for every data source it uses (from "
-          "SOURCES.md and the collect stages), the colours and what they show, scale, size, exaggeration and heights, and a short account of how the "
-          "model was made, with a few blurbs. Boilerplate, meant to be reworded; runs in seconds.",
+    Stage("info", "Citations & Info", "Citations, colours, scale, size, exaggeration, heights, method summary, draft blurbs. Boilerplate: edit before use.",
           "info.md", "",
-          (Setting("REGION", "Region name", "text", "What the map shows, in words, e.g. Iowa or Southeast Alaska; empty = the project's name"),
-           Setting("REGION_TEMPLATE", "Made from template", "text", "The template the project was started from, e.g. US states; empty = none")),
+          (Setting("REGION", "Region", "text", "e.g. Iowa, Southeast Alaska; empty = project name"),
+           Setting("REGION_TEMPLATE", "Template", "text", "e.g. US states; empty = none")),
           after=("print", "outer_border", "land_mask", "unmapped", "dem_collect", "dem", "cover_collect", "all_veg", "crops", "forest", "ice", "water",
                  "tile_grid", "bowties", "mount_points", "layout_border")),
 )

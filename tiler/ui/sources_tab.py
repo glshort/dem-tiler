@@ -47,19 +47,19 @@ class SourcesTab(QWidget):
         self.list.itemExpanded.connect(lambda item: self._show_files(item.data(0, Qt.ItemDataRole.UserRole)))
         self.summary = QLabel()
         self.summary.setWordWrap(True)
-        self.folder_button = QPushButton("Open its folder")
+        self.folder_button = QPushButton("Show folder")
         self.folder_button.clicked.connect(self.open_folder)
-        self.check_button = QPushButton("Check sha256")
-        self.check_button.setToolTip("Read the picked file, or all files of the picked dataset, and compare them with the sha256 on the projects' lists")
+        self.check_button = QPushButton("Verify")
+        self.check_button.setToolTip("Selected file or dataset vs listed sha256")
         self.check_button.clicked.connect(lambda: self.check(all_=False))
         self.remove_button = QPushButton("Remove...")
-        self.remove_button.setToolTip("Put the picked file or dataset into the Recycle Bin")
+        self.remove_button.setToolTip("Move selection to Recycle Bin")
         self.remove_button.clicked.connect(self.remove)
-        self.check_all_button = QPushButton("Check all")
-        self.check_all_button.setToolTip("Check every file that has a sha256 listed and wasn't checked since it last changed")
+        self.check_all_button = QPushButton("Verify all")
+        self.check_all_button.setToolTip("Files with a listed sha256, changed since last check")
         self.check_all_button.clicked.connect(lambda: self.check(all_=True))
         self.unused_button = QPushButton("Remove unused...")
-        self.unused_button.setToolTip("Put every file no project lists into the Recycle Bin")
+        self.unused_button.setToolTip("Move unlisted files to Recycle Bin")
         self.unused_button.clicked.connect(self.remove_unused)
         buttons = QHBoxLayout()
         for b in (self.folder_button, self.check_button, self.remove_button):
@@ -136,7 +136,7 @@ class SourcesTab(QWidget):
         spare = sum(archive.removal_size(archive.removal(root, e, unused_only=True)) for e in archive.unused(self.entries.values()))
         self.summary.setText((f"{root}: {fetch.size_text(total)} in {listed} dataset{'s' if listed != 1 else ''} the projects in "
                               f"{self.window_.projects_folder} list{free}. The prep stages download what they need when they run."
-                              if self.entries else f"Nothing in {root} yet. The prep stages download what they need when they run.")
+                              if self.entries else f"{root} empty. Stages download sources when run.")
                              + (f" {fetch.size_text(spare)} in files no project lists." if spare else "") + self._checking_text())
         self.unused_button.setEnabled(bool(spare))
         self._show_details()
@@ -206,7 +206,7 @@ class SourcesTab(QWidget):
         for b in (self.folder_button, self.remove_button):
             b.setEnabled(e is not None)
         self.check_button.setEnabled(e is not None and self.checker is None and bool(self._checkable(e, self.current_file)))
-        self.check_all_button.setText("Stop checking" if self.checker else "Check all")
+        self.check_all_button.setText("Stop" if self.checker else "Verify all")
         if e is None:
             self.details.clear()
             return
@@ -225,7 +225,7 @@ class SourcesTab(QWidget):
             out.append(f"<p><b>Used by:</b> {html.escape(', '.join(e.used_by))}</p>")
             if self.status[e.path]["state"] == "problem":
                 out.append(f"<p><b>{html.escape(self.status[e.path]['text'])}.</b> It may be an unfinished or broken download, or another version. "
-                           "Remove it and the stage that uses it downloads it again.</p>")
+                           "Stages using it will re-download it.</p>")
             gone = fetch.missing(self.root, e.dataset())
             if not e.files and self.status[e.path]["state"] == "manual":
                 out.append("<p><b>Not there yet</b>, and to be got by hand: the stage's panel in the Prep tab says how.</p>")
@@ -272,7 +272,7 @@ class SourcesTab(QWidget):
         if all_:
             files = archive.to_check(self.root, self.entries.values())
             if not files:
-                self.window_.error("Nothing to check", "Every file with a sha256 on a project's list has been checked since it last changed.")
+                self.window_.error("Nothing to verify", "All listed files verified since last change.")
                 return
         else:
             e = self.entries.get(self.current)
@@ -299,16 +299,16 @@ class SourcesTab(QWidget):
         if not self.checker:
             return ""
         done, total = self.check_progress
-        return f" Checking sha256: {fetch.size_text(done)} of {fetch.size_text(total)}" + (f" ({100 * done // total}%)." if total else ".")
+        return f" Verifying: {fetch.size_text(done)} of {fetch.size_text(total)}" + (f" ({100 * done // total}%)." if total else ".")
 
     def _check_done(self, found):
         self.checker = None
         self.refresh()
         bad = [p for p, ok in found.items() if not ok]
         if bad:
-            self.window_.error(f"{len(bad)} file{'s are' if len(bad) > 1 else ' is'} not the listed one",
-                               "Another sha256 than the projects' lists say:\n" + "\n".join(bad[:15]) + ("\n..." if len(bad) > 15 else "")
-                               + "\n\nRemove them (Remove...) and the stages that use them download them again.")
+            self.window_.error(f"sha256 mismatch: {len(bad)} file{'s' if len(bad) > 1 else ''}",
+                               "sha256 mismatch:\n" + "\n".join(bad[:15]) + ("\n..." if len(bad) > 15 else "")
+                               + "\n\nRemove them (Remove...); stages using them will re-download them.")
 
     def stop(self):
         """Stops a check under way and waits for it (the window is closing)."""
@@ -327,7 +327,7 @@ class SourcesTab(QWidget):
         name = self.current_file
         paths = archive.removal(self.root, e, name)
         if not paths:
-            self.window_.error("Nothing to remove", "It isn't there.")
+            self.window_.error("Nothing to remove", "Not found.")
             return
         what = name or e.path
         users = (e.file_users.get(name, []) if name else e.used_by) if e.listed else []
@@ -347,11 +347,11 @@ class SourcesTab(QWidget):
     def remove_unused(self):
         paths = [p for e in archive.unused(self.entries.values()) for p in archive.removal(self.root, e, unused_only=True)]
         if paths:
-            self._take_away(paths, f"Remove the files no project lists ({len(paths)} item{'s' if len(paths) > 1 else ''})?", [])
+            self._take_away(paths, f"Remove {len(paths)} unlisted item{'s' if len(paths) > 1 else ''}?", [])
 
     def _take_away(self, paths, text, notes):
         if self.checker:
-            self.window_.error("Files are being checked", "Wait until the check is done, or stop it.")
+            self.window_.error("Verification running", "Wait or stop it.")
             return
         now = time.time()
 
@@ -365,20 +365,19 @@ class SourcesTab(QWidget):
             return False
 
         if any(live(p) for p in paths):
-            self.window_.error("It is being downloaded", "Stop the stage that downloads it first, or wait until it is done.")
+            self.window_.error("Download in progress", "Wait, or stop the downloading stage.")
             return
         size = archive.removal_size(paths)
         shown = [str(p.relative_to(self.root)).replace("\\", "/") + ("/" if p.is_dir() else "") for p in paths]
-        outside = ("Only the projects in " + str(self.window_.projects_folder) + " are counted: one somewhere else may use it too.")
+        outside = ("Usage counts projects in " + str(self.window_.projects_folder) + " only.")
         question = ("\n\n".join(notes + [outside]) + f"\n\n{fetch.size_text(size)} go into the Recycle Bin:\n"
                     + "\n".join(shown[:12]) + (f"\n... and {len(shown) - 12} more" if len(shown) > 12 else ""))
         if not self.window_.ask(text, question, "Move to Recycle Bin"):
             return
         failed = [p for p in paths if p.exists() and not self.trash(p)]
         if failed:
-            self.window_.error("Not all of it could be removed",
-                               "These are still there (open in another program, being used by a running stage, or there is no Recycle Bin on that "
-                               "disk; then delete them yourself):\n" + "\n".join(str(p) for p in failed[:12]))
+            self.window_.error("Partly removed",
+                               "Still present (open elsewhere, in use, or no Recycle Bin on that drive: delete by hand):\n" + "\n".join(str(p) for p in failed[:12]))
         self.refresh()
 
 

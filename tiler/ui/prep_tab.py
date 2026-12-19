@@ -131,7 +131,7 @@ class ClassesField(QWidget):
     def _edited(self, text):
         words = text.replace(",", " ").split()
         good = bool(words) and all(w.isascii() and w.isdigit() for w in words)
-        self.note.setText("" if good else "Needs whole numbers, e.g. 41, 42, 43. Until then the old list stays.")
+        self.note.setText("" if good else "Integers only, e.g. 41, 42, 43. Previous list kept.")
         self.note.setVisible(not good)
         if good:
             self.changed.emit([int(w) for w in words])
@@ -308,11 +308,11 @@ class PrepTab(QWidget):
         self.list.setCurrentItem(self.items["print"])
         self.list.currentItemChanged.connect(lambda: self._show_stage())
 
-        self.run_all_button = QPushButton("Run everything out of date")
+        self.run_all_button = QPushButton("Run all out of date")
         self.run_all_button.clicked.connect(lambda: self.run())
         self.stop_button = QPushButton("Stop")
         self.stop_button.clicked.connect(self.stop_clicked)
-        self.check_button = QPushButton("Check again")
+        self.check_button = QPushButton("Refresh")
         self.check_button.clicked.connect(self.check)
         window.app_tab.stages.valueChanged.connect(self._at_once_changed)
         self.note = QLabel()                                        # about the whole list: a problem, or unsaved changes
@@ -326,7 +326,7 @@ class PrepTab(QWidget):
 
         self.progress_text, self.progress = QLabel(), QProgressBar()
         self.log = QPlainTextEdit(readOnly=True, maximumBlockCount=10_000)
-        self.log.setPlaceholderText("What the stages say appears here.")
+        self.log.setPlaceholderText("Log")
 
         buttons = QHBoxLayout()
         for b in (self.run_all_button, self.stop_button, self.check_button):
@@ -362,7 +362,7 @@ class PrepTab(QWidget):
 
         missing = QWidget()                                         # for a project without a prep.toml: only the print settings
         column = QVBoxLayout(missing)
-        text = QLabel("This project has no prep.toml: its input layers were made some other way.")
+        text = QLabel("No prep.toml: input layers are external.")
         self.create_button = QPushButton("Create prep.toml")
         self.create_button.clicked.connect(self.create_prep)
         self.print_form, self.missing_place = None, QVBoxLayout()
@@ -437,12 +437,12 @@ class PrepTab(QWidget):
             column.addWidget(title)
             column.addWidget(about)
             row = QHBoxLayout()
-            actions = [("run", "Run this stage", lambda: self.run(stage.name)), ("result", "Open result", lambda: self.open(stage.result)),
-                       ("changes", "Open what it changed", lambda: self.open(stage.changes))][:3 if stage.changes else 2] if used else []
+            actions = [("run", "Run", lambda: self.run(stage.name)), ("result", "Open result", lambda: self.open(stage.result)),
+                       ("changes", "Open debug output", lambda: self.open(stage.changes))][:3 if stage.changes else 2] if used else []
             if any(s.kind == "edits" for s in stage.settings) and used:
-                actions.append(("edits", "Open hand edits", self.open_edits))
+                actions.append(("edits", "Open edits", self.open_edits))
             if stage.optional:
-                actions.append(("remove", "Remove stage", self.remove_stage) if used else ("add", "Add this stage", self.add_stage))
+                actions.append(("remove", "Remove stage", self.remove_stage) if used else ("add", "Add stage", self.add_stage))
             if used and stage.name in SIZES and on_ground(stage.name, lambda k: self.project.get(k, which="prep")):
                 actions.append(("print_sizes", "Use print sizes", self.use_print_sizes))
             for name, text, action in actions:
@@ -469,17 +469,17 @@ class PrepTab(QWidget):
                     form.addRow(label, field)
                 column.addLayout(form)
             elif stage.own:
-                column.addWidget(QLabel("Not made in this project: your own file is used. Pick it here, or add this stage to have one made." if stage.own_needed
-                                        else "Not used in this project. Add this stage to have it made, or pick a file of your own here."))
+                column.addWidget(QLabel("Stage off: own file used. Pick it, or add the stage." if stage.own_needed
+                                        else "Stage off. Add it, or pick own file."))
                 field = self.fields[stage.own] = PathField(stage.label, VECTOR_FILTER)
                 field.show_setting(self.project, self.project.get(stage.own))
                 field.changed.connect(lambda value, key=stage.own: self._set_own(key, value))
                 form = QFormLayout()
                 form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
-                form.addRow("Your file", field)
+                form.addRow("Own file", field)
                 column.addLayout(form)
             else:
-                column.addWidget(QLabel("Not used in this project."))
+                column.addWidget(QLabel("Not used."))
         column.addStretch(1)
         self.panel.setWidget(page)
         self._show_running()
@@ -501,9 +501,8 @@ class PrepTab(QWidget):
 
     def use_print_sizes(self):
         """Forget the sizes on the ground of the stage on screen: they follow the print size and the nozzle from now on."""
-        if self.window_.ask(f"Let the sizes of {self.stage.label} follow the print?",
-                            "Its sizes in m and km² are cleared, and sizes in mm on the print take their place, worked out from the nozzle. The stage "
-                            "has to run again, and the tiles are out of date after that.", "Use print sizes"):
+        if self.window_.ask(f"Switch {self.stage.label} to print sizes?",
+                            "Ground sizes (m, km²) cleared; print sizes (mm) derived from nozzle. Stage reruns; tiles go out of date.", "Use print sizes"):
             for size in SIZES[self.stage.name]:
                 self._set(size.ground, "")
             self._show_stage()
@@ -519,24 +518,23 @@ class PrepTab(QWidget):
         try:
             self.project.add_stage(stage.name)
         except ProjectError as e:
-            self.window_.error(f"{stage.label} can't be added", str(e))
+            self.window_.error(f"Can't add {stage.label}", str(e))
             return
         if self.project.tiler_uses(stage.name) is False and self.window_.ask(
-                f"The tiler uses another file for this layer now: {self.project.get(STAGE_RESULTS[stage.name][0])}",
-                "Use the result of this stage instead?", "Use the result"):
+                f"Layer set to {self.project.get(STAGE_RESULTS[stage.name][0])}.",
+                "Use this stage's result?", "Use result"):
             self.project.use_result(stage.name)
         self._stage_changed()
 
     def remove_stage(self):
         stage = self.stage
-        if not self.window_.ask(f"Remove {stage.label} from this project?",
-                                "Its settings are deleted from prep.toml when you save, and the tiler stops using its result. The files it made "
-                                "and your hand edits stay.", "Remove"):
+        if not self.window_.ask(f"Remove {stage.label}?",
+                                "Settings deleted from prep.toml on save; result no longer used. Its files and edits are kept.", "Remove"):
             return
         try:
             self.project.remove_stage(stage.name)
         except ProjectError as e:
-            self.window_.error(f"{stage.label} can't be removed", str(e))
+            self.window_.error(f"Can't remove {stage.label}", str(e))
             return
         self._stage_changed()
 
@@ -562,9 +560,9 @@ class PrepTab(QWidget):
 
     def _took(self, taken, problems):
         for path in taken:
-            self._say(f"{path}: taken into the sources folder (a copy)\n")
+            self._say(f"{path}: copied into sources\n")
         for text in problems:
-            self._say(f"Not taken: {text}\n")
+            self._say(f"Rejected: {text}\n")
         if taken:
             for s in self.status.values():
                 if s.get("by_hand"):
@@ -591,10 +589,10 @@ class PrepTab(QWidget):
 
     def _open(self, path):
         if not open_file(path, self.window_.settings):
-            self.window_.error("The file can't be opened", f"No program was found for {path}. Pick QGIS under File > Choose QGIS program.")
+            self.window_.error("Can't open file", f"No program for {path}. File > Set QGIS path.")
 
     def choose_qgis(self):
-        path, _ = QFileDialog.getOpenFileName(self, "The QGIS program", qgis_program(self.window_.settings) or "")
+        path, _ = QFileDialog.getOpenFileName(self, "QGIS path", qgis_program(self.window_.settings) or "")
         if path:
             self.window_.settings.setValue(QGIS_KEY, path)
 
@@ -604,7 +602,7 @@ class PrepTab(QWidget):
         counts at once, because nearly everything depends on it."""
         unsaved = bool(self.project and self.project.modified)
         live = self.project.unsaved(NOT_SAVED_YET) if unsaved else {}
-        text = "There are unsaved changes: the list shows the saved project" + (", but with the new print size." if live else ".")
+        text = "Unsaved changes: statuses show saved project" + (" (with new print size)." if live else ".")
         self.note.setText("\n".join(t for t in (self.problem, text if unsaved else "") if t))
         self.note.setVisible(bool(self.note.text()))
         if live != self._live:
@@ -644,7 +642,7 @@ class PrepTab(QWidget):
         bad = [t for t in grid.tiles if t.fits is False]
         lines = [f"Tile {t.label}: {t.why_not}" for t in bad]
         if grid.unchecked:
-            lines.append(f"Not checked whether the tiles fit the printer: {grid.unchecked}")
+            lines.append(f"Plate fit unchecked: {grid.unchecked}")
         if bad:
             text += f", {len(bad)} {'tile does' if len(bad) == 1 else 'tiles do'} not fit the printer"
             item.setIcon(1, self.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxWarning))
@@ -683,7 +681,7 @@ class PrepTab(QWidget):
         if "run" in self.buttons:
             current = self.status.get(self.stage.name, {}).get("state") == "current"
             name = self.stage.name
-            self.buttons["run"].setText("Queued" if name in self._queue else "Start again" if name in self._runs else "Run again" if current else "Run this stage")
+            self.buttons["run"].setText("Queued" if name in self._queue else "Restart" if name in self._runs else "Rerun" if current else "Run")
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -797,8 +795,8 @@ class PrepTab(QWidget):
                 self._say(f"{BY_NAME[name].label}: out of date, but your hand-edited {BY_NAME[name].result} is kept. Run that stage to get a new one.\n")
         will_run = [n for n in self._will_run(stages) if n not in self._queue and n not in self._runs]
         if not will_run:
-            self._say("Nothing to add: all that is out of date is in the queue.\n" if self.running else
-                      "Nothing to run.\n" if left_out or any(self._kept(s) for s in stages) else "Everything is up to date.\n")
+            self._say("All out-of-date stages already queued.\n" if self.running else
+                      "Nothing to run.\n" if left_out or any(self._kept(s) for s in stages) else "All up to date.\n")
             return {}
         replaced = [s for s in will_run if self.status[s]["edited"] and self.status[s]["state"] != "current"]
         if replaced and not self._may_replace(replaced):
@@ -809,11 +807,11 @@ class PrepTab(QWidget):
         """{stage: options} for this stage, and for those that were stopped because they read its result."""
         stage, options, again = BY_NAME[name], [], {}
         if name in self._queue:
-            self._say(f"{stage.label} is in the queue already.\n")
+            self._say(f"{stage.label} already queued.\n")
             return {}
         if name in self._runs:
             options = self._runs[name].options
-            if not self.window_.ask(f"{stage.label} is running.", "Stop it and start again, with the settings as they are now?", "Start again"):
+            if not self.window_.ask(f"{stage.label} running.", "Restart with current settings?", "Restart"):
                 return {}
             self._end(name)                                         # if it isn't finished by now
             return {name: options}
@@ -833,9 +831,9 @@ class PrepTab(QWidget):
             names = " and ".join(BY_NAME[r].label for r in readers)
             one = len(readers) == 1
             choice = self.window_.choose(
-                f"{names} {'is' if one else 'are'} running, and {'reads' if one else 'read'} the result of {stage.label}.",
-                f"After a new {stage.label}, what {'it makes' if one else 'they make'} now will be out of date.",
-                [f"Stop, run again after {stage.label}", f"Let {'it' if one else 'them'} finish first"])
+                f"{names} running; {'reads' if one else 'read'} {stage.label}'s result.",
+                f"A new {stage.label} puts {'its' if one else 'their'} result out of date.",
+                [f"Stop, rerun after {stage.label}", "Let finish"])
             if choice is None:
                 return {}
             if choice == 0:
@@ -846,9 +844,9 @@ class PrepTab(QWidget):
 
     def _may_replace(self, names):
         files = " and ".join(BY_NAME[s].result for s in names)
-        return self.window_.ask(f"{files}: edited by hand since the stage made it.",
-                                "Running the stage again throws those changes away." +
-                                ("" if names == ["tile_grid"] else " To keep them, draw them in the stage's hand edits file instead."), "Overwrite")
+        return self.window_.ask(f"{files}: hand-edited.",
+                                "Rerunning discards the edits." +
+                                ("" if names == ["tile_grid"] else " To keep them, use the edits file."), "Overwrite")
 
     def _overwrite(self, name, yes):
         return ["--overwrite-edits-of", name] if yes else []
@@ -953,7 +951,7 @@ class PrepTab(QWidget):
 
     def _run_ended(self):
         if self._failed:
-            self._say(f"Stopped by an error, see above: {', '.join(BY_NAME[s].label for s in self._failed)}\n")
+            self._say(f"Error: {', '.join(BY_NAME[s].label for s in self._failed)} (see log)\n")
         self._say("\n")
         self._finished, self._failed = [], []
         self.preview.run_ends()

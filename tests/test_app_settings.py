@@ -103,7 +103,7 @@ def test_another_folder(make_window, tmp_path, monkeypatch):
 
     monkeypatch.setattr(type(again), "running", True)
     again.app_tab.set_folder(ROOT)
-    assert again.errors == ["The folder can't be changed now"] and again.projects_folder == home / "Projects"
+    assert again.errors == ["Can't change folder"] and again.projects_folder == home / "Projects"
     monkeypatch.undo()
 
 

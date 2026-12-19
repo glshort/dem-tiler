@@ -26,8 +26,9 @@ class MainWindow(QMainWindow):
         self.project = None
 
         self.list = QListWidget()
+        self.list.setToolTip("Double-click to open")
         self.list.itemActivated.connect(lambda item: self.open_project(item.data(Qt.ItemDataRole.UserRole)))
-        new, other = QPushButton("New project..."), QPushButton("Open another folder...")
+        new, other = QPushButton("New project..."), QPushButton("Open folder...")
         new.clicked.connect(self.ask_new)
         other.clicked.connect(self.ask_open)
         buttons = QHBoxLayout()
@@ -66,7 +67,7 @@ class MainWindow(QMainWindow):
         self.folder_action = menu.addAction("Show project &folder", self.show_folder)
         self.close_action = menu.addAction("&Close project", self.close_project)
         menu.addSeparator()
-        menu.addAction("Choose &QGIS program...", self.prep_tab.choose_qgis)
+        menu.addAction("Set &QGIS path...", self.prep_tab.choose_qgis)
         menu.addSeparator()
         menu.addAction("&Quit", QKeySequence.StandardKey.Quit, self.close)
 
@@ -96,7 +97,7 @@ class MainWindow(QMainWindow):
             self.prep_tab.refresh()
 
     def _list_projects(self):
-        self.list_title.setText(f"Projects in {self.projects_folder} (double-click to open)")
+        self.list_title.setText(f"Projects: {self.projects_folder}")
         self.list.clear()
         for folder in list_projects(self.projects_folder):
             item = QListWidgetItem(folder.name)
@@ -123,10 +124,10 @@ class MainWindow(QMainWindow):
                 us_states.fill(project, states, print_mm, sea_mm, around)
             self._show_project(project)
         except (ProjectError, OSError) as e:
-            self.error("The project can't be created", str(e))
+            self.error("Can't create project", str(e))
 
     def ask_open(self):
-        folder = QFileDialog.getExistingDirectory(self, "Open a project folder (with a project.toml)", str(self.projects_folder))
+        folder = QFileDialog.getExistingDirectory(self, "Open project folder (contains project.toml)", str(self.projects_folder))
         if folder:
             self.open_project(folder)
 
@@ -136,7 +137,7 @@ class MainWindow(QMainWindow):
         try:
             self._show_project(Project(folder))
         except ProjectError as e:
-            self.error("The project can't be opened", str(e))
+            self.error("Can't open project", str(e))
 
     def close_project(self):
         if self.may_leave():
@@ -147,13 +148,13 @@ class MainWindow(QMainWindow):
         if not self.project:
             return True
         changed = self.project.changed_on_disk()
-        if changed and not self.ask(f"{' and '.join(changed)} changed outside this app since the project was opened.",
-                                    "Replace those changes with what is in this window?", "Replace"):
+        if changed and not self.ask(f"{' and '.join(changed)} changed on disk.",
+                                    "Overwrite with this window's version?", "Overwrite"):
             return False
         try:
             self.project.save()
         except ProjectError as e:
-            self.error("The project can't be saved", str(e))
+            self.error("Can't save project", str(e))
             return False
         self._update()
         self.prep_tab.refresh()
@@ -209,7 +210,7 @@ class MainWindow(QMainWindow):
     # The tiler reads the layers the prep stages make, all the time it runs, and on Windows a file that is being read can't be replaced.
     def may_prep(self):
         if self.generate_tab.running:
-            self.error("The stages can't run now", "Tiles are being built from their results. Wait until that is done, or stop it in the Generate tab")
+            self.error("Prep blocked", "Build running (Generate tab). Wait or stop it.")
             return False
         self.generate_tab.stop_check()
         self.generate_tab.tile_view.stop()
@@ -217,7 +218,7 @@ class MainWindow(QMainWindow):
 
     def may_build(self):
         if self.prep_tab.running:
-            self.error("The tiles can't be built now", "The prep stages are still running, and the tiles are made from their results")
+            self.error("Build blocked", "Prep stages running.")
             return False
         return True
 
@@ -229,10 +230,10 @@ class MainWindow(QMainWindow):
             if choice != "discard" and not (choice == "save" and self.save()):
                 return False
         if self.prep_tab.running:
-            if not self.ask("The prep stages are still running.", "Stop them? Finished stages keep their results.", "Stop"):
+            if not self.ask("Prep stages running.", "Stop? Finished stages are kept.", "Stop"):
                 return False
         if self.generate_tab.running:
-            if not self.ask("Tiles are still being built.", "Stop? Finished tiles are kept; those being built now have to start all over.", "Stop"):
+            if not self.ask("Build running.", "Stop? Finished tiles are kept; tiles in progress restart.", "Stop"):
                 return False
         self.prep_tab.stop()
         self.generate_tab.stop()

@@ -198,9 +198,9 @@ def test_dialog(app, tmp_path):
     tick(d, "US-NE")
     assert d.name.text() == "Corn" and d.states == ["IA", "MO", "NE"]
     d.sea.setValue(10)                                                # no coast yet
-    assert not d.sea.isEnabled() and d.sea_mm == 0 and "off the coast" not in d.about.text()
+    assert not d.sea.isEnabled() and d.sea_mm == 0 and "offshore" not in d.about.text()
     tick(d, "US-WI")
-    assert d.sea.isEnabled() and d.sea_mm == 10 and "10 mm off the coast" in d.about.text()
+    assert d.sea.isEnabled() and d.sea_mm == 10 and "10 mm offshore" in d.about.text()
     d.edge.setCurrentIndex(1)                                         # the land around: no strip of sea, Canada by hand
     assert d.around and not d.sea.isEnabled() and d.sea_mm == 0 and "past the state line" in d.about.text() and "Statistics Canada" in d.about.text()
     d.edge.setCurrentIndex(0)

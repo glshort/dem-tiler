@@ -43,7 +43,7 @@ PAINTS = (
     Colour("SURFACE_WATER_FILAMENT", "Lakes and rivers", "surface_water", "SURFACE_WATER_PATH", "BAMBU_SEA_FILAMENT"),
     Colour("SURFACE_ICE_FILAMENT", "Glaciers", "glacier", "SURFACE_ICE_PATH"),
     Colour("UNMAPPED_FILAMENT", "Unmapped land", "unmapped", "UNMAPPED_PATH", "LAND_BASE_FILAMENT"),
-    Colour("MARK_FILAMENT", "Marks on the back", "marks", "MARKS_ENABLED"),
+    Colour("MARK_FILAMENT", "Back marks", "marks", "MARKS_ENABLED"),
 )
 
 
@@ -57,14 +57,13 @@ def marks_on(project):
     return any(mark_on(project, k) for k in MARKS)
 MARKS = ("MARK_ID_ENABLED", "MARK_ARROW_ENABLED")                   # each left out: as MARKS_ENABLED, the one switch of older projects
 SWITCHES = (                       # (setting, section, text, help)
-    ("MARK_ID_ENABLED", "marks", "Tile number on the back", "Set into the flat back, in a colour of its own"),
-    ("MARK_ARROW_ENABLED", "marks", "North arrow on the back", "Set into the flat back, in a colour of its own"),
-    ("BULLNOSE_ENABLED", "top_edge", "Rounded outer edge", "Grows a little out from the outermost border, also past the edge of the tile grid"),
+    ("MARK_ID_ENABLED", "marks", "Tile number (back)", "Inset, own filament"),
+    ("MARK_ARROW_ENABLED", "marks", "North arrow (back)", "Inset, own filament"),
+    ("BULLNOSE_ENABLED", "top_edge", "Rounded outer edge", "Extends slightly past the outermost border and grid"),
 )
 REFERENCE = (                      # HEIGHTS_FROM_LOWEST_LAND: (value, text, help)
-    (False, "Sea level", "What stands above the base is the height above the sea"),
-    (True, "Lowest terrain", "The map's lowest land sits just above the base, the same for every tile, so a high inland map doesn't stand\n"
-                             "on a thick slab. The sea stays where it is."),
+    (False, "Sea level", "Heights from sea level"),
+    (True, "Lowest terrain", "Map's lowest land just above the base (all tiles). Avoids a thick slab inland. Sea unchanged."),
 )
 EXTRAS = KEYS, LAYOUT                                               # in the list after the tiles, in this order
 AT_REST = {"pending", "out of date", "up to date", "needs plate fitting"}       # statuses that also say whether the preview is ready
@@ -115,7 +114,7 @@ class SlotField(QComboBox):
                 painter = QPainter(pixmap)
                 painter.fillRect(1, 1, 12, 12, QColor(colours[slot - 1][:7]))
                 painter.end()
-            self.addItem(QIcon(pixmap), f"Slot {slot}" if known or not colours else f"Slot {slot} (not in the template)", slot)
+            self.addItem(QIcon(pixmap), f"Slot {slot}" if known or not colours else f"Slot {slot} (not in template)", slot)
         self.setCurrentIndex(self.findData(value))
 
     def wheelEvent(self, event):                                    # scrolling the page must not change settings
@@ -154,19 +153,19 @@ class GenerateTab(QWidget):
             b.clicked.connect(lambda: action())
             b.setToolTip(tip)
             return b
-        self.all_button = button("Select all", lambda: self.tick(self.tiles))
-        self.none_button = button("Select none", lambda: self.tick(()))
-        self.due_button = button("Select what is missing", lambda: self.tick(t for t in self.tiles if self.tiles[t]["state"] in TO_BUILD),
-                                 "Tiles that aren't built yet or are out of date")
-        self.open_button = button("Open tile", self.open_tile, "In Bambu Studio, or whatever opens these files")
+        self.all_button = button("All", lambda: self.tick(self.tiles))
+        self.none_button = button("None", lambda: self.tick(()))
+        self.due_button = button("Out of date", lambda: self.tick(t for t in self.tiles if self.tiles[t]["state"] in TO_BUILD),
+                                 "Not built or out of date")
+        self.open_button = button("Open tile", self.open_tile, "Opens in the default 3MF app")
         self.folder_button = button("Show folder", self.open_folder)
         self.build_button = button("Build", self.build)
         self.stop_button = button("Stop", self.stop_clicked)
-        self.check_button = button("Check again", self.check)
+        self.check_button = button("Refresh", self.check)
 
         self.progress_text, self.progress = QLabel(), QProgressBar()
         self.log = QPlainTextEdit(readOnly=True, maximumBlockCount=10_000)
-        self.log.setPlaceholderText("What the tiler says appears here.")
+        self.log.setPlaceholderText("Log")
         self.panel = QScrollArea()
         self.panel.setWidgetResizable(True)
         self.panel.setFrameShape(QFrame.Shape.NoFrame)
@@ -237,8 +236,7 @@ class GenerateTab(QWidget):
             size, axis = p.get("PRINT_SIZE_MM"), dict(AXES).get(p.get("PRINT_SIZE_AXIS"), "")
             text = f"scale 1 : {p.get('SCALE'):,.0f}" if p.get("SCALE") else f"{size:g} mm along the {axis}" if size else "not set"
             change = QPushButton("Change...")
-            change.setToolTip("In the Prep tab, Print and printer, with the printer and the slicer template. With another size, the prep stages have to "
-                              "run again before the tiles are built.")
+            change.setToolTip("Prep > Print and printer. A new size requires a prep rerun.")
             change.clicked.connect(self.window_.show_print_settings)
             self.size_text = QLabel(text)
             line = QHBoxLayout()
@@ -253,12 +251,12 @@ class GenerateTab(QWidget):
             field = self.fields["VERT_EXAG"] = NumberField(Setting("VERT_EXAG", "", "number", maximum=100), value if isinstance(value, (int, float)) else 1)
             field.setMinimum(0.1)
             field.setPrefix("x ")
-            field.setToolTip("How much higher the mountains are than at the true scale")
+            field.setToolTip("Vertical / horizontal scale ratio")
             field.valueChanged.connect(lambda v: self._set("VERT_EXAG", v, "terrain"))
             form.addRow("Vertical exaggeration", field)
             self.heights_text, self.heights_button = QLabel(), QPushButton("Use")
             self.heights_text.setWordWrap(True)
-            self.heights_text.setToolTip("Worked out from the heights on the map and its scale")
+            self.heights_text.setToolTip("From DEM relief and scale")
             self.heights_button.clicked.connect(lambda: self.fields["VERT_EXAG"].setValue(self.heights["factor"]))
             field.valueChanged.connect(self._show_heights)
             line = QHBoxLayout()
@@ -273,8 +271,7 @@ class GenerateTab(QWidget):
             field.setStepType(field.StepType.DefaultStepType)
             field.setSingleStep(0.05)
             field.setValue(value if isinstance(value, (int, float)) and not isinstance(value, bool) else 1.0)
-            field.setToolTip("1 = all heights to one scale. Below 1 lifts the low ground and tames the mountains; the highest point of the map stays "
-                             "where it is.\nThe same for every tile, so the seams meet. The suggested exaggeration follows it once saved.")
+            field.setToolTip("1 = linear. < 1 raises low ground, compresses peaks; highest point fixed.\nMap-wide (seams match). Suggestion uses the saved value.")
             field.valueChanged.connect(lambda v: self._set("HEIGHT_CURVE", v, "terrain"))
             form.addRow("Height curve", field)
             line, self.reference = QHBoxLayout(), QButtonGroup(page)
@@ -298,10 +295,10 @@ class GenerateTab(QWidget):
                 box.toggled.connect(lambda on, key=key, section=section: self._switched(key, on, section))
                 form.addRow("", box)
 
-            for key, text, tip in (("MOUNT_HOLE_DIAMETER_MM", "Mounting hole width", "Of the holes in the back of the tiles; where they go is in the Prep tab"),
-                                   ("MOUNT_HOLE_DEPTH_MM", "Mounting hole depth", "From the back; the tiles are solid up to the sea")):
+            for key, text, tip in (("MOUNT_HOLE_DIAMETER_MM", "Mounting hole Ø", "Placement: Prep tab"),
+                                   ("MOUNT_HOLE_DEPTH_MM", "Mounting hole depth", "From the back; solid up to sea level")):
                 value = p.get(key)
-                field = self.fields[key] = NumberField(Setting(key, "", "number", unit="mm", zero="like the connectors" if "DEPTH" in key else "",
+                field = self.fields[key] = NumberField(Setting(key, "", "number", unit="mm", zero="= pocket depth" if "DEPTH" in key else "",
                                                                maximum=50), value if isinstance(value, (int, float)) else 0)
                 field.setMinimum(0 if "DEPTH" in key else 0.5)
                 field.tip = tip
@@ -312,7 +309,7 @@ class GenerateTab(QWidget):
             field = self.fields["TEMPLATES_HEIGHT_MM"] = NumberField(Setting("TEMPLATES_HEIGHT_MM", "", "number", unit="mm", maximum=50),
                                                                      value if isinstance(value, (int, float)) else 5)
             field.setMinimum(0.2)
-            field.setToolTip("Of the flat sheets that show where the tiles go (Layout, in the list). Their outline is made in the Prep tab.")
+            field.setToolTip("Layout sheets. Outline: Prep tab")
             field.valueChanged.connect(lambda v: self._set("TEMPLATES_HEIGHT_MM", v, "mounting_templates"))
             form.addRow("Layout thickness", field)
 
@@ -322,13 +319,13 @@ class GenerateTab(QWidget):
                 field.currentIndexChanged.connect(lambda _i, c=c, field=field: self._slot_picked(c, field.currentData()))
                 form.addRow(c.label, field)
             self._enable_colours()
-            self.colours_note = QLabel("" if colours else "The slicer template (Prep tab, Print and printer) doesn't say which colours the filament slots have.")
+            self.colours_note = QLabel("" if colours else "Slicer template has no filament colours.")
             self.colours_note.setWordWrap(True)
             self.colours_note.setVisible(not colours)
             form.addRow("", self.colours_note)
 
             field = self.fields["OUTPUT_FOLDER"] = QLineEdit(str(p.get("OUTPUT_FOLDER") or ""))
-            field.setToolTip("Where the tiles go, in the project's folder. With another name, the tiles you have stay as they are.")
+            field.setToolTip("Relative to project folder. Existing tiles stay in place.")
             field.setPlaceholderText(p.default_output)
             field.textChanged.connect(lambda text: self._set("OUTPUT_FOLDER", text.strip() or p.default_output, "paths"))
             form.addRow("Output folder", field)
@@ -344,8 +341,8 @@ class GenerateTab(QWidget):
                 self.fields["VERT_EXAG"].setValue(self.heights["factor"])
                 self._filling = was
                 self.tile_view.redraw()
-            self.heights_text.setText((f"Suggested: x {self.heights['text']}" + (", in use until you pick another" if auto else "")) if self.heights else
-                                      "A suggestion comes here once the DEM is made in the Prep tab" + (f"; x {FALLBACK_EXAG:g} until then." if auto else "."))
+            self.heights_text.setText((f"Suggested: × {self.heights['text']}" + (" (active until changed)" if auto else "")) if self.heights else
+                                      "Suggestion pending DEM" + (f". × {FALLBACK_EXAG:g} until then." if auto else "."))
             self.heights_button.setVisible(bool(self.heights))
             self.heights_button.setEnabled(bool(self.heights) and self.fields["VERT_EXAG"].value() != self.heights["factor"])
 
@@ -372,11 +369,11 @@ class GenerateTab(QWidget):
         for key in ("MOUNT_HOLE_DIAMETER_MM", "MOUNT_HOLE_DEPTH_MM"):
             used = bool(self.project.get("MOUNT_POINTS_PATH"))
             self.fields[key].setEnabled(used)
-            self.fields[key].setToolTip(self.fields[key].tip if used else "No mounting holes in this project: add them in the Prep tab")
+            self.fields[key].setToolTip(self.fields[key].tip if used else "No mounting holes: add the stage in Prep")
         for c in PAINTS:
             used = not c.file or (marks_on(self.project) if c.file == "MARKS_ENABLED" else bool(self.project.get(c.file)))
             self.fields[c.key].setEnabled(used)
-            self.fields[c.key].setToolTip("" if used else "Not used in this project")
+            self.fields[c.key].setToolTip("" if used else "Not used")
 
     def settings_changed(self):
         """The Prep tab changed the print size, the printer or the slicer template (whose filament colours are shown here): shown anew when
@@ -436,10 +433,9 @@ class GenerateTab(QWidget):
             on = tag in ticked and t["state"] != "unavailable" if tag in before else t["state"] in TO_BUILD and (tag, t["state"]) != (LAYOUT, "new")
             item.setDisabled(t["state"] == "unavailable")
             if tag == KEYS:
-                item.setToolTip(0, "The keys that join the tiles, on as many plates as they need. Those that go with the layout are shown too, but are in its file")
+                item.setToolTip(0, "Tile keys, as many plates as needed. Layout keys shown too (in layout.3mf)")
             if tag == LAYOUT:
-                item.setToolTip(0, "Flat sheets, one plate for each tile, with the mounting holes and connectors cut through: to mark where the tiles and\n"
-                                   "their screws go on the wall")
+                item.setToolTip(0, "Wall templates, one plate per tile, holes and pockets cut through: marks tile and screw positions")
             item.setCheckState(0, Qt.CheckState.Checked if on else Qt.CheckState.Unchecked)
             self.list.addTopLevelItem(item)
         if self.items:                                              # the first one at first
@@ -459,7 +455,7 @@ class GenerateTab(QWidget):
                 t = t | {"text": f"{t['text']}: preview ready"}
             item.setIcon(1, self.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxWarning) if t.get("warnings") or tag in unfit and t["state"] != "running"
                          else _dot(DOTS[t["state"]]))
-            item.setText(1, capital(t["text"]) + (", does not fit the printer" if tag in unfit else ""))
+            item.setText(1, capital(t["text"]) + (", too big for plate" if tag in unfit else ""))
             item.setToolTip(1, "\n".join([capital(t["text"]), *t.get("warnings", ()), *([unfit[tag]] if tag in unfit else [])]))
         self._filling = False
         self._show_running()
@@ -491,7 +487,7 @@ class GenerateTab(QWidget):
     def show_saved(self):
         """What the line under the list says. The tiler runs from the files, so the states are those of the saved project."""
         unsaved = bool(self.project and self.project.modified)
-        self.note.setText("\n".join(t for t in (self.problem, "There are unsaved changes: the list shows the saved project." if unsaved else "") if t))
+        self.note.setText("\n".join(t for t in (self.problem, "Unsaved changes: list shows saved project." if unsaved else "") if t))
         self.note.setVisible(bool(self.note.text()))
 
     @property
@@ -653,7 +649,7 @@ class GenerateTab(QWidget):
         p.ended.connect(self._run_ended)
         self.progress.setRange(0, len(tags))
         self.progress.setValue(0)
-        self.progress_text.setText("Loading the layers")
+        self.progress_text.setText("Loading layers")
         self._show_tiles()
         p.start()
 
@@ -681,7 +677,7 @@ class GenerateTab(QWidget):
                     self._filling = False
             self.progress.setValue(self.progress.maximum() - len(self._todo))
             going = sum(t["state"] == "running" for t in self.tiles.values())
-            self.progress_text.setText(f"{going} being built, {max(0, len(self._todo) - going)} waiting" if self._todo else "Finishing")
+            self.progress_text.setText(f"{going} running, {max(0, len(self._todo) - going)} queued" if self._todo else "Finishing")
             self._show_tiles()
 
     def _run_ended(self, ok):
