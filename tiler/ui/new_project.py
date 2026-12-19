@@ -1,5 +1,6 @@
-"""The New project dialog: an empty project, or one for a place picked in a tree of the whole world (continents, countries, their subdivisions),
-with its source data and settings filled in by the place's recipe (tiler/ui/regions.py). Places without a recipe are shown greyed out."""
+"""The New project dialog: an empty project, or one from a region template: a place picked in a tree of the whole world (World, continents, countries,
+states / provinces, counties / districts), with its source data and settings filled in by the place's recipe (tiler/ui/regions.py). Places without a
+recipe are greyed out. Parts of a place are made when it is first opened (or found by a search): the tree has about 55,000 places."""
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QLabel, QLineEdit, QTreeWidget,
@@ -8,13 +9,39 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
 from tiler.core.fetch import size_text
 from tiler.ui import greenland, svalbard, us_states
 from tiler.ui.project import ProjectError, check_name
-from tiler.ui.regions import US_STATES, recipe_of, recipes, world
+from tiler.ui.regions import US_STATES, find, path_to, recipe_of, recipes, world
 
 # Recipes for one region each: modules with NAME, CODES, fill(project, print_mm), download_bytes(), bytes_here() and about(left)
 REGIONS = {r.NAME: r for r in (greenland, svalbard)}
 EMPTY, REGION = range(2)                                            # what the project starts with
-CODE, HAS_RECIPE = Qt.ItemDataRole.UserRole, Qt.ItemDataRole.UserRole + 1   # item data: the ISO code; whether it or a part of it has a recipe
-OPEN_DEPTH = 2                                                      # continents and their parts with a recipe somewhere are open at first
+SHOWN_AT_MOST = 500                                                 # search hits put in the tree
+
+
+class PlaceItem(QTreeWidgetItem):
+    """One place; its parts are made when it is first opened."""
+
+    def __init__(self, parent, node, grey):
+        code = node.get("c", "")
+        super().__init__(parent, [node["n"], code])
+        self.node, self.code, self.loaded = node, code, not node.get("k")
+        recipe, kind = recipe_of(code), node.get("t", "")
+        if recipe:
+            self.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsSelectable)
+            self.setCheckState(0, Qt.CheckState.Unchecked)
+            self.setToolTip(0, f"{kind}. Recipe: {recipe.name}")
+        else:
+            self.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+            self.setToolTip(0, (f"{kind}. " if kind else "") + ("No recipe for it as a whole; some of its parts have one" if node["has"]
+                                                                 else "No recipe for this place yet"))
+            if not node["has"]:
+                for column in range(2):
+                    self.setForeground(column, grey)
+        if not self.loaded:
+            self.setChildIndicatorPolicy(QTreeWidgetItem.ChildIndicatorPolicy.ShowIndicator)
+
+    @property
+    def ticked(self):
+        return bool(self.flags() & Qt.ItemFlag.ItemIsUserCheckable) and self.checkState(0) == Qt.CheckState.Checked
 
 
 class NewProjectDialog(QDialog):
@@ -26,20 +53,25 @@ class NewProjectDialog(QDialog):
         self.name = QLineEdit()
         self.name.setPlaceholderText("becomes the folder name")
         self.kind = QComboBox()
-        self.kind.addItems(["Empty project", "A place"])
+        self.kind.addItems(["Empty project", "Region template"])
 
         self.search = QLineEdit(placeholderText="Search by name or code (Iowa, US-IA, GL)", clearButtonEnabled=True)
         self.only = QCheckBox("Only places with a recipe")
+        self.note = QLabel()
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Place", "Code"])
         self.tree.setUniformRowHeights(True)
-        self._grey = self.palette().color(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text)
-        self._pickable = []                                         # items that have a recipe
-        for node in world():
-            self._add(self.tree.invisibleRootItem(), node)
         self.tree.header().setStretchLastSection(False)
         self.tree.header().setSectionResizeMode(0, self.tree.header().ResizeMode.Stretch)
         self.tree.header().setSectionResizeMode(1, self.tree.header().ResizeMode.ResizeToContents)
+        self._grey = self.palette().color(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text)
+        self._item_of = {}                                          # id(node): its item, for the places made so far
+        self._pickable = []                                         # items made so far that have a recipe
+        self.tree.itemExpanded.connect(self._load)
+        self.root = self._make(self.tree.invisibleRootItem(), world())
+        self._load(self.root)
+        for i in range(self.root.childCount()):                     # countries are there from the start
+            self._load(self.root.child(i))
         self._open_default()
 
         self.size = QDoubleSpinBox(minimum=10, maximum=100_000, decimals=0, value=300, singleStep=50, suffix=" mm")
@@ -59,7 +91,9 @@ class NewProjectDialog(QDialog):
         column.setContentsMargins(0, 0, 0, 0)
         column.addWidget(self.search)
         column.addWidget(self.only)
+        column.addWidget(self.note)
         column.addWidget(self.tree, 1)
+        self.note.hide()
         self.map_part = QWidget()                                   # what all places have in common
         column = QVBoxLayout(self.map_part)
         column.setContentsMargins(0, 0, 0, 0)
@@ -101,51 +135,49 @@ class NewProjectDialog(QDialog):
         self.edge.currentIndexChanged.connect(self._update)
         self._kind_changed()
 
-    def _add(self, parent, node):
-        """The node and its parts; True if any of them has a recipe."""
-        code = node.get("c", "")
-        item = QTreeWidgetItem(parent, [node["n"], code])
-        item.setData(0, CODE, code)
-        recipe = recipe_of(code) if code else None
-        has = bool(recipe)
-        for kid in node.get("k", []):
-            has |= self._add(item, kid)
-        item.setData(0, HAS_RECIPE, has)
-        kind = node.get("t", "")
-        if recipe:
-            item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsSelectable)
-            item.setCheckState(0, Qt.CheckState.Unchecked)
-            item.setToolTip(0, f"{kind}. Recipe: {recipe.name}")
+    def _make(self, parent, node):
+        item = PlaceItem(parent, node, self._grey)
+        self._item_of[id(node)] = item
+        if item.flags() & Qt.ItemFlag.ItemIsUserCheckable:
             self._pickable.append(item)
-        else:
-            item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
-            item.setToolTip(0, (f"{kind}. " if kind else "") + ("No recipe for it as a whole; some of its parts have one" if has
-                                                                 else "No recipe for this place yet"))
-            if not has:
-                for column in range(2):
-                    item.setForeground(column, self._grey)
-        return has
+        return item
 
-    def _items(self, parent=None):
-        """Every item below parent, depth first."""
-        parent = parent or self.tree.invisibleRootItem()
-        for i in range(parent.childCount()):
-            yield parent.child(i)
-            yield from self._items(parent.child(i))
+    def _load(self, item):
+        """Makes the place's parts, the first time; hidden like the rest when only places with a recipe are shown."""
+        if item.loaded:
+            return
+        item.loaded = True
+        self.tree.blockSignals(True)
+        for node in item.node["k"]:
+            self._make(item, node).setHidden(self.only.isChecked() and not node["has"])
+        self.tree.blockSignals(False)
+
+    def item(self, code):
+        """The item of the place with this code, made if it isn't yet (and the places above it)."""
+        return self._reveal(path_to(code))
+
+    def _reveal(self, path):
+        """Makes the items down to the last node of path; returns its item."""
+        item = self.root
+        for node in path[1:]:
+            self._load(item)
+            item = self._item_of[id(node)]
+        return item
+
+    def _show(self, item):
+        """Unhides the item and opens the way to it."""
+        item.setHidden(False)
+        while (item := item.parent()):
+            item.setHidden(False)
+            item.setExpanded(True)
 
     def _open_default(self):
-        """Continents and their parts that have a recipe somewhere are open, and the way to every ticked place."""
-        def walk(item, depth):
-            ticked = any([walk(item.child(i), depth + 1) for i in range(item.childCount())])
-            item.setExpanded(ticked or (depth < OPEN_DEPTH and bool(item.data(0, HAS_RECIPE))))
-            return ticked or self._is_ticked(item)
-        root = self.tree.invisibleRootItem()
-        for i in range(root.childCount()):
-            walk(root.child(i), 0)
-
-    @staticmethod
-    def _is_ticked(item):
-        return bool(item.flags() & Qt.ItemFlag.ItemIsUserCheckable) and item.checkState(0) == Qt.CheckState.Checked
+        """World and the continents with a recipe somewhere are open, and the way to every ticked place; nothing else."""
+        for item in self._item_of.values():
+            item.setExpanded(item is self.root or (item.parent() is self.root and item.node["has"]))
+        for item in self._pickable:
+            if item.ticked:
+                self._show(item)
 
     def _kind_changed(self):
         self._update()
@@ -155,9 +187,7 @@ class NewProjectDialog(QDialog):
     @property
     def codes(self):
         """ISO codes of the ticked places; none for an empty project."""
-        if self.kind.currentIndex() != REGION:
-            return []
-        return [i.data(0, CODE) for i in self._pickable if i.checkState(0) == Qt.CheckState.Checked]
+        return [i.code for i in self._pickable if i.ticked] if self.kind.currentIndex() == REGION else []
 
     @property
     def recipe(self):
@@ -186,52 +216,52 @@ class NewProjectDialog(QDialog):
         return self.sea.value() if self.states and us_states.on_a_coast(self.states) and not self.around else 0.0
 
     def pick(self, *codes):
-        """Start with a place, and tick these (ISO codes)."""
+        """Start from a region template, and tick these places (ISO codes)."""
         self.kind.setCurrentIndex(REGION)
-        for item in self._pickable:
-            if item.data(0, CODE) in codes:
-                item.setCheckState(0, Qt.CheckState.Checked)
-                self.tree.scrollToItem(item)
+        for code in codes:
+            item = self.item(code)
+            item.setCheckState(0, Qt.CheckState.Checked)
+            self._show(item)
+            self.tree.scrollToItem(item)
 
     def _ticked(self, item):
         """Places of one recipe at a time, and only one unless the recipe takes several: ticking another unticks the others."""
-        if not self._is_ticked(item):
+        if not item.ticked:
             self._update()
             return
-        recipe = recipe_of(item.data(0, CODE))
+        recipe = recipe_of(item.code)
         self.tree.blockSignals(True)
         for other in self._pickable:
-            if other is not item and self._is_ticked(other) and (recipe_of(other.data(0, CODE)) != recipe or not recipe.several):
+            if other is not item and other.ticked and (recipe_of(other.code) != recipe or not recipe.several):
                 other.setCheckState(0, Qt.CheckState.Unchecked)
         self.tree.blockSignals(False)
         self._update()
 
     def _toggle(self, item):
         if item.flags() & Qt.ItemFlag.ItemIsUserCheckable:
-            item.setCheckState(0, Qt.CheckState.Unchecked if self._is_ticked(item) else Qt.CheckState.Checked)
+            item.setCheckState(0, Qt.CheckState.Unchecked if item.ticked else Qt.CheckState.Checked)
 
     def _filter(self):
-        """Matches by name (part of it) or code (whole, or the part after the dash), with the way to them open and their own parts closed;
-        ticked places stay in sight."""
-        text, only = self.search.text().strip().lower(), self.only.isChecked()
-
-        def walk(item, under_hit):
-            name, code = item.text(0).lower(), item.text(1).lower()
-            hit = bool(text) and (text in name or (bool(code) and (code == text or code.split("-")[-1] == text)))
-            below = any([walk(item.child(i), under_hit or hit) for i in range(item.childCount())])
-            ticked = self._is_ticked(item)
-            allowed = not only or bool(item.data(0, HAS_RECIPE))
-            item.setHidden(not (ticked or below or (allowed and (not text or hit or under_hit))))
-            if text:
-                item.setExpanded(below)
-            return hit or below or ticked
-
+        """Matches by name (part of it, accents left out) or code (whole, or the part after the dash), with the way to them open and their own
+        parts closed; ticked places stay in sight."""
+        text, only = self.search.text().strip(), self.only.isChecked()
         self.tree.setUpdatesEnabled(False)
-        root = self.tree.invisibleRootItem()
-        for i in range(root.childCount()):
-            walk(root.child(i), False)
-        if not text:
+        if text:
+            hits = find(text, only)
+            shown = [self._reveal(above + (node,)) for node, above in hits[:SHOWN_AT_MOST]]   # made first: making parts shows them
+            for item in self._item_of.values():
+                item.setHidden(True)
+                item.setExpanded(False)
+            for item in shown + [i for i in self._pickable if i.ticked]:
+                self._show(item)
+            self.note.setText(f"The first {SHOWN_AT_MOST:,} of {len(hits):,} places found: type more to narrow it down." if len(hits) > SHOWN_AT_MOST
+                              else "" if hits else "Nothing found.")
+        else:
+            for item in self._item_of.values():
+                item.setHidden(only and not item.node["has"] and not item.ticked)
             self._open_default()
+            self.note.setText("")
+        self.note.setVisible(bool(self.note.text()))
         self.tree.setUpdatesEnabled(True)
 
     def _suggest(self, name):

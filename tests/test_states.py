@@ -172,7 +172,7 @@ def app():
 
 
 def tick(dialog, code):
-    next(i for i in dialog._pickable if i.data(0, Qt.ItemDataRole.UserRole) == code).setCheckState(0, Qt.CheckState.Checked)
+    dialog.item(code).setCheckState(0, Qt.CheckState.Checked)
 
 
 def test_dialog(app, tmp_path):

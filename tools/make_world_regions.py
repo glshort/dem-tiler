@@ -1,4 +1,5 @@
-"""Makes configs/world_regions.json: every country and its subdivisions, nested, for the New project dialog's tree (tiler/ui/regions.py reads it).
+"""Makes configs/world_regions.json: continents, every country and its subdivisions, nested, for the New project dialog's tree (tiler/ui/regions.py reads it,
+and puts "World" on top).
 
   python tools/make_world_regions.py <Sources>/outlines/natural_earth/ne_10m_admin_0_countries_lakes.zip
 
@@ -66,17 +67,15 @@ def tree(countries_zip):
         if c.alpha_2 not in where:
             missing.append(f"{c.alpha_2} {c.name}")
             continue
-        continent, part = where[c.alpha_2]
+        continent = where[c.alpha_2][0]
         name = COMMON.get(c.alpha_2) or getattr(c, "common_name", None) or c.name
         node = {"c": c.alpha_2, "n": name, "t": "Country"}
         if (kids := subdivisions(c.alpha_2)):
             node["k"] = kids
-        continents.setdefault(continent, {}).setdefault(part, []).append(node)
+        continents.setdefault(continent, []).append(node)
     if missing:
         sys.exit("No continent for: " + ", ".join(missing) + ". Add them to NOT_IN_NATURAL_EARTH.")
-    by_name = lambda nodes: sorted(nodes, key=lambda n: n["n"])
-    return [{"n": continent, "k": by_name(parts[continent]) if list(parts) == [continent]              # South America, Antarctica: no parts
-             else [{"n": part, "k": by_name(countries)} for part, countries in sorted(parts.items())]} for continent, parts in sorted(continents.items())]
+    return [{"n": continent, "k": sorted(countries, key=lambda n: n["n"])} for continent, countries in sorted(continents.items())]
 
 
 def main():
