@@ -90,9 +90,11 @@ class File:
             if account and self.info.get("url"):
                 if accounts.usable(account):
                     return ""
-                if accounts.token(account):
+                use = accounts.use(account)
+                if use != "login" and accounts.token(account):
                     return f"the stored {account.name} token has run out: store a new one in App settings, Logins"
-                return f"a {account.name} token or login is needed: store yours in App settings, Logins"
+                what = {"token": "token", "login": "login"}.get(use, "token or login")
+                return f"a {account.name} {what} is needed: store yours in App settings, Logins"
             return f"an account is needed ({login})"
         return self.get("manual") or ("" if self.info.get("url") or self.info.get("service") else "there is no direct download")
 

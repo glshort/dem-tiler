@@ -46,13 +46,14 @@ class Account:
     token_hosts: tuple = ()                 # hosts a token may go to: a name, or ".name" for it and everything below it
     token_page: str = ""                    # where to make a token
     note: str = ""                          # shown with it in the app
+    short: str = ""                         # the login's short name on screen ("EDL credentials"); empty = name
 
 
 ACCOUNTS = {a.key: a for a in (
     Account("earthdata", "NASA Earthdata", "urs.earthdata.nasa.gov", "https://urs.earthdata.nasa.gov/users/new", "/api/users/tokens",
             ("earthdata",), (".earthdata.nasa.gov", ".earthdatacloud.nasa.gov", ".nsidc.org"), "https://urs.earthdata.nasa.gov/profile",
             "Free. Used for NSIDC data: GIMP, BedMachine, glacier inventories. Either a token (Profile, Generate Token; it runs out after a few "
-            "months) or your user name and password. Some data centres ask once, in a browser, to be allowed to use your account."),
+            "months) or your user name and password. Some data centres ask once, in a browser, to be allowed to use your account.", "EDL"),
 )}
 
 
@@ -198,9 +199,28 @@ def valid_token(account):
     return found if found and token_state(found) != "expired" else None
 
 
+USE_ENV = "DEM_TILER_USE_"                  # + the account's key in capitals: "token" or "login", set by the app's switch
+
+
+def use(account):
+    """'token' or 'login' if only that one may be used (the app's switch); None: either, the token first (command line)."""
+    found = os.environ.get(USE_ENV + account.key.upper(), "")
+    return found if found in ("token", "login") else None
+
+
+def used_token(account):
+    """The valid token, if tokens may be used."""
+    return valid_token(account) if use(account) != "login" else None
+
+
+def used_login(account):
+    """(user, password), if logins may be used."""
+    return stored(account) if use(account) != "token" else None
+
+
 def usable(account):
     """Can files of this account be downloaded now?"""
-    return bool(valid_token(account) or stored(account))
+    return bool(used_token(account) or used_login(account))
 
 
 def where(account):
@@ -331,7 +351,7 @@ class _Credentials(urllib.request.BaseHandler):
 def opener(account, context=None):
     """An opener that uses the account's token or login where a server asks for one, with cookies kept for the whole run; None without either.
     .uses: 'token' or 'login'."""
-    found_token, login = valid_token(account), stored(account)
+    found_token, login = used_token(account), used_login(account)
     if not found_token and not login:
         return None
     out = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(CookieJar()), urllib.request.HTTPSHandler(context=context),

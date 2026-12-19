@@ -40,6 +40,8 @@ def no_real_logins(tmp_path, monkeypatch):
 
     monkeypatch.setenv("PYTHON_KEYRING_BACKEND", "keyring.backends.null.Keyring")
     monkeypatch.setenv("NETRC", str(tmp_path / "no.netrc"))
+    for key in accounts.ACCOUNTS:                                   # the app's Token / login switch, set by a window of an earlier test
+        monkeypatch.delenv(accounts.USE_ENV + key.upper(), raising=False)
     before = keyring.get_keyring()
     keyring.set_keyring(Memory())
     accounts.forget_remembered()

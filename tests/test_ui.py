@@ -1549,13 +1549,34 @@ def test_token_in_app_settings(window):
         return base64.urlsafe_b64encode(json.dumps(d).encode()).decode().rstrip("=")
     token = f"{part({'typ': 'JWT'})}.{part({'uid': 'someone', 'exp': int(time.time()) + 40 * 86400})}.c2ln"
     row = window.app_tab.logins["earthdata"]
-    assert row.token_state.text() == "Not set" and not row.remove_token_button.isEnabled()
+    assert row.token_state.text().startswith("Not set") and not row.remove_token_button.isEnabled()
     row.token.setText("not a token")
     row.save_token()
     assert window.errors and accounts.token(accounts.ACCOUNTS["earthdata"]) is None
     row.token.setText(token)
     row.save_token()
     assert accounts.token(accounts.ACCOUNTS["earthdata"]) == token and row.token.text() == ""
-    assert "for someone" in row.token_state.text() and "expires" in row.token_state.text() and row.state.text() == "Not set"
+    assert "for someone" in row.token_state.text() and "expires" in row.token_state.text()
     row.remove_token()
-    assert accounts.token(accounts.ACCOUNTS["earthdata"]) is None and row.token_state.text() == "Not set"
+    assert accounts.token(accounts.ACCOUNTS["earthdata"]) is None and row.token_state.text().startswith("Not set")
+
+
+def test_token_or_login_switch(window):
+    """Token at first; the switch shows only its own fields, is kept, and decides what the core may use."""
+    import os
+    from tiler.core import accounts
+    from tiler.ui.app_tab import LoginRow
+    account = accounts.ACCOUNTS["earthdata"]
+    row = window.app_tab.logins["earthdata"]
+    assert row.use_token.isChecked() and not row.token_part.isHidden() and row.login_part.isHidden()
+    assert accounts.use(account) == "token"
+    accounts.store(account, "someone", "secret")
+    assert not accounts.usable(account) and accounts.opener(account) is None      # a login, but the switch says token
+    seen = []
+    row.changed.connect(lambda: seen.append(1))
+    row.use_login.setChecked(True)
+    assert seen and row.token_part.isHidden() and not row.login_part.isHidden()
+    assert accounts.use(account) == "login" and accounts.usable(account) and accounts.opener(account).uses == "login"
+    assert LoginRow(account, window).use_login.isChecked()                        # kept in the app's settings
+    del os.environ[accounts.USE_ENV + "EARTHDATA"]                                # the command line: either
+    assert accounts.use(account) is None and accounts.usable(account)

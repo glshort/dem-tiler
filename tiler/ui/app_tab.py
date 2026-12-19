@@ -5,8 +5,8 @@ import threading
 from pathlib import Path
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import (QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox, QVBoxLayout,
-                               QWidget)
+from PySide6.QtWidgets import (QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QRadioButton, QSpinBox,
+                               QVBoxLayout, QWidget)
 
 from tiler.core import accounts, fetch
 from tiler.core.sources import home_folder, projects_in, shared_folder
@@ -15,7 +15,8 @@ from tiler.ui.stages import STAGES
 FOLDER_KEY = "storage_folder"
 DOWNLOADS_KEY, DOWNLOADS_MOST = "downloads_at_once", 10             # more would be rude to the servers
 STAGES_KEY, STAGES_AT_ONCE = "stages_at_once", 3                    # the biggest stages take several GB of memory each
-TILES_KEY, TILES_AT_ONCE = "tiles_at_once", 3                       # since a69bd21 all of Alaska builds with 6 in 32 GB (at most 5.6 GB together); an Iowa preview takes about 4 GB
+USE_KEY = "login_use_"                                              # + the account's key: "token" (at first) or "login"
+TILES_KEY, TILES_AT_ONCE = "tiles_at_once", 3                      # since a69bd21 all of Alaska builds with 6 in 32 GB (at most 5.6 GB together); an Iowa preview takes about 4 GB
 
 
 def default_folder():
@@ -57,15 +58,17 @@ class LoginRow(QWidget):
         title.setOpenExternalLinks(True)
         note = QLabel(account.note)
         note.setWordWrap(True)
-        form = QFormLayout()
+        self.token_part, self.login_part = QWidget(), QWidget()
+        form = QFormLayout(self.token_part)
         form.setContentsMargins(0, 0, 0, 0)
-        if account.token_hosts:
-            line = QHBoxLayout()
-            line.addWidget(self.token, 1)
-            for w in (self.save_token_button, self.remove_token_button):
-                line.addWidget(w)
-            form.addRow("Token", line)
-            form.addRow("", self.token_state)
+        line = QHBoxLayout()
+        line.addWidget(self.token, 1)
+        for w in (self.save_token_button, self.remove_token_button):
+            line.addWidget(w)
+        form.addRow("Token", line)
+        form.addRow("", self.token_state)
+        form = QFormLayout(self.login_part)
+        form.setContentsMargins(0, 0, 0, 0)
         line = QHBoxLayout()
         for w in (self.user, self.password):
             line.addWidget(w, 1)
@@ -77,24 +80,54 @@ class LoginRow(QWidget):
         rows.setContentsMargins(0, 6, 0, 0)
         for w in (title, note):
             rows.addWidget(w)
-        rows.addLayout(form)
+        self.use_token, self.use_login = QRadioButton("Token"), QRadioButton(f"{account.short or account.name} credentials")
+        if account.token_hosts:
+            line = QHBoxLayout()
+            line.addWidget(QLabel("Use"))
+            for w in (self.use_token, self.use_login):
+                line.addWidget(w)
+                w.toggled.connect(self._use_changed)
+            line.addStretch(1)
+            rows.addLayout(line)
+        rows.addWidget(self.token_part)
+        rows.addWidget(self.login_part)
         self.checked.connect(self._show_check)
         self._busy = False
+        (self.use_token if self.uses == "token" else self.use_login).setChecked(True)
+        self._use_changed()
+
+    @property
+    def uses(self):
+        """'token' or 'login': the switch, kept in the app's settings; token at first. Login only for accounts without tokens."""
+        if not self.account.token_hosts:
+            return "login"
+        found = self.window_.settings.value(USE_KEY + self.account.key, "token")
+        return found if found in ("token", "login") else "token"
+
+    def _use_changed(self):
+        """The switch: kept, shown, and passed on to the core and the processes started from here (accounts.use)."""
+        if self.account.token_hosts:
+            self.window_.settings.setValue(USE_KEY + self.account.key, "token" if self.use_token.isChecked() else "login")
+        uses = self.uses
+        os.environ[accounts.USE_ENV + self.account.key.upper()] = uses
+        self.token_part.setVisible(uses == "token")
+        self.login_part.setVisible(uses == "login")
         self.show_state()
+        self.changed.emit()
 
     def show_token_state(self):
         found = accounts.token(self.account)
         self.remove_token_button.setEnabled(bool(found))
         if not found:
-            self.token_state.setText("Not set")
+            self.token_state.setText("Not set: token-only files are manual downloads.")
             return
         facts, state = accounts.token_facts(found), accounts.token_state(found)
         when = facts["expires"].astimezone().strftime("%Y-%m-%d") if facts["expires"] else None
         who = f" for {facts['user']}" if facts["user"] else ""
         self.token_state.setText(
-            {"expired": f"Expired {when}{who}: renew." + (" Using login meanwhile." if accounts.stored(self.account) else ""),
+            {"expired": f"Expired {when}{who}: renew.",
              "soon": f"Stored{who}; expires {when}: renew soon.",
-             "valid": f"Stored{who}" + (f"; expires {when}." if when else ".") + " Overrides login."}[state]
+             "valid": f"Stored{who}" + (f"; expires {when}." if when else ".")}[state]
             + f" Encrypted, {accounts.keychain_name() or 'system keychain'}.")
 
     def save_token(self):
@@ -127,8 +160,7 @@ class LoginRow(QWidget):
         keychain = accounts.keychain_name() or "system keychain"
         self.state.setText(text or ({"keychain": f"Stored (encrypted, {keychain})",
                                      "netrc": f"From .netrc (plain text). Save moves it to {keychain}; then remove it from .netrc."}.get(where)
-                                    or ("Not set" if accounts.valid_token(self.account)
-                                        else "Not set: login-only files are manual downloads.")))
+                                    or "Not set: login-only files are manual downloads."))
 
     def save(self):
         user, password = self.user.text().strip(), self.password.text()
