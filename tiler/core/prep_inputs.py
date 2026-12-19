@@ -607,6 +607,7 @@ def polys_only(g):
 
 
 warnings.filterwarnings("ignore", category=rasterio.errors.NotGeoreferencedWarning)      # rasterio about its own helpers; it can't hush them in threads
+warnings.filterwarnings("ignore", message=r".*is referenced in gpkg_contents, but does not exist", category=RuntimeWarning)  # USGS NHD gpkgs (New York) list a CLIPPOLY table they don't have; harmless, once per read
 THREADS = min(8, os.cpu_count() or 1)                   # GDAL and GEOS let threads work side by side; more hardly helps, and other stages run too
 
 
