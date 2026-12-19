@@ -1,0 +1,3 @@
+# Only for the scripts in tools/ that make files in configs/; the app and the tests don't need these.
+-r requirements.txt
+pycountry==26.2.16             # tools/make_world_regions.py

@@ -10,6 +10,7 @@ from tiler.ui import us_states
 from tiler.ui.project import ProjectError
 
 NAME = "Greenland"
+CODES = ("GL",)                  # ISO 3166: the places it makes projects for
 CRS = "EPSG:3413"
 CELLS = [90, 30, 15]               # m: GIMP's sizes; 90 m is one file per mask, the others 36 tiles of 249.3 x 450 km
 TILES = [f"tile{r}_{c}" for r in range(6) for c in range(6)]

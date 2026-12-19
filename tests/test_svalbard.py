@@ -13,7 +13,7 @@ from tiler.core import fetch
 from tiler.core.prep_inputs import load_config, read_union
 from tiler.ui import svalbard
 from tiler.ui.main_window import MainWindow
-from tiler.ui.new_project import SVALBARD, NewProjectDialog
+from tiler.ui.new_project import NewProjectDialog
 from tiler.ui.project import Project
 
 
@@ -55,9 +55,9 @@ def test_water_filter_in_ascii(tmp_path):
 
 def test_dialog_and_window(app, tmp_path):
     d = NewProjectDialog(tmp_path)
-    d.kind.setCurrentIndex(SVALBARD)
+    d.pick("NO-21")
     assert d.name.text() == "Svalbard" and d.ok.isEnabled() and d.region == "Svalbard" and d.states == []
-    assert d.states_part.isHidden() and not d.map_part.isHidden() and not d.form.isRowVisible(d.edge) and "S100" in d.about.text()
+    assert not d.map_part.isHidden() and not d.form.isRowVisible(d.edge) and "S100" in d.about.text()
     w = MainWindow(tmp_path / "projects", QSettings(str(tmp_path / "app.ini"), QSettings.Format.IniFormat))
     w.error = lambda title, text: pytest.fail(text)
     w.new_project("Svalbard", print_mm=800.0, region="Svalbard")

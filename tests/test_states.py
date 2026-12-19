@@ -171,8 +171,8 @@ def app():
     return QApplication.instance() or QApplication([])
 
 
-def tick(dialog, name):
-    next(dialog.list.item(i) for i in range(dialog.list.count()) if dialog.list.item(i).text() == name).setCheckState(Qt.CheckState.Checked)
+def tick(dialog, code):
+    next(i for i in dialog._pickable if i.data(0, Qt.ItemDataRole.UserRole) == code).setCheckState(0, Qt.CheckState.Checked)
 
 
 def test_dialog(app, tmp_path):
@@ -184,19 +184,22 @@ def test_dialog(app, tmp_path):
     d.name.setText("")
     d.kind.setCurrentIndex(1)
     assert not d.ok.isEnabled()
-    tick(d, "Iowa")
+    tick(d, "US-IA")
     assert d.name.text() == "Iowa" and "already" in d.problem.text() and not d.ok.isEnabled()
-    tick(d, "Missouri")
+    tick(d, "US-MO")
     assert d.name.text() == "Iowa and Missouri" and d.ok.isEnabled() and "GB" in d.about.text()
     d.search.setText("new")
-    shown = [d.list.item(i).text() for i in range(d.list.count()) if not d.list.item(i).isHidden()]
+    d.only.setChecked(True)                                           # places without a recipe out of sight, ticked ones stay
+    shown = [i.text(0) for i in d._pickable if not i.isHidden()]
     assert shown == ["Iowa", "Missouri", "New Hampshire", "New Jersey", "New Mexico", "New York"]
+    d.search.setText("")
+    d.only.setChecked(False)
     d.name.setText("Corn")                                            # the user's own name stays
-    tick(d, "Nebraska")
+    tick(d, "US-NE")
     assert d.name.text() == "Corn" and d.states == ["IA", "MO", "NE"]
     d.sea.setValue(10)                                                # no coast yet
     assert not d.sea.isEnabled() and d.sea_mm == 0 and "off the coast" not in d.about.text()
-    tick(d, "Wisconsin")
+    tick(d, "US-WI")
     assert d.sea.isEnabled() and d.sea_mm == 10 and "10 mm off the coast" in d.about.text()
     d.edge.setCurrentIndex(1)                                         # the land around: no strip of sea, Canada by hand
     assert d.around and not d.sea.isEnabled() and d.sea_mm == 0 and "past the state line" in d.about.text() and "Statistics Canada" in d.about.text()

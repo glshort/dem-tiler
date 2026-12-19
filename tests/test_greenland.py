@@ -11,7 +11,7 @@ from tiler.core import accounts, fetch
 from tiler.core.prep_inputs import at_cell, load_config, water_sources
 from tiler.ui import greenland, us_states
 from tiler.ui.main_window import MainWindow
-from tiler.ui.new_project import GREENLAND, NewProjectDialog
+from tiler.ui.new_project import NewProjectDialog
 from tiler.ui.project import Project
 
 
@@ -48,11 +48,11 @@ def test_recipe(tmp_path):
 
 def test_dialog_and_window(app, tmp_path):
     d = NewProjectDialog(tmp_path)
-    d.kind.setCurrentIndex(GREENLAND)
+    d.pick("GL")
     assert d.name.text() == "Greenland" and d.ok.isEnabled() and d.region == "Greenland" and d.states == []
-    assert d.states_part.isHidden() and not d.map_part.isHidden() and not d.form.isRowVisible(d.edge) and "GIMP" in d.about.text()
-    d.kind.setCurrentIndex(1)
-    assert d.form.isRowVisible(d.edge) and d.name.text() == "" and not d.ok.isEnabled()
+    assert not d.map_part.isHidden() and not d.form.isRowVisible(d.edge) and "GIMP" in d.about.text()
+    d.pick("US-IA")                                                   # another recipe: Greenland is unticked
+    assert d.codes == ["US-IA"] and d.form.isRowVisible(d.edge) and d.name.text() == "Iowa"
     w = MainWindow(tmp_path / "projects", QSettings(str(tmp_path / "app.ini"), QSettings.Format.IniFormat))
     w.error = lambda title, text: pytest.fail(text)
     w.new_project("Greenland", print_mm=800.0, region="Greenland")

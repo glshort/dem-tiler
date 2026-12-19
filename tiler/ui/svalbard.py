@@ -9,6 +9,7 @@ from tiler.ui.greenland import HEAD
 from tiler.ui.project import ProjectError
 
 NAME = "Svalbard"
+CODES = ("NO-21",)               # ISO 3166-2: Svalbard, under Norway
 CRS = "EPSG:25833"
 S100 = "outlines/npi_s100/NP_S100_SHP.zip"
 S100_BYTES = 290_492_599                       # 2023-10-27, as downloaded 2026-12-18
