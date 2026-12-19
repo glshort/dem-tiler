@@ -102,6 +102,48 @@ def test_land_around_the_state(tmp_path):
     assert datasets[us_states.CANADA].files[0].by_hand and datasets["ice/alaska_glaciers_2020/"].files[0].by_hand
 
 
+def test_unmapped_stage_added_later(tmp_path):
+    """A state-line project that gets the unmapped stage afterwards: the same land around as "around" would have given, on its list too.
+    Greenland and Svalbard the same way; a project without a template gets nothing (its source stays to be set)."""
+    from tiler.ui import greenland, neighbours, svalbard
+    ny, around = Project.create("ny", tmp_path), Project.create("around", tmp_path)
+    us_states.fill(ny, ["NY"], 300)
+    us_states.fill(around, ["NY"], 300, around=True)
+    assert "canada_provinces" not in (ny.folder / "SOURCES.md").read_text(encoding="utf-8")
+    ny.add_stage("unmapped")
+    assert neighbours.fill_unmapped(ny).startswith("Sources from the US states template")
+    ny.save()
+    C, want = load_config(ny.folder / "prep.toml"), load_config(around.folder / "prep.toml")
+    assert C["UNMAPPED_SOURCE"] == want["UNMAPPED_SOURCE"] and C["UNMAPPED_WHERE"] == want["UNMAPPED_WHERE"] == ["STUSPS NOT IN ('NY')", "", "ADM0_A3 NOT IN ('USA', 'CAN')"]
+    listed = {ds.path for ds in fetch.read(ny.folder)}
+    assert {us_states.CANADA, us_states.COUNTRIES, us_states.OUTLINES} <= listed
+    assert neighbours.fill_unmapped(ny) is None                           # a source of its own is kept
+    text = (ny.folder / "SOURCES.md").read_text(encoding="utf-8")
+    assert text.count(f"## {us_states.CANADA}\n") == 1
+
+    ak = Project.create("ak", tmp_path)
+    us_states.fill(ak, ["AK"], 300)                                         # its own coastline, no LAND_WHERE
+    ak.add_stage("unmapped")
+    neighbours.fill_unmapped(ak)
+    assert ak.get("UNMAPPED_WHERE", which="prep") == ["", "ADM0_A3 NOT IN ('USA', 'CAN')"]
+
+    for recipe in (greenland, svalbard):
+        p = Project.create(recipe.NAME, tmp_path)
+        recipe.fill(p, 1000)
+        if p.has_stage("unmapped"):
+            p.remove_stage("unmapped")
+        p.add_stage("unmapped")
+        neighbours.fill_unmapped(p)
+        if recipe is greenland:
+            assert p.get("UNMAPPED_WHERE", which="prep") == ["", "ADM0_A3 NOT IN ('GRL', 'CAN')"]
+        assert us_states.COUNTRIES in {ds.path for ds in fetch.read(p.folder)}, recipe.NAME
+    assert p.get("UNMAPPED_WHERE", which="prep") == "ADM0_A3 <> 'NOR'"
+
+    plain = Project.create("plain", tmp_path)
+    plain.add_stage("unmapped")
+    assert neighbours.fill_unmapped(plain) is None and plain.get("UNMAPPED_SOURCE", which="prep") == ""
+
+
 def test_a_filter_for_each_file(tmp_path):
     """Unmapped land from two files, each with its own filter (their attributes differ)."""
     _, prep = make_project(tmp_path)

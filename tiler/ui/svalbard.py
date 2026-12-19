@@ -6,6 +6,7 @@ own). No neighbouring land: sea all round. Heights and land cover from the colle
 from tiler.core.fetch import size_text
 from tiler.core.sources import shared_folder
 from tiler.ui.greenland import HEAD
+from tiler.ui import us_states
 from tiler.ui.project import ProjectError
 
 NAME = "Svalbard"
@@ -31,6 +32,15 @@ S100_ENTRY = f"""## {S100}
 - varies: the institute updates it several times a year
 - about: {S100_BYTES}
 """
+
+
+COUNTRIES_ENTRY = (us_states.COUNTRIES_ENTRY.split("- used by:")[0] + "- used by: UNMAPPED_SOURCE: the land around Svalbard (Russia's islands), "
+                   "if the stage is added\n" + us_states.COUNTRIES_ENTRY.split("- used by:")[1].split("\n", 1)[1])
+
+
+def neighbours(project=None):
+    """None of the recipe's own: sea all round. Added by hand, the unmapped stage gets the countries but Norway (Franz Josef Land lies far east)."""
+    return [(us_states.COUNTRIES, "ADM0_A3 <> 'NOR'", COUNTRIES_ENTRY)]
 
 
 def sources_list(name):

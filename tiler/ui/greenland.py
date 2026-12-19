@@ -88,12 +88,19 @@ def gimp_entries(kind):
     return out
 
 
+CANADA_ENTRY = us_states.CANADA_ENTRY.replace("- used by: UNMAPPED_SOURCE: Canada, as land around the state",
+                                              "- used by: UNMAPPED_SOURCE: Canada (Ellesmere and Baffin Island), as land around Greenland")
+COUNTRIES_ENTRY = (us_states.COUNTRIES_ENTRY.split("- used by:")[0] + "- used by: UNMAPPED_SOURCE: the countries around but Greenland and Canada "
+                   "(Iceland, Svalbard)\n" + us_states.COUNTRIES_ENTRY.split("- used by:")[1].split("\n", 1)[1])
+
+
+def neighbours(project=None):
+    """The land around Greenland, for the unmapped stage: [(path in the shared folder, filter, its SOURCES.md entry)]."""
+    return [(us_states.CANADA, "", CANADA_ENTRY), (us_states.COUNTRIES, "ADM0_A3 NOT IN ('GRL', 'CAN')", COUNTRIES_ENTRY)]
+
+
 def sources_list(name):
-    canada = us_states.CANADA_ENTRY.replace("- used by: UNMAPPED_SOURCE: Canada, as land around the state",
-                                            "- used by: UNMAPPED_SOURCE: Canada (Ellesmere and Baffin Island), as land around Greenland")
-    countries = us_states.COUNTRIES_ENTRY.split("- used by:")[0] + ("- used by: UNMAPPED_SOURCE: the countries around but Greenland and Canada "
-                                                                    "(Iceland, Svalbard)\n" + us_states.COUNTRIES_ENTRY.split("- used by:")[1].split("\n", 1)[1])
-    return "\n".join([HEAD.format(name=name), *gimp_entries("Ocean"), *gimp_entries("Ice"), OSM_ENTRY, canada, countries])
+    return "\n".join([HEAD.format(name=name), *gimp_entries("Ocean"), *gimp_entries("Ice"), OSM_ENTRY, CANADA_ENTRY, COUNTRIES_ENTRY])
 
 
 def download_bytes(cell=90):
@@ -142,7 +149,8 @@ def fill(project, print_mm):
     prep("info", REGION=NAME, REGION_TEMPLATE=NAME)
     prep("land_mask", LAND_SOURCE=source(f"{OCEAN}/{{cell}}m"), LAND_SOURCE_VALUES=[0], LAND_SOURCE_CELLS=CELLS)
     prep("ice", ICE_SOURCE=source(f"{ICE}/{{cell}}m"), ICE_SOURCE_VALUES=[1], ICE_SOURCE_CELLS=CELLS)
-    prep("unmapped", UNMAPPED_SOURCE=[source(us_states.CANADA), source(us_states.COUNTRIES)], UNMAPPED_WHERE=["", "ADM0_A3 NOT IN ('GRL', 'CAN')"])
+    files, wheres = zip(*[(source(path), where) for path, where, _ in neighbours(project)])
+    prep("unmapped", UNMAPPED_SOURCE=list(files), UNMAPPED_WHERE=list(wheres))
     prep("water", WATER_SOURCE=source(OSM_WATER), WATER_WHERE="fclass IN ('water', 'reservoir', 'river')")
     try:
         (project.folder / "SOURCES.md").write_text(sources_list(project.name), encoding="utf-8", newline="\n")

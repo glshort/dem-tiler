@@ -3,6 +3,7 @@
 One recipe for all of them; what differs from state to state is in configs/us_states.json, made by tools/make_us_states.py."""
 import json
 import math
+import re
 from functools import cache
 
 from pyproj import Transformer
@@ -11,6 +12,8 @@ from tiler.core import fetch
 from tiler.core.common import parse_crs
 from tiler.core.sources import shared_folder
 from tiler.ui.project import ROOT, ProjectError
+
+NAME = "US states"                 # REGION_TEMPLATE of its projects
 
 # places in the folder all projects share
 OUTLINES = "outlines/us_states/cb_2023_us_state_500k.zip"
@@ -191,6 +194,28 @@ def near_canada(states):
     return any(data()["states"][s]["canada"] for s in states)
 
 
+def land_around(states):
+    """The land around these states, for the unmapped stage: [(path in the shared folder, filter, its SOURCES.md entry)]."""
+    codes = ", ".join(f"'{s}'" for s in states)
+    return [*([(OUTLINES, f"STUSPS NOT IN ({codes})", None)] if not set(states) <= {"AK", "HI"} else []),   # neighbouring states
+            *([(CANADA, "", CANADA_ENTRY)] if near_canada(states) else []),
+            (COUNTRIES, "ADM0_A3 NOT IN ('USA', 'CAN')", COUNTRIES_ENTRY)]                                  # Mexico, Russia, ...
+
+
+def states_of(project):
+    """The states a project of this template is for: from LAND_WHERE, or Alaska alone with the DNR coastline; [] if neither says."""
+    where = project.get("LAND_WHERE", "", "prep") or ""
+    if m := re.search(r"STUSPS\s+(?:IN\s*\(([^)]*)\)|=\s*('[A-Z]{2}'))", where, re.I):
+        return [s for s in re.findall(r"'([A-Z]{2})'", m[1] or m[2]) if s in data()["states"]]
+    return ["AK"] if str(project.get("LAND_SOURCE", "", "prep") or "").endswith(DNR) else []
+
+
+def neighbours(project):
+    """For the unmapped stage added to a project of this template: what land_around gives for its states; [] if they aren't known."""
+    states = states_of(project)
+    return land_around(states) if states else []
+
+
 def glaciers(states):
     """The glacier inventories these states need: "alaska", "rgi02"."""
     return sorted({data()["states"][s]["glaciers"] for s in states} - {""})
@@ -296,16 +321,12 @@ def fill(project, states, print_mm, sea_mm=0, around=False):
     def source(path):
         return project.to_setting(shared_folder(project.folder) / path)
     codes = ", ".join(f"'{s}'" for s in states)
-    prep("info", REGION=in_words(states), REGION_TEMPLATE="US states")
+    prep("info", REGION=in_words(states), REGION_TEMPLATE=NAME)
     if around:                                            # the border around the land as new projects have it (Alaska's own recipe)
         sea_mm = 0
-        files, wheres = [], []
-        if not set(states) <= {"AK", "HI"}:               # neighbouring states
-            files, wheres = [source(OUTLINES)], [f"STUSPS NOT IN ({codes})"]
-        if near_canada(states):
-            files, wheres = [*files, source(CANADA)], [*wheres, ""]
-        files, wheres = [*files, source(COUNTRIES)], [*wheres, "ADM0_A3 NOT IN ('USA', 'CAN')"]           # Mexico, Russia, ...
-        prep("unmapped", UNMAPPED_SOURCE=files[0] if len(files) == 1 else files, UNMAPPED_WHERE=wheres[0] if len(wheres) == 1 else wheres)
+        files, wheres = zip(*[(source(path), where) for path, where, _ in land_around(states)])
+        prep("unmapped", UNMAPPED_SOURCE=files[0] if len(files) == 1 else list(files),
+             UNMAPPED_WHERE=wheres[0] if len(wheres) == 1 else list(wheres))
     else:
         prep("outer_border", BORDER_MARGIN_MM=0.0, BORDER_JOIN_ISLANDS_MM=2.0, BORDER_MIN_PART_MM2=25.0)
     if sea_mm:

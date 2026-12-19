@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QDoub
 from tiler.core.print_sizes import SIZES, default_mm, on_ground
 from tiler.core.sources import shared_folder
 from tiler.core.take_in import take_in
+from tiler.ui import neighbours
 from tiler.ui.by_hand import ByHandBox, DownloadsWatch, DropPage
 from tiler.ui.open_file import KEY as QGIS_KEY, open_file, qgis_program
 from tiler.ui.prep_process import PrepProcess
@@ -517,7 +518,9 @@ class PrepTab(QWidget):
         stage = self.stage
         try:
             self.project.add_stage(stage.name)
-        except ProjectError as e:
+            if stage.name == "unmapped":
+                neighbours.fill_unmapped(self.project)          # the land around, as the project's template would have set it
+        except (ProjectError, OSError) as e:
             self.window_.error(f"Can't add {stage.label}", str(e))
             return
         if self.project.tiler_uses(stage.name) is False and self.window_.ask(
