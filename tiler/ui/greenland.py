@@ -4,6 +4,7 @@ Coast and glaciers from GIMP's 2020 masks (NSIDC-0714 v1.2), both drawn from the
 fronts; floating ice tongues count as land and ice, as GIMP, BedMachine and PROMICE have it. Polar stereographic north (EPSG:3413), their own
 projection. The masks come in three cell sizes; the stages take the coarsest that is fine enough for the print, and download only that one."""
 from tiler.core import accounts
+from tiler.core.fetch import size_text
 from tiler.core.sources import shared_folder
 from tiler.ui import us_states
 from tiler.ui.project import ProjectError
@@ -113,6 +114,15 @@ def by_hand():
     if not accounts.usable(accounts.ACCOUNTS["earthdata"]):
         out.append("the GIMP masks, unless you store a NASA Earthdata token or login in App settings, Logins")
     return out
+
+
+def about(left):
+    """What the New project dialog says; left: bytes still to download."""
+    return ((f"About {size_text(left)} to download" if left else "Nothing to download")
+            + " besides heights and land cover, which the stages find for the map. Coast and glaciers come from GIMP's 2020 "
+            "masks, at the cell size the print needs (90 m for all of Greenland; 30 or 15 m for a small part of it, up to "
+            f"{size_text(BYTES[15])}). The map goes on past the coast, with Canada in one plain colour and sea all round. "
+            f"By hand, when its stage asks: {', '.join(by_hand())}.")
 
 
 def fill(project, print_mm):

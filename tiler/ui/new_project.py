@@ -1,13 +1,15 @@
-"""The New project dialog: an empty project, or one for US states or for Greenland with its source data and settings filled in."""
+"""The New project dialog: an empty project, or one for US states or for a region (Greenland, Svalbard) with its source data and settings filled in."""
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QVBoxLayout, QWidget)
 
 from tiler.core.fetch import size_text
-from tiler.ui import greenland, us_states
+from tiler.ui import greenland, svalbard, us_states
 from tiler.ui.project import ProjectError, check_name
 
-EMPTY, STATES, GREENLAND = range(3)                                 # what the project starts with
+# Recipes for one region each: modules with NAME, fill(project, print_mm), download_bytes(), bytes_here() and about(left)
+REGIONS = {r.NAME: r for r in (greenland, svalbard)}
+EMPTY, STATES, GREENLAND, SVALBARD = range(4)                       # what the project starts with: then the regions, in this order
 
 
 class NewProjectDialog(QDialog):
@@ -19,7 +21,7 @@ class NewProjectDialog(QDialog):
         self.name = QLineEdit()
         self.name.setPlaceholderText("becomes the folder name")
         self.kind = QComboBox()
-        self.kind.addItems(["Empty project", "US states", "Greenland"])
+        self.kind.addItems(["Empty project", "US states", *REGIONS])
 
         self.search = QLineEdit(placeholderText="Search", clearButtonEnabled=True)
         self.list = QListWidget()
@@ -93,8 +95,9 @@ class NewProjectDialog(QDialog):
 
     @property
     def region(self):
-        """The template the project is filled in from: "US states", "Greenland", or None for an empty project."""
-        return {STATES: "US states", GREENLAND: greenland.NAME}.get(self.kind.currentIndex())
+        """The template the project is filled in from: "US states", a name in REGIONS, or None for an empty project."""
+        kind = self.kind.currentIndex()
+        return None if kind == EMPTY else self.kind.itemText(kind)
 
     @property
     def states(self):
@@ -140,14 +143,9 @@ class NewProjectDialog(QDialog):
         self.map_part.setVisible(kind != EMPTY)
         for row in (self.edge, self.sea):
             self.form.setRowVisible(row, kind == STATES)
-        if kind == GREENLAND:
-            self._suggest(greenland.NAME)
-            left = max(0, greenland.download_bytes() - greenland.bytes_here())
-            self.about.setText((f"About {size_text(left)} to download" if left else "Nothing to download")
-                               + " besides heights and land cover, which the stages find for the map. Coast and glaciers come from GIMP's 2020 "
-                               "masks, at the cell size the print needs (90 m for all of Greenland; 30 or 15 m for a small part of it, up to "
-                               f"{size_text(greenland.BYTES[15])}). The map goes on past the coast, with Canada in one plain colour and sea all round. "
-                               f"By hand, when its stage asks: {', '.join(greenland.by_hand())}.")
+        if (region := REGIONS.get(self.region)):
+            self._suggest(region.NAME)
+            self.about.setText(region.about(max(0, region.download_bytes() - region.bytes_here())))
         elif states:
             self._suggest(us_states.in_words(states) if len(states) < 4 else f"{len(states)} states")
             scale = float(f"{us_states.rough_scale(states, self.size.value()):.2g}")

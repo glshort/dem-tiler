@@ -55,6 +55,6 @@ def test_dialog_and_window(app, tmp_path):
     assert d.form.isRowVisible(d.edge) and d.name.text() == "" and not d.ok.isEnabled()
     w = MainWindow(tmp_path / "projects", QSettings(str(tmp_path / "app.ini"), QSettings.Format.IniFormat))
     w.error = lambda title, text: pytest.fail(text)
-    w.new_project("Greenland", print_mm=800.0, greenland=True)
+    w.new_project("Greenland", print_mm=800.0, region="Greenland")
     assert w.tabs.currentWidget() is w.prep_tab and w.project.get("PRINT_SIZE_MM") == 800
     assert w.project.get("ICE_SOURCE_CELLS", which="prep") == [90, 30, 15]
