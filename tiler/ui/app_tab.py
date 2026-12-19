@@ -80,10 +80,10 @@ class LoginRow(QWidget):
         rows.setContentsMargins(0, 6, 0, 0)
         for w in (title, note):
             rows.addWidget(w)
-        self.use_token, self.use_login = QRadioButton("Token"), QRadioButton(f"{account.short or account.name} credentials")
+        self.use_token, self.use_login = QRadioButton("Token"), QRadioButton("Credentials")
         if account.token_hosts:
             line = QHBoxLayout()
-            line.addWidget(QLabel("Authenticate with:"))
+            line.addWidget(QLabel(f"{account.short or account.name} authentication:"))
             for w in (self.use_token, self.use_login):
                 line.addWidget(w)
                 w.toggled.connect(self._use_changed)
