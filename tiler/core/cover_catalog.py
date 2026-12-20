@@ -7,7 +7,7 @@ so a stage asks the plan for them instead of a fixed list. One provider and one 
 Automatic: the first national source whose data really covers the map (Annual NLCD for the lower 48 and for Hawaii, NLCD for Alaska, NRCan for
 Canada; read from a coarse copy, so a point across a border counts as abroad), else ESA WorldCover, which covers the world. Esri's annual map is used only when asked for.
 Before those, when the map's cell is under 60 m (twice the national 30 m), a regional fine source that covers the whole map (FINE: Iowa's 1 m,
-the Chesapeake Bay watershed's 1 m, EPA's 1 m for the rest of PA, WV and VA, NOAA C-CAP's refined 1 m for Maine, Rhode Island and some coasts): of those, the coarsest with cells at most half the map's, else the finest.
+the Chesapeake Bay watershed's 1 m, EPA's 1 m for the rest of PA, WV and VA, NOAA C-CAP's refined 1 m for Maine, Rhode Island and some coasts, C-CAP 2016 1 m for MA and CT, Texas 10 m): of those, the coarsest with cells at most half the map's, else the finest.
 A map that reaches across two of them gets neither (their classes differ): the national source then.
 The year: COVER_YEAR, "latest" (the default) = the provider's most recent.
 
@@ -324,6 +324,40 @@ class EpaRegion3(CountyFiles):
         return _fine_files(self.KEY)
 
 
+class Ccap2016(CountyFiles):
+    """NOAA C-CAP 1 m land cover of 2016: Massachusetts county by county (with MassGIS), Connecticut in one file (with UConn CLEAR)."""
+    KEY = "ccap_2016"
+    CLASSES = ("2 impervious, 5 developed open space, 6 cultivated, 7 pasture / hay, 8 grassland, 9-11 deciduous / evergreen / mixed forest, "
+               "12 scrub / shrub, 13-15 palustrine forested / scrub / emergent wetland, 16-18 estuarine ditto, 19 unconsolidated shore, 20 bare land, "
+               "21 open water, 22-23 aquatic bed; 0 background, 1 unclassified")
+
+    def __init__(self, year=2016):
+        super().__init__("ccap_hires_2016", "ccap_2016", "C-CAP 1 m land cover 2016 (MA, CT)", 1.0,
+                         {"forest": [9, 10, 11, 13, 16], "all_veg": [8, 12, 14, 15, 17, 18], "crops": [6, 7]},
+                         {**CCAP_INFO, "what": f"NOAA C-CAP high resolution land cover 2016, 1 m, Massachusetts per county, Connecticut whole ({self.CLASSES})",
+                          "page": "https://coast.noaa.gov/digitalcoast/data/ccaphighres.html",
+                          "cite": "NOAA Office for Coastal Management (2016). C-CAP High-Resolution Land Cover, Massachusetts and Connecticut 2016. "
+                                  "https://coast.noaa.gov/digitalcoast/data/ccaphighres.html"}, year)
+
+
+class Texas10m(CountyFiles):
+    """Texas statewide 10 m land cover of 2021 (University of Missouri for the Texas A&M Forest Service): one zip on Zenodo, an ERDAS .img."""
+    KEY = "texas_10m"
+    CLASSES = ("110 open water, 120 coastal algal flat, 130-131 playa, 210-220 developed low / high, 310 barren, 410 cold deciduous forest, 411 swamp, "
+               "420 coniferous evergreen forest, 423 pine, 425 pine plantation, 430 broadleaf evergreen forest, 440 eastern redcedar, 441 mixed pine and "
+               "deciduous, 510 evergreen shrub, 520 cold deciduous shrub, 522 shrub swamp, 523 shinnery oak, 524 sand sagebrush, 610 herbaceous, "
+               "611 wet herbaceous, 710 crop, 720 citrus, 730 pecan orchard, 810 developed herbaceous, 811 developed wooded")
+
+    def __init__(self, year=2021):
+        super().__init__("texas_landcover_2021", "texas_10m", "Texas 10 m land cover 2021", 10.0,
+                         {"forest": [410, 411, 420, 423, 425, 430, 440, 441, 811], "all_veg": [510, 520, 522, 523, 524, 610, 611, 810],
+                          "crops": [710, 720, 730]},
+                         {"what": f"Texas statewide 10 m land cover 2021, EPSG:3083, one zip ({self.CLASSES}; 65535 no data)",
+                          "page": "https://zenodo.org/records/8200761", "licence": "CC BY 4.0",
+                          "cite": "Texas Statewide Landcover, Ecological Systems, and Percentage Canopy Classifications (10-meter Resolution) (2021). "
+                                  "Zenodo. https://doi.org/10.5281/zenodo.8200761"}, year)
+
+
 CCAP_BLOB = "https://ocmgeodatastor1.blob.core.windows.net/ccap/bulk_download/C-CAP_High-Resolution_Data/"
 CCAP_INFO = {"page": "https://coast.noaa.gov/digitalcoast/data/ccapregional.html", "licence": "public domain (US government); not to be used to train "
              "models that make similar land cover", "cite": "NOAA Office for Coastal Management (2024). C-CAP High-Resolution Land Cover, version 2. "
@@ -426,11 +460,11 @@ class Esri(Provider):
 # ---------------------------------------------------------------- the rule
 YEARS = {"nlcd": tuple(range(1985, 2026)), "nlcd_hawaii": tuple(range(2000, 2026)), "nlcd_alaska": (2001, 2011, 2016), "nrcan": (2010, 2015, 2020),
          "worldcover": (2020, 2021), "esri": (2017, 2018, 2019, 2020, 2021, 2022, 2023), "iowa_hrlc": (2009,),
-         "chesapeake": (2013, 2017, 2021), "epa_region3": (2021,), "ccap_refined": (2021,)}
+         "chesapeake": (2013, 2017, 2021), "epa_region3": (2021,), "ccap_refined": (2021,), "ccap_2016": (2016,), "texas_10m": (2021,)}
 MAKE = {"nlcd": AnnualNLCD, "nlcd_hawaii": AnnualNLCDHawaii, "nlcd_alaska": lambda y: NLCD(y, "AK"), "nrcan": NRCan, "worldcover": WorldCover,
-        "esri": Esri, "iowa_hrlc": IowaHRLC, "chesapeake": Chesapeake, "epa_region3": EpaRegion3, "ccap_refined": CcapRefined}
+        "esri": Esri, "iowa_hrlc": IowaHRLC, "chesapeake": Chesapeake, "epa_region3": EpaRegion3, "ccap_refined": CcapRefined, "ccap_2016": Ccap2016, "texas_10m": Texas10m}
 AUTOMATIC = ("nlcd", "nlcd_hawaii", "nlcd_alaska", "nrcan", "worldcover")             # in this order; the last covers the world
-FINE = ("iowa_hrlc", "chesapeake", "epa_region3", "ccap_refined")    # automatic, before those, when the map's cell is finer than twice theirs (30 m): regional sources
+FINE = ("iowa_hrlc", "chesapeake", "epa_region3", "ccap_refined", "ccap_2016", "texas_10m")    # automatic, before those, when the map's cell is finer than twice theirs (30 m): regional sources
 NATIONAL_CELL_M = 30.0
 PROVIDERS = ("automatic", *MAKE)
 ALL_YEARS = tuple(sorted({y for ys in YEARS.values() for y in ys}, reverse=True))

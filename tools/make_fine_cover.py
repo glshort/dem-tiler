@@ -6,6 +6,8 @@ outline it covers (simplified, in degrees), so a plan can pick the files a map n
 - chesapeake: Chesapeake Bay Program land use / land cover, 2024 edition, 1 m, one GeoTIFF per county and year (about 2013, 2017, 2021) on
   ScienceBase's public S3 storage; every county of the Chesapeake Bay watershed (DC, DE, MD, NY, PA, VA, WV).
 - epa_region3: EPA's 1 m land cover of the 98 counties of PA, WV and VA outside the watershed (2020-2022), one zip of 3.9 GB.
+- ccap_2016: NOAA C-CAP 1 m 2016, Massachusetts per county and Connecticut in one file.
+- texas_10m: Texas statewide 10 m land cover 2021, one zip on Zenodo.
 
 County outlines from the Census Bureau's TIGERweb map service. Standard library only; a minute or so."""
 import json
@@ -87,15 +89,50 @@ def get_range(url, a, b):
     return urllib.request.urlopen(urllib.request.Request(url, headers=CLIENT | {"Range": f"bytes={a}-{b}"}), timeout=120).read()
 
 
+NOAA_2016 = "https://chs.coast.noaa.gov/htdata/raster1/landcover/bulkdownload/hires/"
+STATES = "https://tigerweb.geo.census.gov/arcgis/rest/services/TIGERweb/State_County/MapServer/0/query"
+
+
+def ccap_2016():
+    """NOAA C-CAP 1 m 2016: Massachusetts county by county (MassGIS's land cover), Connecticut in one file (UConn CLEAR's)."""
+    names = [u for u in get(NOAA_2016 + "ma/urllist-ma.txt").read().decode().split() if u.endswith(".tif")]
+    q = urllib.parse.urlencode({"where": "STATE='25'", "outFields": "NAME,GEOID", "f": "json", "returnGeometry": "false"})
+    geoid = {f["attributes"]["NAME"].lower().replace(" county", "").replace(" ", "_"): f["attributes"]["GEOID"]
+             for f in json.load(get(f"{COUNTIES}?{q}"))["features"]}
+    files = [{"url": u, "county": geoid[re.match(r"ma_(.+)_2016_ccap", u.rsplit("/", 1)[1]).group(1)]} for u in names]
+    files.append({"url": NOAA_2016 + "ct/ct_2016_ccap_hires_landcover_20200915.tif", "state": "09"})
+    for f in files:
+        f["name"], f["bytes"], f["year"] = f["url"].rsplit("/", 1)[1], int(get(f["url"], method="HEAD").headers["Content-Length"]), 2016
+    return files
+
+
+def state_outline(fips):
+    q = urllib.parse.urlencode({"where": f"STATE='{fips}'", "outSR": 4326, "f": "geojson", "maxAllowableOffset": 0.001, "geometryPrecision": 5}).encode()
+    return json.load(get(STATES, q))["features"][0]["geometry"]
+
+
+TEXAS = "https://zenodo.org/api/records/8200761"
+
+
+def texas():
+    """Texas statewide 10 m land cover 2021 (Texas A&M Forest Service), one zip on Zenodo."""
+    f = next(f for f in json.load(get(TEXAS))["files"] if f["key"] == "TX_10m_landcover_2021.zip")
+    return {"name": f["key"], "url": f["links"]["self"], "bytes": f["size"], "year": 2021, "outline": state_outline("48")}
+
+
 def main():
-    ches, region3 = chesapeake(), epa()
-    shapes = outlines({f["county"] for f in ches} | set(region3["counties"]))
+    ches, region3, noaa = chesapeake(), epa(), ccap_2016()
+    shapes = outlines({f["county"] for f in ches} | set(region3["counties"]) | {f["county"] for f in noaa if "county" in f})
     out = {"chesapeake": [{k: f[k] for k in ("name", "url", "bytes", "year")} | {"outline": shapes[f["county"]], "county": f["county"]} for f in ches],
            "epa_region3": [{k: region3[k] for k in ("name", "url", "bytes", "year")} | {"counties": region3["counties"],
-                                                                                         "outlines": [shapes[c] for c in region3["counties"]]}]}
+                                                                                         "outlines": [shapes[c] for c in region3["counties"]]}],
+           "ccap_2016": [{k: f[k] for k in ("name", "url", "bytes", "year")} | {"outline": shapes[f["county"]] if "county" in f else state_outline(f["state"])}
+                         for f in noaa],
+           "texas_10m": [texas()]}
     OUT.write_text(json.dumps(out, separators=(",", ":")) + "\n", encoding="utf-8")
     print(f"{OUT}: Chesapeake {len({f['county'] for f in ches})} counties, {len(ches)} files, {sum(f['bytes'] for f in ches) / 1e9:.1f} GB; "
-          f"EPA region 3 {len(region3['counties'])} counties, {region3['bytes'] / 1e9:.1f} GB")
+          f"EPA region 3 {len(region3['counties'])} counties, {region3['bytes'] / 1e9:.1f} GB; C-CAP 2016 {len(noaa)} files, "
+          f"{sum(f['bytes'] for f in noaa) / 1e9:.1f} GB")
 
 
 if __name__ == "__main__":

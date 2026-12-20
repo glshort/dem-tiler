@@ -117,6 +117,24 @@ def test_chesapeake_and_epa_region3(monkeypatch):
     assert [t.path for t in epa] == ["land_cover/epa_region3_2021/EnviroAtlas_PA_WV_VA_98_Counties_HighRes_LandCover_w_metadata.zip"]
 
 
+def test_fine_sources_by_cell(monkeypatch):
+    """Of the regional sources covering a map, the coarsest with cells at most half the map's, else the finest: Massachusetts and Connecticut
+    get C-CAP 2016 (1 m), Texas its 10 m map unless the map's cell is under 20 m and a 1 m source covers it."""
+    monkeypatch.setattr(cover_catalog.NLCD, "coarse", staticmethod(fake_coarse))
+    monkeypatch.setattr(cover_catalog.CcapRefined, "covers", lambda self, lon, lat: np.zeros(len(lon), bool))
+    boston, hartford, austin = [(np.array([x - 0.01, x + 0.01]), np.array([y - 0.01, y + 0.01]))
+                                for x, y in ((-71.06, 42.36), (-72.68, 41.76), (-97.74, 30.27))]
+    assert cover_catalog.choose("automatic", *boston, cell_m=3.0).name == "ccap_hires_2016"
+    assert cover_catalog.choose("automatic", *hartford, cell_m=3.0).name == "ccap_hires_2016"
+    assert cover_catalog.choose("automatic", *austin, cell_m=25.0).name == "texas_landcover_2021"
+    assert cover_catalog.choose("automatic", *austin, cell_m=3.0).name == "texas_landcover_2021"          # the finest there is
+    monkeypatch.setattr(cover_catalog.CcapRefined, "covers", lambda self, lon, lat: np.ones(len(lon), bool))
+    assert cover_catalog.choose("automatic", *austin, cell_m=3.0).name == "ccap_hires_2021"               # 1 m <= 1.5 m
+    assert cover_catalog.choose("automatic", *austin, cell_m=25.0).name == "texas_landcover_2021"         # 10 m <= 12.5 m: coarsest enough
+    tiles = cover_catalog.Texas10m().tiles(*austin, say=lambda *a: None)
+    assert [t.path for t in tiles] == ["land_cover/texas_landcover_2021/TX_10m_landcover_2021.zip"] and tiles[0].size > 1e9
+
+
 def test_ccap_refined_asks_only_in_its_regions(monkeypatch):
     """NOAA C-CAP's refined 1 m files: a map outside their regions never asks the server; inside, one block grid per region file."""
     from tiler.core.dem_catalog import cog

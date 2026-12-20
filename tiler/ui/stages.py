@@ -165,11 +165,11 @@ STAGES = (
            Setting("DEM_FILL_SMOOTHING", "Fill smoothing", "whole", "Filled cells only; 0 leaves streaks in large holes", "", "none", maximum=100)),
           after=("outer_border", "land_mask", "unmapped", "dem_collect"), optional=False),
     Stage("cover_collect", "Collect land cover", "Finds and downloads land cover for the map's land: Annual NLCD (30 m, L48 + Hawaii), NLCD Alaska, "
-          "NRCan (30 m, Canada), ESA WorldCover (10 m, elsewhere), Esri (10 m, on request); 1 m regional sources for maps with cells < 60 m (Iowa, "
-          "Chesapeake Bay, EPA Region 3, C-CAP). Latest year by default. Used by vegetation stages with no source set.",
+          "NRCan (30 m, Canada), ESA WorldCover (10 m, elsewhere), Esri (10 m, on request); regional sources for maps with cells < 60 m (1 m: Iowa, "
+          "Chesapeake Bay, EPA Region 3, C-CAP; 10 m: Texas). Latest year by default. Used by vegetation stages with no source set.",
           "cover_plan.json", "",
           (Setting("COVER_PROVIDER", "Provider", "cover_provider", "Automatic: national source covering the whole map (Annual NLCD, NLCD Alaska, NRCan), "
-                   "else ESA WorldCover. Cells < 60 m: first a 1 m regional source covering the whole map. Esri: only if picked"),
+                   "else ESA WorldCover. Cells < 60 m: first a regional source covering the whole map, the coarsest with cells ≤ half the map's. Esri: only if picked"),
            Setting("COVER_YEAR", "Year", "cover_year", "latest = provider's most recent. "
                    + "; ".join(f"{k}: {_years(y)}" for k, y in cover_catalog.YEARS.items()))),
           after=("outer_border", "land_mask")),
