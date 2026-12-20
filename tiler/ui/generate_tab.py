@@ -287,6 +287,17 @@ class GenerateTab(QWidget):
                     button.toggled.connect(lambda on: self._switched("HEIGHTS_FROM_LOWEST_LAND", on, "terrain"))
             line.addStretch(1)
             form.addRow("Reference altitude", line)
+            layer = p.get("LAYER_HEIGHT_ABOVE_SEA_MM") or 0.08
+            value = p.get("COAST_STEP_MM")
+            field = self.fields["COAST_STEP_MM"] = NumberField(Setting("COAST_STEP_MM", "", "number", unit="mm", maximum=10),
+                                                               value if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.24)   # defaults.toml
+            field.setMinimum(layer)
+            field.setStepType(field.StepType.DefaultStepType)
+            field.setSingleStep(layer)
+            field.setKeyboardTracking(False)                         # snapped to whole layers once typed, not on every key
+            field.setToolTip(f"Added to all land. Whole layers ({layer:g} mm), so land starts on a layer boundary.")
+            field.valueChanged.connect(lambda v, layer=layer: self._lift_set(v, layer))
+            form.addRow("Land lift above sea", field)
             for key, section, text, tip in SWITCHES:
                 value = p.get(key)
                 box = self.fields[key] = QCheckBox(text)
@@ -345,6 +356,14 @@ class GenerateTab(QWidget):
                                       "Suggestion pending DEM" + (f". × {FALLBACK_EXAG:g} until then." if auto else "."))
             self.heights_button.setVisible(bool(self.heights))
             self.heights_button.setEnabled(bool(self.heights) and self.fields["VERT_EXAG"].value() != self.heights["factor"])
+
+    def _lift_set(self, value, layer):
+        """COAST_STEP_MM, snapped to whole layers above sea."""
+        snapped = round(max(1, round(value / layer)) * layer, 4)
+        if abs(snapped - value) > 1e-6:
+            self.fields["COAST_STEP_MM"].setValue(snapped)          # comes back here with the snapped value
+            return
+        self._set("COAST_STEP_MM", snapped, "terrain")
 
     def _switched(self, key, on, section):
         if key in MARKS and self.project and not self._filling:

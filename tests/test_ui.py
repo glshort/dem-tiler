@@ -1311,6 +1311,14 @@ def test_settings_of_the_tiler(window, generate):
     assert project.get("HEIGHTS_FROM_LOWEST_LAND") is True and not sea.isChecked()
     sea.click()
     assert project.get("HEIGHTS_FROM_LOWEST_LAND") is False and not lowest.isChecked()
+    lift = tab.fields["COAST_STEP_MM"]                               # Land lift above sea: whole layers
+    assert lift.value() == pytest.approx(project.get("COAST_STEP_MM"))
+    lift.setValue(0.35)
+    assert project.get("COAST_STEP_MM") == pytest.approx(0.32) and lift.value() == pytest.approx(0.32)
+    lift.stepUp()
+    assert project.get("COAST_STEP_MM") == pytest.approx(0.4)
+    lift.setValue(0)                                                 # at least one layer
+    assert project.get("COAST_STEP_MM") == pytest.approx(0.08)
     assert not tab.fields["MOUNT_HOLE_DIAMETER_MM"].isEnabled()
     project.set("MOUNT_POINTS_PATH", "my_holes.gpkg", section="paths")
     tab._enable_colours()
