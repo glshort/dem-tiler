@@ -89,12 +89,12 @@ _OPTIONAL_STAGES = {"outer_border": ("BORDER_MARGIN_MM", "BORDER_CLOSE_GAPS_MM",
                     "ice": ("ICE_SOURCE",),
                     "water": ("WATER_SOURCE",),
                     "info": ()}                                      # its settings are all optional: the section alone switches it on
-_OPTIONAL = ("VERBOSE", "BORDER_JOIN_ISLANDS_MM", "BORDER_MIN_PART_MM2", "BORDER_SEA_MM", "BORDER_NEIGHBOURS", "BORDER_NEIGHBOURS_WHERE", "BORDER_EDITS", "LAND_SOURCE_LAYER", "LAND_SOURCE_VALUES", "LAND_SOURCE_CELLS", "LAND_WHERE", "LAND_EDITS", "UNMAPPED_SOURCE_LAYER", "UNMAPPED_WHERE", "UNMAPPED_EASE_RATIO", "UNMAPPED_EASE_MAX_M",
+_OPTIONAL = ("VERBOSE", "BORDER_JOIN_ISLANDS_MM", "BORDER_MIN_PART_MM2", "BORDER_SEA_MM", "BORDER_NEIGHBOURS", "BORDER_NEIGHBOURS_WHERE", "BORDER_EDITS", "LAND_SOURCE_LAYER", "LAND_SOURCE_VALUES", "LAND_SOURCE_CELLS", "LAND_WHERE", "LAND_BOX", "LAND_EDITS", "UNMAPPED_SOURCE_LAYER", "UNMAPPED_WHERE", "UNMAPPED_EASE_RATIO", "UNMAPPED_EASE_MAX_M",
              "UNMAPPED_EDITS", "DEM_RES_M", "COVER_YEAR", "WATER_EXTRA",
              "ALL_VEG_EDITS", "CROPS_EDITS", "FOREST_EDITS", "ICE_SOURCE_LAYER", "ICE_SOURCE_VALUES", "ICE_SOURCE_CELLS", "ICE_EDITS",
              "WATER_SOURCE_LAYER", "WATER_WHERE", "WATER_JOIN_BY", "WATER_EDITS",
              "WATER_LINES_SOURCE", "WATER_LINES_SOURCE_LAYER", "WATER_LINES_WHERE",
-             "GRID_LINES", "BOWTIE_SMALLER_SIZES", "BOWTIE_TWO_FROM_WIDTHS", "BOWTIE_TWO_INSET", "REGION", "REGION_TEMPLATE", *print_sizes.KEYS)
+             "GRID_LINES", "BOWTIE_SMALLER_SIZES", "BOWTIE_TWO_FROM_WIDTHS", "BOWTIE_TWO_INSET", "REGION", "REGION_TEMPLATE", "REGION_CODE", *print_sizes.KEYS)
 _PATH_KEYS = ("BUILD_CONFIG", "INTERIM_FOLDER", "BORDER_NEIGHBOURS", "BORDER_EDITS", "LAND_SOURCE", "LAND_EDITS", "UNMAPPED_EDITS",
               "ALL_VEG_SOURCE", "ALL_VEG_EDITS", "CROPS_SOURCE", "CROPS_EDITS", "FOREST_SOURCE", "FOREST_EDITS", "ICE_EDITS",
               "WATER_EDITS")
@@ -1132,8 +1132,10 @@ def stage_border(C, force):
     else:
         with step("Reading and dissolving the land polygons"):
             land, _ = read_union(source_path(C, "LAND_SOURCE"), crs, C["LAND_SOURCE_LAYER"], C["LAND_WHERE"])
+    land = land_box(C, land)
     if land.is_empty:
         raise SystemExit(f"there are no polygons in {C['LAND_SOURCE']}" + (" that match LAND_WHERE" if C["LAND_WHERE"] else "")
+                         + (" within LAND_BOX" if C["LAND_BOX"] else "")
                          + (" with LAND_SOURCE_VALUES" if is_raster(water_sources(C, "LAND_SOURCE", None)[0]) else ""))
     with step("Drawing the outline"):
         scale = scale_of(land)
@@ -1198,8 +1200,21 @@ LAND_VERSION = "land-mask-v2"
 
 
 def _land_where(C):
-    """In a signature only when set, so projects without it stay up to date."""
-    return {"LAND_WHERE": C["LAND_WHERE"]} if C["LAND_WHERE"] else {}
+    """LAND_WHERE and LAND_BOX, in a signature only when set, so projects without them stay up to date."""
+    return {k: C[k] for k in ("LAND_WHERE", "LAND_BOX") if C[k]}
+
+
+def land_box(C, land):
+    """The land cut to LAND_BOX ([west, south, east, north] in degrees; west below -180 or east above 180 across the date line), if set: far-off
+    parts of a country (French Guiana, the Canaries) left out, or one part picked out of a bigger feature (Guadeloupe out of France)."""
+    if not C["LAND_BOX"]:
+        return land
+    box = C["LAND_BOX"]
+    if len(box) != 4 or not box[0] < box[2] or not box[1] < box[3]:
+        raise SystemExit("config: LAND_BOX must be [west, south, east, north] in degrees")
+    ring = shapely.segmentize(shapely.box(*box), 0.1)                # edges follow the curves they become in the map's projection
+    cut = gpd.GeoSeries([ring], crs=4326).to_crs(C["CRS"]).iloc[0]
+    return polys_only(shapely.intersection(land, shapely.make_valid(cut)))
 
 
 def plan_land_mask(C, create=False):
@@ -1224,6 +1239,7 @@ def stage_land_mask(C, force):
     aoi = outer_border(C).buffer(C["LAND_CLIP_PAD_KM"] * 1000.0, join_style=2)
     with step("Reading and dissolving the land polygons"):
         land, n_src = read_source(C, "LAND_SOURCE", mask_cell(C), aoi.bounds, C["LAND_WHERE"], layer=C["LAND_SOURCE_LAYER"])
+        land = land_box(C, land)
     with step("Clipping to the outermost border"):
         clipped = [p for p in shapely.get_parts(polys_only(shapely.difference(land, aoi))) if not p.is_empty]
         land = polys_only(shapely.intersection(land, aoi))

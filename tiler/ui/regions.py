@@ -7,10 +7,11 @@ from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
-from tiler.ui import greenland, svalbard, us_states
+from tiler.ui import countries, greenland, svalbard, us_states
 
 ROOT = Path(__file__).resolve().parents[2]
 US_STATES = "US states"
+COUNTRIES = countries.NAME
 WORLD = "World"
 
 
@@ -23,8 +24,12 @@ class Recipe:
 
 @cache
 def recipes():
-    return (Recipe(US_STATES, frozenset(f"US-{s}" for s in us_states.names()), True),
-            *(Recipe(r.NAME, frozenset(r.CODES), False) for r in (greenland, svalbard)))
+    """Recipes for one place each come first; the basic one for countries last, for the countries none of the others makes (a country tuned
+    later gets a module of its own, listed before it)."""
+    own = (Recipe(US_STATES, frozenset(f"US-{s}" for s in us_states.names()), True),
+           *(Recipe(r.NAME, frozenset(r.CODES), False) for r in (greenland, svalbard)))
+    taken = frozenset().union(*(r.codes for r in own))
+    return (*own, Recipe(COUNTRIES, frozenset(countries.codes()) - taken, False))
 
 
 def recipe_of(code):

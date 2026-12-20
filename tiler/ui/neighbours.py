@@ -3,9 +3,9 @@
 import re
 
 from tiler.core.sources import shared_folder
-from tiler.ui import greenland, svalbard, us_states
+from tiler.ui import countries, greenland, svalbard, us_states
 
-TEMPLATES = {r.NAME: r for r in (us_states, greenland, svalbard)}     # each has neighbours(project) -> [(path, filter, SOURCES.md entry or None)]
+TEMPLATES = {r.NAME: r for r in (us_states, greenland, svalbard, countries)}    # each has neighbours(project) -> [(path, filter, SOURCES.md entry or None)]
 
 
 def fill_unmapped(project):

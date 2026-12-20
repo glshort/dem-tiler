@@ -36,6 +36,7 @@ LAND_SOURCE = ""                   # land polygons (a coastline file), or a rast
 # LAND_SOURCE_CELLS = [90, 30, 15] # only with {cell} in LAND_SOURCE (e.g. ".../{cell}m/"): the sizes it comes in (m); the coarsest fine enough is used
 # LAND_SOURCE_LAYER = ""           # layer name inside a multi-layer gpkg; omit = first layer
 # LAND_WHERE = ""                  # SQL filter on the attributes, e.g. "STUSPS = 'IA'" for one state of a national file; omit = every feature
+# LAND_BOX = [-5.5, 41.0, 10.0, 51.5]  # only the land within this box (west, south, east, north; degrees): far-off parts left out; omit = all
 LAND_MIN_ISLAND_KM2 = 0.0          # drop land polygons smaller than this (km2); 0 = keep all
 LAND_FILL_HOLES_KM2 = 0.0          # fill holes (lagoons, lakes cut out of the coastline) smaller than this (km2); 0 = keep all holes
 LAND_CLIP_PAD_KM = 20.0            # clip to the outermost border grown by this much (the tiler never looks further out)

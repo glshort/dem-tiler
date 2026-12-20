@@ -1,0 +1,1599 @@
+{
+"about": "made by tools/make_countries.py from GISCO CNTR_RG_01M_2024_4326.gpkg and configs/world_regions.json",
+"countries": {
+"AL": {
+"n": "Albania",
+"where": "CNTR_ID = 'AL'",
+"crs": 32634,
+"km": [
+151.8,
+335.3
+],
+"km2": 28778,
+"coast": true,
+"ids": [
+"AL"
+]
+},
+"AD": {
+"n": "Andorra",
+"where": "CNTR_ID = 'AD'",
+"crs": 32631,
+"km": [
+30.6,
+25.1
+],
+"km2": 466,
+"coast": false,
+"ids": [
+"AD"
+]
+},
+"AT": {
+"n": "Austria",
+"where": "CNTR_ID = 'AT'",
+"crs": "+proj=aea +lat_1=46.81 +lat_2=48.58 +lat_0=47.70 +lon_0=13.35 +datum=WGS84 +units=m +no_defs",
+"km": [
+573.1,
+295.0
+],
+"km2": 83943,
+"coast": false,
+"ids": [
+"AT"
+]
+},
+"BY": {
+"n": "Belarus",
+"where": "CNTR_ID = 'BY'",
+"crs": "+proj=aea +lat_1=52.08 +lat_2=55.35 +lat_0=53.72 +lon_0=27.96 +datum=WGS84 +units=m +no_defs",
+"km": [
+643.2,
+543.2
+],
+"km2": 207418,
+"coast": false,
+"ids": [
+"BY"
+]
+},
+"BE": {
+"n": "Belgium",
+"where": "CNTR_ID = 'BE'",
+"crs": 32631,
+"km": [
+274.2,
+221.8
+],
+"km2": 30650,
+"coast": true,
+"ids": [
+"BE"
+]
+},
+"BA": {
+"n": "Bosnia and Herzegovina",
+"where": "CNTR_ID = 'BA'",
+"crs": 32633,
+"km": [
+312.7,
+298.0
+],
+"km2": 51239,
+"coast": false,
+"ids": [
+"BA"
+]
+},
+"BG": {
+"n": "Bulgaria",
+"where": "CNTR_ID = 'BG'",
+"crs": "+proj=aea +lat_1=41.73 +lat_2=43.72 +lat_0=42.73 +lon_0=25.48 +datum=WGS84 +units=m +no_defs",
+"km": [
+509.8,
+334.8
+],
+"km2": 110997,
+"coast": true,
+"ids": [
+"BG"
+]
+},
+"HR": {
+"n": "Croatia",
+"where": "CNTR_ID = 'HR'",
+"crs": 32633,
+"km": [
+467.2,
+462.6
+],
+"km2": 56493,
+"coast": true,
+"ids": [
+"HR"
+]
+},
+"CZ": {
+"n": "Czechia",
+"where": "CNTR_ID = 'CZ'",
+"crs": "+proj=aea +lat_1=48.97 +lat_2=50.64 +lat_0=49.80 +lon_0=15.48 +datum=WGS84 +units=m +no_defs",
+"km": [
+485.9,
+278.4
+],
+"km2": 78873,
+"coast": false,
+"ids": [
+"CZ"
+]
+},
+"DK": {
+"n": "Denmark",
+"where": "CNTR_ID = 'DK'",
+"crs": "+proj=aea +lat_1=55.09 +lat_2=57.22 +lat_0=56.16 +lon_0=11.64 +datum=WGS84 +units=m +no_defs",
+"km": [
+450.2,
+355.5
+],
+"km2": 43197,
+"coast": true,
+"ids": [
+"DK"
+]
+},
+"EE": {
+"n": "Estonia",
+"where": "CNTR_ID = 'EE'",
+"crs": "+proj=aea +lat_1=57.87 +lat_2=59.32 +lat_0=58.60 +lon_0=24.99 +datum=WGS84 +units=m +no_defs",
+"km": [
+371.5,
+241.2
+],
+"km2": 45342,
+"coast": true,
+"ids": [
+"EE"
+]
+},
+"FO": {
+"n": "Faroe Islands",
+"where": "CNTR_ID = 'FO'",
+"crs": 32629,
+"km": [
+73.5,
+117.7
+],
+"km2": 1402,
+"coast": true,
+"ids": [
+"FO"
+]
+},
+"FI": {
+"n": "Finland",
+"where": "CNTR_ID = 'FI'",
+"crs": "+proj=aea +lat_1=61.47 +lat_2=68.37 +lat_0=64.92 +lon_0=25.42 +datum=WGS84 +units=m +no_defs",
+"km": [
+653.3,
+1152.3
+],
+"km2": 337974,
+"coast": true,
+"ids": [
+"FI"
+]
+},
+"FR": {
+"n": "France",
+"where": "CNTR_ID = 'FR'",
+"box": [
+-5.158,
+41.314,
+9.579,
+51.109
+],
+"crs": "+proj=aea +lat_1=42.96 +lat_2=49.46 +lat_0=46.21 +lon_0=2.21 +datum=WGS84 +units=m +no_defs",
+"km": [
+1149.3,
+1058.6
+],
+"km2": 548935,
+"coast": true,
+"ids": [
+"FR"
+]
+},
+"DE": {
+"n": "Germany",
+"where": "CNTR_ID = 'DE'",
+"crs": "+proj=aea +lat_1=48.57 +lat_2=53.76 +lat_0=51.16 +lon_0=10.45 +datum=WGS84 +units=m +no_defs",
+"km": [
+640.6,
+868.3
+],
+"km2": 357506,
+"coast": true,
+"ids": [
+"DE"
+]
+},
+"GI": {
+"n": "Gibraltar",
+"where": "CNTR_ID = 'GI'",
+"crs": 32630,
+"km": [
+1.8,
+4.8
+],
+"km2": 6,
+"coast": true,
+"ids": [
+"GI"
+]
+},
+"GR": {
+"n": "Greece",
+"where": "CNTR_ID = 'EL'",
+"crs": "+proj=aea +lat_1=35.96 +lat_2=40.59 +lat_0=38.28 +lon_0=24.51 +datum=WGS84 +units=m +no_defs",
+"km": [
+901.1,
+772.3
+],
+"km2": 132032,
+"coast": true,
+"ids": [
+"EL"
+]
+},
+"GG": {
+"n": "Guernsey",
+"where": "CNTR_ID = 'GG'",
+"crs": 32630,
+"km": [
+36.9,
+36.1
+],
+"km2": 81,
+"coast": true,
+"ids": [
+"GG"
+]
+},
+"HU": {
+"n": "Hungary",
+"where": "CNTR_ID = 'HU'",
+"crs": "+proj=aea +lat_1=46.21 +lat_2=48.11 +lat_0=47.16 +lon_0=19.51 +datum=WGS84 +units=m +no_defs",
+"km": [
+511.7,
+317.7
+],
+"km2": 93012,
+"coast": false,
+"ids": [
+"HU"
+]
+},
+"IS": {
+"n": "Iceland",
+"where": "CNTR_ID = 'IS'",
+"crs": "+proj=aea +lat_1=63.84 +lat_2=66.02 +lat_0=64.93 +lon_0=-19.01 +datum=WGS84 +units=m +no_defs",
+"km": [
+513.6,
+363.9
+],
+"km2": 102701,
+"coast": true,
+"ids": [
+"IS"
+]
+},
+"IE": {
+"n": "Ireland",
+"where": "CNTR_ID = 'IE'",
+"crs": 32629,
+"km": [
+315.3,
+447.7
+],
+"km2": 69904,
+"coast": true,
+"ids": [
+"IE"
+]
+},
+"IM": {
+"n": "Isle of Man",
+"where": "CNTR_ID = 'IM'",
+"crs": 32630,
+"km": [
+34.4,
+40.6
+],
+"km2": 572,
+"coast": true,
+"ids": [
+"IM"
+]
+},
+"IT": {
+"n": "Italy",
+"where": "CNTR_ID = 'IT'",
+"crs": "+proj=aea +lat_1=37.43 +lat_2=45.16 +lat_0=41.29 +lon_0=12.57 +datum=WGS84 +units=m +no_defs",
+"km": [
+973.2,
+1288.8
+],
+"km2": 300646,
+"coast": true,
+"ids": [
+"IT"
+]
+},
+"JE": {
+"n": "Jersey",
+"where": "CNTR_ID = 'JE'",
+"crs": 32630,
+"km": [
+17.2,
+10.7
+],
+"km2": 121,
+"coast": true,
+"ids": [
+"JE"
+]
+},
+"LV": {
+"n": "Latvia",
+"where": "CNTR_ID = 'LV'",
+"crs": "+proj=aea +lat_1=56.08 +lat_2=57.68 +lat_0=56.88 +lon_0=24.61 +datum=WGS84 +units=m +no_defs",
+"km": [
+449.8,
+266.6
+],
+"km2": 64592,
+"coast": true,
+"ids": [
+"LV"
+]
+},
+"LI": {
+"n": "Liechtenstein",
+"where": "CNTR_ID = 'LI'",
+"crs": 32632,
+"km": [
+12.3,
+24.6
+],
+"km2": 160,
+"coast": false,
+"ids": [
+"LI"
+]
+},
+"LT": {
+"n": "Lithuania",
+"where": "CNTR_ID = 'LT'",
+"crs": 32634,
+"km": [
+373.2,
+286.9
+],
+"km2": 64911,
+"coast": true,
+"ids": [
+"LT"
+]
+},
+"LU": {
+"n": "Luxembourg",
+"where": "CNTR_ID = 'LU'",
+"crs": 32632,
+"km": [
+56.6,
+81.7
+],
+"km2": 2596,
+"coast": false,
+"ids": [
+"LU"
+]
+},
+"MT": {
+"n": "Malta",
+"where": "CNTR_ID = 'MT'",
+"crs": 32633,
+"km": [
+34.9,
+30.7
+],
+"km2": 314,
+"coast": true,
+"ids": [
+"MT"
+]
+},
+"MD": {
+"n": "Moldova",
+"where": "CNTR_ID = 'MD'",
+"crs": 32635,
+"km": [
+271.3,
+335.5
+],
+"km2": 33840,
+"coast": false,
+"ids": [
+"MD"
+]
+},
+"MC": {
+"n": "Monaco",
+"where": "CNTR_ID = 'MC'",
+"crs": 32632,
+"km": [
+2.4,
+2.9
+],
+"km2": 2,
+"coast": true,
+"ids": [
+"MC"
+]
+},
+"ME": {
+"n": "Montenegro",
+"where": "CNTR_ID = 'ME'",
+"crs": 32634,
+"km": [
+157.9,
+190.7
+],
+"km2": 13874,
+"coast": true,
+"ids": [
+"ME"
+]
+},
+"NL": {
+"n": "Netherlands",
+"where": "CNTR_ID = 'NL'",
+"crs": 32631,
+"km": [
+257.8,
+313.5
+],
+"km2": 37400,
+"coast": true,
+"ids": [
+"NL"
+]
+},
+"MK": {
+"n": "North Macedonia",
+"where": "CNTR_ID = 'MK'",
+"crs": 32634,
+"km": [
+214.7,
+169.3
+],
+"km2": 25420,
+"coast": false,
+"ids": [
+"MK"
+]
+},
+"NO": {
+"n": "Norway",
+"where": "CNTR_ID = 'NO'",
+"crs": "+proj=aea +lat_1=60.16 +lat_2=68.98 +lat_0=64.57 +lon_0=17.84 +datum=WGS84 +units=m +no_defs",
+"km": [
+1244.0,
+1447.6
+],
+"km2": 323264,
+"coast": true,
+"ids": [
+"NO"
+]
+},
+"PL": {
+"n": "Poland",
+"where": "CNTR_ID = 'PL'",
+"crs": "+proj=aea +lat_1=49.97 +lat_2=53.86 +lat_0=51.92 +lon_0=19.13 +datum=WGS84 +units=m +no_defs",
+"km": [
+689.6,
+642.4
+],
+"km2": 311951,
+"coast": true,
+"ids": [
+"PL"
+]
+},
+"PT": {
+"n": "Portugal",
+"where": "CNTR_ID = 'PT'",
+"box": [
+-9.538,
+36.943,
+-6.169,
+42.174
+],
+"crs": 32629,
+"km": [
+278.9,
+575.9
+],
+"km2": 88731,
+"coast": true,
+"ids": [
+"PT"
+]
+},
+"RO": {
+"n": "Romania",
+"where": "CNTR_ID = 'RO'",
+"crs": "+proj=aea +lat_1=44.39 +lat_2=47.49 +lat_0=45.94 +lon_0=24.98 +datum=WGS84 +units=m +no_defs",
+"km": [
+735.0,
+517.5
+],
+"km2": 238368,
+"coast": true,
+"ids": [
+"RO"
+]
+},
+"RU": {
+"n": "Russia",
+"where": "CNTR_ID = 'RU'",
+"crs": "+proj=laea +lat_0=61.52 +lon_0=105.32 +datum=WGS84 +units=m +no_defs",
+"km": [
+7952.6,
+4473.3
+],
+"km2": 16933941,
+"coast": true,
+"ids": [
+"RU"
+]
+},
+"SM": {
+"n": "San Marino",
+"where": "CNTR_ID = 'SM'",
+"crs": 32633,
+"km": [
+9.0,
+10.7
+],
+"km2": 61,
+"coast": false,
+"ids": [
+"SM"
+]
+},
+"RS": {
+"n": "Serbia",
+"where": "CNTR_ID = 'RS'",
+"crs": 32634,
+"km": [
+330.2,
+481.8
+],
+"km2": 88330,
+"coast": false,
+"ids": [
+"RS"
+]
+},
+"SK": {
+"n": "Slovakia",
+"where": "CNTR_ID = 'SK'",
+"crs": 32634,
+"km": [
+422.8,
+206.8
+],
+"km2": 49012,
+"coast": false,
+"ids": [
+"SK"
+]
+},
+"SI": {
+"n": "Slovenia",
+"where": "CNTR_ID = 'SI'",
+"crs": 32633,
+"km": [
+247.7,
+162.3
+],
+"km2": 20259,
+"coast": true,
+"ids": [
+"SI"
+]
+},
+"ES": {
+"n": "Spain",
+"where": "CNTR_ID = 'ES'",
+"box": [
+-9.318,
+35.157,
+4.34,
+43.809
+],
+"crs": "+proj=aea +lat_1=36.61 +lat_2=42.35 +lat_0=39.48 +lon_0=-2.49 +datum=WGS84 +units=m +no_defs",
+"km": [
+1136.8,
+968.5
+],
+"km2": 498553,
+"coast": true,
+"ids": [
+"ES"
+]
+},
+"SJ": {
+"n": "Svalbard and Jan Mayen",
+"where": "CNTR_ID = 'SJ'",
+"box": [
+10.453,
+74.318,
+33.529,
+80.847
+],
+"crs": "+proj=laea +lat_0=77.58 +lon_0=21.99 +datum=WGS84 +units=m +no_defs",
+"km": [
+465.1,
+722.5
+],
+"km2": 60730,
+"coast": true,
+"ids": [
+"SJ"
+]
+},
+"SE": {
+"n": "Sweden",
+"where": "CNTR_ID = 'SE'",
+"crs": "+proj=aea +lat_1=57.62 +lat_2=66.77 +lat_0=62.20 +lon_0=17.56 +datum=WGS84 +units=m +no_defs",
+"km": [
+682.0,
+1524.6
+],
+"km2": 449639,
+"coast": true,
+"ids": [
+"SE"
+]
+},
+"CH": {
+"n": "Switzerland",
+"where": "CNTR_ID = 'CH'",
+"crs": 32632,
+"km": [
+349.4,
+221.1
+],
+"km2": 41264,
+"coast": false,
+"ids": [
+"CH"
+]
+},
+"UA": {
+"n": "Ukraine",
+"where": "CNTR_ID = 'UA'",
+"crs": "+proj=aea +lat_1=45.72 +lat_2=51.05 +lat_0=48.38 +lon_0=31.18 +datum=WGS84 +units=m +no_defs",
+"km": [
+1323.1,
+887.1
+],
+"km2": 598443,
+"coast": true,
+"ids": [
+"UA"
+]
+},
+"GB": {
+"n": "United Kingdom",
+"where": "CNTR_ID = 'UK'",
+"crs": "+proj=aea +lat_1=51.70 +lat_2=59.01 +lat_0=55.36 +lon_0=-3.44 +datum=WGS84 +units=m +no_defs",
+"km": [
+661.6,
+1220.6
+],
+"km2": 244668,
+"coast": true,
+"ids": [
+"UK"
+]
+},
+"VA": {
+"n": "Vatican City",
+"where": "CNTR_ID = 'VA'",
+"crs": 32633,
+"km": [
+1.1,
+0.7
+],
+"km2": 0,
+"coast": false,
+"ids": [
+"VA"
+]
+},
+"AX": {
+"n": "Åland Islands",
+"where": "CNTR_ID = 'FI'",
+"box": [
+19.2,
+59.6,
+21.15,
+60.6
+],
+"crs": 32634,
+"km": [
+104.6,
+94.1
+],
+"km2": 1462,
+"coast": true,
+"ids": [
+"FI"
+],
+"of": "FI"
+},
+"AI": {
+"n": "Anguilla",
+"where": "CNTR_ID = 'AI'",
+"crs": 32620,
+"km": [
+52.9,
+47.5
+],
+"km2": 78,
+"coast": true,
+"ids": [
+"AI"
+]
+},
+"AG": {
+"n": "Antigua and Barbuda",
+"where": "CNTR_ID = 'AG'",
+"crs": 32620,
+"km": [
+73.2,
+88.3
+],
+"km2": 450,
+"coast": true,
+"ids": [
+"AG"
+]
+},
+"AW": {
+"n": "Aruba",
+"where": "CNTR_ID = 'AW'",
+"crs": 32619,
+"km": [
+21.4,
+23.3
+],
+"km2": 179,
+"coast": true,
+"ids": [
+"AW"
+]
+},
+"BS": {
+"n": "Bahamas",
+"where": "CNTR_ID = 'BS'",
+"crs": "+proj=aea +lat_1=21.97 +lat_2=26.20 +lat_0=24.09 +lon_0=-76.55 +datum=WGS84 +units=m +no_defs",
+"km": [
+786.9,
+701.4
+],
+"km2": 12143,
+"coast": true,
+"ids": [
+"BS"
+]
+},
+"BB": {
+"n": "Barbados",
+"where": "CNTR_ID = 'BB'",
+"crs": 32621,
+"km": [
+24.7,
+32.0
+],
+"km2": 435,
+"coast": true,
+"ids": [
+"BB"
+]
+},
+"BZ": {
+"n": "Belize",
+"where": "CNTR_ID IN ('BZ', 'XXT', 'XXW')",
+"crs": 32616,
+"km": [
+186.4,
+288.1
+],
+"km2": 22061,
+"coast": true,
+"ids": [
+"BZ",
+"XXT",
+"XXW"
+]
+},
+"BM": {
+"n": "Bermuda",
+"where": "CNTR_ID = 'BM'",
+"crs": 32620,
+"km": [
+22.5,
+15.3
+],
+"km2": 60,
+"coast": true,
+"ids": [
+"BM"
+]
+},
+"BQ": {
+"n": "Bonaire, Sint Eustatius and Saba",
+"where": "CNTR_ID = 'BQ'",
+"box": [
+-68.676,
+11.973,
+-68.176,
+12.332
+],
+"crs": 32619,
+"km": [
+50.0,
+35.3
+],
+"km2": 280,
+"coast": true,
+"ids": [
+"BQ"
+]
+},
+"CA": {
+"n": "Canada",
+"where": "CNTR_ID = 'CA'",
+"crs": "+proj=laea +lat_0=62.41 +lon_0=-96.82 +datum=WGS84 +units=m +no_defs",
+"km": [
+5412.3,
+4560.3
+],
+"km2": 9967856,
+"coast": true,
+"ids": [
+"CA"
+]
+},
+"KY": {
+"n": "Cayman Islands",
+"where": "CNTR_ID = 'KY'",
+"crs": 32617,
+"km": [
+177.8,
+55.0
+],
+"km2": 265,
+"coast": true,
+"ids": [
+"KY"
+]
+},
+"CR": {
+"n": "Costa Rica",
+"where": "CNTR_ID = 'CR'",
+"box": [
+-85.97,
+8.021,
+-82.532,
+11.239
+],
+"crs": 32616,
+"km": [
+373.8,
+349.5
+],
+"km2": 51255,
+"coast": true,
+"ids": [
+"CR"
+]
+},
+"CU": {
+"n": "Cuba",
+"where": "CNTR_ID = 'CU'",
+"crs": "+proj=aea +lat_1=20.40 +lat_2=22.70 +lat_0=21.55 +lon_0=-79.54 +datum=WGS84 +units=m +no_defs",
+"km": [
+1123.9,
+381.2
+],
+"km2": 110543,
+"coast": true,
+"ids": [
+"CU"
+]
+},
+"CW": {
+"n": "Curaçao",
+"where": "CNTR_ID = 'CW'",
+"crs": 32619,
+"km": [
+45.6,
+39.1
+],
+"km2": 432,
+"coast": true,
+"ids": [
+"CW"
+]
+},
+"DM": {
+"n": "Dominica",
+"where": "CNTR_ID = 'DM'",
+"crs": 32620,
+"km": [
+25.7,
+47.6
+],
+"km2": 752,
+"coast": true,
+"ids": [
+"DM"
+]
+},
+"DO": {
+"n": "Dominican Republic",
+"where": "CNTR_ID = 'DO'",
+"crs": 32619,
+"km": [
+388.8,
+271.5
+],
+"km2": 48189,
+"coast": true,
+"ids": [
+"DO"
+]
+},
+"SV": {
+"n": "El Salvador",
+"where": "CNTR_ID = 'SV'",
+"crs": 32616,
+"km": [
+264.9,
+144.3
+],
+"km2": 20758,
+"coast": true,
+"ids": [
+"SV"
+]
+},
+"GD": {
+"n": "Grenada",
+"where": "CNTR_ID = 'GD'",
+"crs": 32620,
+"km": [
+45.2,
+59.5
+],
+"km2": 354,
+"coast": true,
+"ids": [
+"GD"
+]
+},
+"GP": {
+"n": "Guadeloupe",
+"where": "CNTR_ID = 'FR'",
+"box": [
+-61.9,
+15.8,
+-60.9,
+16.6
+],
+"crs": 32620,
+"km": [
+86.1,
+75.1
+],
+"km2": 1635,
+"coast": true,
+"ids": [
+"FR"
+],
+"of": "FR"
+},
+"GT": {
+"n": "Guatemala",
+"where": "CNTR_ID = 'GT'",
+"crs": 32615,
+"km": [
+428.7,
+453.0
+],
+"km2": 109074,
+"coast": true,
+"ids": [
+"GT"
+]
+},
+"HT": {
+"n": "Haiti",
+"where": "CNTR_ID = 'HT'",
+"crs": 32618,
+"km": [
+299.4,
+229.8
+],
+"km2": 26972,
+"coast": true,
+"ids": [
+"HT"
+]
+},
+"HN": {
+"n": "Honduras",
+"where": "CNTR_ID = 'HN'",
+"crs": "+proj=aea +lat_1=13.72 +lat_2=16.68 +lat_0=15.20 +lon_0=-86.17 +datum=WGS84 +units=m +no_defs",
+"km": [
+685.0,
+492.1
+],
+"km2": 112085,
+"coast": true,
+"ids": [
+"HN"
+]
+},
+"JM": {
+"n": "Jamaica",
+"where": "CNTR_ID = 'JM'",
+"crs": 32618,
+"km": [
+253.2,
+170.4
+],
+"km2": 10983,
+"coast": true,
+"ids": [
+"JM"
+]
+},
+"MQ": {
+"n": "Martinique",
+"where": "CNTR_ID = 'FR'",
+"box": [
+-61.3,
+14.3,
+-60.7,
+14.95
+],
+"crs": 32620,
+"km": [
+45.4,
+54.0
+],
+"km2": 1108,
+"coast": true,
+"ids": [
+"FR"
+],
+"of": "FR"
+},
+"MX": {
+"n": "Mexico",
+"where": "CNTR_ID = 'MX'",
+"crs": "+proj=aea +lat_1=17.56 +lat_2=29.69 +lat_0=23.62 +lon_0=-102.54 +datum=WGS84 +units=m +no_defs",
+"km": [
+3174.6,
+2026.8
+],
+"km2": 1952347,
+"coast": true,
+"ids": [
+"MX"
+]
+},
+"MS": {
+"n": "Montserrat",
+"where": "CNTR_ID = 'MS'",
+"crs": 32620,
+"km": [
+10.2,
+16.4
+],
+"km2": 103,
+"coast": true,
+"ids": [
+"MS"
+]
+},
+"NI": {
+"n": "Nicaragua",
+"where": "CNTR_ID = 'NI'",
+"crs": 32616,
+"km": [
+534.7,
+479.1
+],
+"km2": 128580,
+"coast": true,
+"ids": [
+"NI"
+]
+},
+"PA": {
+"n": "Panama",
+"where": "CNTR_ID = 'PA'",
+"crs": 32617,
+"km": [
+649.4,
+270.5
+],
+"km2": 75229,
+"coast": true,
+"ids": [
+"PA"
+]
+},
+"PR": {
+"n": "Puerto Rico",
+"where": "CNTR_ID = 'PR'",
+"crs": 32619,
+"km": [
+288.7,
+68.4
+],
+"km2": 8960,
+"coast": true,
+"ids": [
+"PR"
+]
+},
+"BL": {
+"n": "Saint Barthélemy",
+"where": "CNTR_ID = 'BL'",
+"crs": 32620,
+"km": [
+12.6,
+8.9
+],
+"km2": 20,
+"coast": true,
+"ids": [
+"BL"
+]
+},
+"KN": {
+"n": "Saint Kitts and Nevis",
+"where": "CNTR_ID = 'KN'",
+"crs": 32620,
+"km": [
+34.4,
+35.5
+],
+"km2": 261,
+"coast": true,
+"ids": [
+"KN"
+]
+},
+"LC": {
+"n": "Saint Lucia",
+"where": "CNTR_ID = 'LC'",
+"crs": 32620,
+"km": [
+22.0,
+44.1
+],
+"km2": 604,
+"coast": true,
+"ids": [
+"LC"
+]
+},
+"MF": {
+"n": "Saint Martin (French part)",
+"where": "CNTR_ID = 'FR'",
+"box": [
+-63.2,
+18.0,
+-62.9,
+18.2
+],
+"crs": 32620,
+"km": [
+18.8,
+8.6
+],
+"km2": 49,
+"coast": true,
+"ids": [
+"FR"
+],
+"of": "FR"
+},
+"PM": {
+"n": "Saint Pierre and Miquelon",
+"where": "CNTR_ID = 'PM'",
+"crs": 32621,
+"km": [
+21.3,
+43.1
+],
+"km2": 219,
+"coast": true,
+"ids": [
+"PM"
+]
+},
+"VC": {
+"n": "Saint Vincent and the Grenadines",
+"where": "CNTR_ID = 'VC'",
+"crs": 32620,
+"km": [
+37.0,
+93.8
+],
+"km2": 391,
+"coast": true,
+"ids": [
+"VC"
+]
+},
+"SX": {
+"n": "Sint Maarten (Dutch part)",
+"where": "CNTR_ID = 'SX'",
+"crs": 32620,
+"km": [
+13.1,
+6.3
+],
+"km2": 35,
+"coast": true,
+"ids": [
+"SX"
+]
+},
+"GS": {
+"n": "South Georgia and the South Sandwich Islands",
+"where": "CNTR_ID = 'GS'",
+"box": [
+-42.046,
+-54.947,
+-35.752,
+-53.526
+],
+"crs": "+proj=aea +lat_1=-54.70 +lat_2=-53.78 +lat_0=-54.24 +lon_0=-38.90 +datum=WGS84 +units=m +no_defs",
+"km": [
+408.2,
+152.6
+],
+"km2": 3477,
+"coast": true,
+"ids": [
+"GS"
+]
+},
+"TT": {
+"n": "Trinidad and Tobago",
+"where": "CNTR_ID = 'TT'",
+"crs": 32620,
+"km": [
+165.8,
+146.4
+],
+"km2": 5146,
+"coast": true,
+"ids": [
+"TT"
+]
+},
+"TC": {
+"n": "Turks and Caicos Islands",
+"where": "CNTR_ID = 'TC'",
+"crs": 32619,
+"km": [
+144.2,
+87.8
+],
+"km2": 931,
+"coast": true,
+"ids": [
+"TC"
+]
+},
+"US": {
+"n": "United States",
+"where": "CNTR_ID = 'US'",
+"box": [
+-124.781,
+24.422,
+-66.939,
+49.404
+],
+"crs": "+proj=aea +lat_1=28.60 +lat_2=45.23 +lat_0=36.91 +lon_0=-95.86 +datum=WGS84 +units=m +no_defs",
+"km": [
+4616.6,
+2913.8
+],
+"km2": 7960668,
+"coast": true,
+"ids": [
+"US"
+]
+},
+"VG": {
+"n": "Virgin Islands, British",
+"where": "CNTR_ID = 'VG'",
+"crs": 32620,
+"km": [
+61.4,
+48.5
+],
+"km2": 154,
+"coast": true,
+"ids": [
+"VG"
+]
+},
+"VI": {
+"n": "Virgin Islands, U.S.",
+"where": "CNTR_ID = 'VI'",
+"crs": 32620,
+"km": [
+54.3,
+81.6
+],
+"km2": 351,
+"coast": true,
+"ids": [
+"VI"
+]
+},
+"AR": {
+"n": "Argentina",
+"where": "CNTR_ID = 'AR'",
+"crs": "+proj=aea +lat_1=-49.51 +lat_2=-27.33 +lat_0=-38.42 +lon_0=-63.60 +datum=WGS84 +units=m +no_defs",
+"km": [
+1715.5,
+3709.5
+],
+"km2": 2778486,
+"coast": true,
+"ids": [
+"AR"
+]
+},
+"BO": {
+"n": "Bolivia",
+"where": "CNTR_ID = 'BO'",
+"crs": "+proj=aea +lat_1=-20.69 +lat_2=-11.88 +lat_0=-16.28 +lon_0=-63.55 +datum=WGS84 +units=m +no_defs",
+"km": [
+1302.0,
+1467.9
+],
+"km2": 1083682,
+"coast": false,
+"ids": [
+"BO"
+]
+},
+"BR": {
+"n": "Brazil",
+"where": "CNTR_ID = 'BR'",
+"box": [
+-74.003,
+-33.771,
+-32.361,
+5.289
+],
+"crs": "+proj=laea +lat_0=-14.24 +lon_0=-53.18 +datum=WGS84 +units=m +no_defs",
+"km": [
+4591.7,
+4290.0
+],
+"km2": 8482182,
+"coast": true,
+"ids": [
+"BR"
+]
+},
+"CL": {
+"n": "Chile",
+"where": "CNTR_ID = 'CL'",
+"box": [
+-75.745,
+-56.549,
+-66.399,
+-17.478
+],
+"crs": "+proj=aea +lat_1=-50.02 +lat_2=-24.00 +lat_0=-37.01 +lon_0=-71.07 +datum=WGS84 +units=m +no_defs",
+"km": [
+764.3,
+4359.5
+],
+"km2": 752205,
+"coast": true,
+"ids": [
+"CL"
+]
+},
+"CO": {
+"n": "Colombia",
+"where": "CNTR_ID = 'CO'",
+"box": [
+-81.636,
+-4.252,
+-66.831,
+12.478
+],
+"crs": "+proj=laea +lat_0=4.11 +lon_0=-74.23 +datum=WGS84 +units=m +no_defs",
+"km": [
+1640.5,
+1844.0
+],
+"km2": 1138116,
+"coast": true,
+"ids": [
+"CO"
+]
+},
+"EC": {
+"n": "Ecuador",
+"where": "CNTR_ID = 'EC'",
+"box": [
+-81.105,
+-5.033,
+-75.175,
+1.472
+],
+"crs": 32717,
+"km": [
+656.5,
+715.0
+],
+"km2": 248606,
+"coast": true,
+"ids": [
+"EC"
+]
+},
+"FK": {
+"n": "Falkland Islands (Malvinas)",
+"where": "CNTR_ID = 'FK'",
+"crs": 32721,
+"km": [
+261.4,
+206.4
+],
+"km2": 12053,
+"coast": true,
+"ids": [
+"FK"
+]
+},
+"GF": {
+"n": "French Guiana",
+"where": "CNTR_ID = 'FR'",
+"box": [
+-54.7,
+2.0,
+-51.5,
+6.0
+],
+"crs": 32622,
+"km": [
+331.5,
+402.3
+],
+"km2": 83829,
+"coast": true,
+"ids": [
+"FR"
+],
+"of": "FR"
+},
+"GY": {
+"n": "Guyana",
+"where": "CNTR_ID IN ('GY', 'XXY')",
+"crs": 32621,
+"km": [
+547.1,
+814.8
+],
+"km2": 211163,
+"coast": true,
+"ids": [
+"GY",
+"XXY"
+]
+},
+"PY": {
+"n": "Paraguay",
+"where": "CNTR_ID = 'PY'",
+"crs": "+proj=aea +lat_1=-26.22 +lat_2=-20.67 +lat_0=-23.45 +lon_0=-58.45 +datum=WGS84 +units=m +no_defs",
+"km": [
+856.3,
+922.3
+],
+"km2": 399956,
+"coast": false,
+"ids": [
+"PY"
+]
+},
+"PE": {
+"n": "Peru",
+"where": "CNTR_ID = 'PE'",
+"crs": "+proj=aea +lat_1=-15.30 +lat_2=-3.09 +lat_0=-9.19 +lon_0=-74.99 +datum=WGS84 +units=m +no_defs",
+"km": [
+1387.4,
+2031.4
+],
+"km2": 1292448,
+"coast": true,
+"ids": [
+"PE"
+]
+},
+"SR": {
+"n": "Suriname",
+"where": "CNTR_ID = 'SR'",
+"crs": 32621,
+"km": [
+454.1,
+461.7
+],
+"km2": 145596,
+"coast": true,
+"ids": [
+"SR"
+]
+},
+"UY": {
+"n": "Uruguay",
+"where": "CNTR_ID = 'UY'",
+"crs": 32721,
+"km": [
+501.4,
+550.2
+],
+"km2": 177507,
+"coast": true,
+"ids": [
+"UY"
+]
+},
+"VE": {
+"n": "Venezuela",
+"where": "CNTR_ID = 'VE'",
+"crs": "+proj=aea +lat_1=3.15 +lat_2=13.17 +lat_0=8.16 +lon_0=-66.58 +datum=WGS84 +units=m +no_defs",
+"km": [
+1485.2,
+1664.3
+],
+"km2": 912865,
+"coast": true,
+"ids": [
+"VE"
+]
+}
+}
+}

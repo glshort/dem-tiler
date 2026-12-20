@@ -235,7 +235,7 @@ def test_dialog(app, tmp_path):
     assert d.name.text() == "Iowa and Missouri" and d.ok.isEnabled() and "MB to download" in d.about.text() and "and lakes" in d.about.text()
     d.search.setText("new")
     d.only.setChecked(True)                                           # places without a recipe out of sight, ticked ones stay
-    shown = [i.text(0) for i in d._pickable if not i.isHidden()]
+    shown = [i.text(0) for i in d._pickable if not i.isHidden() and i.code.startswith("US-")]
     assert shown == ["Iowa", "Missouri", "New Hampshire", "New Jersey", "New Mexico", "New York"]
     d.search.setText("")
     d.only.setChecked(False)

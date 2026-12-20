@@ -10,9 +10,9 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
 
 from tiler.core.common import crs_label, parse_crs
 from tiler.core.fetch import size_text
-from tiler.ui import custom_region, greenland, svalbard, us_states
+from tiler.ui import countries, custom_region, greenland, svalbard, us_states
 from tiler.ui.project import ProjectError, check_name
-from tiler.ui.regions import US_STATES, find, path_to, recipe_of, recipes, world
+from tiler.ui.regions import COUNTRIES, US_STATES, find, path_to, recipe_of, recipes, world
 
 # Recipes for one region each: modules with NAME, CODES, fill(project, print_mm), download_bytes(), bytes_here() and about(left)
 REGIONS = {r.NAME: r for r in (greenland, svalbard)}
@@ -93,11 +93,11 @@ class NewProjectDialog(QDialog):
         self.size.setToolTip("Longer side of the print. Changeable later.")
         self.edge = QComboBox()
         self.edge.addItems(["State line", "State + surroundings"])
-        self.edge.setToolTip("State line: the state's own outline (optional sea strip).\n"
-                             "State + surroundings: neighbouring land in one colour, sea all round, border 20 mm off the coast.\n"
+        self.edge.setToolTip("Line / border: the place's own outline (optional sea strip).\n"
+                             "+ surroundings: neighbouring land in one colour, sea all round, border 20 mm off the coast.\n"
                              "Changeable later: Prep > Outermost border, Unmapped land.")
         self.sea = QDoubleSpinBox(minimum=0, maximum=100, decimals=0, value=0, singleStep=5, suffix=" mm", specialValueText="none")
-        self.sea.setToolTip("Print width; coastal / Great Lakes states only. none = map ends at the shore. Stops at neighbouring coasts.\n"
+        self.sea.setToolTip("Print width; coastal places only. none = map ends at the shore. Stops at neighbouring coasts.\n"
                             "Changeable later: Prep > Outermost border.")
         self.about = QLabel()
         self.about.setWordWrap(True)
@@ -269,14 +269,22 @@ class NewProjectDialog(QDialog):
         return [c.removeprefix("US-") for c in self.codes] if self.region == US_STATES else []
 
     @property
+    def country(self):
+        """ISO code of the ticked country, if the project is for one of the Countries recipe; else None."""
+        return self.codes[0] if self.region == COUNTRIES else None
+
+    @property
     def around(self):
-        """Does the map go on past the state line?"""
-        return bool(self.states) and self.edge.currentIndex() == 1
+        """Does the map go on past the state line / the border?"""
+        return bool(self.states or self.country) and self.edge.currentIndex() == 1
+
+    def _coastal(self):
+        return (us_states.on_a_coast(self.states) if self.states else countries.on_a_coast(self.country) if self.country else False)
 
     @property
     def sea_mm(self):
-        """Width of the strip of sea; 0 for states without a coast, and for a map that goes on past the state line."""
-        return self.sea.value() if self.states and us_states.on_a_coast(self.states) and not self.around else 0.0
+        """Width of the strip of sea; 0 for places without a coast, and for a map that goes on past the state line / the border."""
+        return self.sea.value() if self._coastal() and not self.around else 0.0
 
     def pick(self, *codes):
         """Start from a region template, and tick these places (ISO codes)."""
@@ -337,18 +345,25 @@ class NewProjectDialog(QDialog):
             self.name.blockSignals(False)
 
     def _update(self):
-        kind, states, sea, around = self.kind.currentIndex(), self.states, self.sea_mm, self.around
-        self.sea.setEnabled(bool(states) and us_states.on_a_coast(states) and not around)
+        kind, states, sea, around, country = self.kind.currentIndex(), self.states, self.sea_mm, self.around, self.country
+        self.sea.setEnabled(self._coastal() and not around)
         self.places_part.setVisible(kind == REGION)
         self.map_part.setVisible(kind in (REGION, CUSTOM))
         self._top_form.setRowVisible(self.file_part, kind == CUSTOM)
         for row in (self.edge, self.sea):
-            self.form.setRowVisible(row, bool(states))
+            self.form.setRowVisible(row, bool(states or country))
+        word = "Country" if country else "State"
+        self.edge.setItemText(0, f"{word} line" if states else "Border")
+        self.edge.setItemText(1, f"{word} + surroundings")
         if kind == CUSTOM:
             self.about.setText(self._custom_problem or
                                f"Copied into the project as the land source; its outline is the map's edge, every piece kept. "
                                f"Projection: {crs_label(parse_crs(self._custom_crs))} ({self._custom_crs}). Heights, land cover, lakes and rivers: "
                                f"found by the stages. No glaciers or river lines (to add, with a source).")
+        elif country:
+            self._suggest(countries.data()[country]["n"])
+            left = max(0, countries.download_bytes() - countries.bytes_here())
+            self.about.setText(countries.about(country, self.size.value(), left, around, sea))
         elif (region := REGIONS.get(self.region)):
             self._suggest(region.NAME)
             self.about.setText(region.about(max(0, region.download_bytes() - region.bytes_here())))
@@ -367,7 +382,7 @@ class NewProjectDialog(QDialog):
                                + (f" Manual downloads (when the stage asks): {', '.join(hand)}." if hand else ""))
         else:
             self._suggest("")
-            self.about.setText("Select a place. Recipes: " + "; ".join(f"{r.name} ({len(r.codes)})" if r.several else r.name for r in recipes())
+            self.about.setText("Select a place. Recipes: " + "; ".join(f"{r.name} ({len(r.codes)})" if r.several or r.name == COUNTRIES else r.name for r in recipes())
                                + ". Grey = no recipe. US states: multiple selection.")
         problem = ("No place selected" if kind == REGION and not self.codes
                    else self._custom_problem or ("No file selected" if not self.custom_path else "") if kind == CUSTOM else "")
