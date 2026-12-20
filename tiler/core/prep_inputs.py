@@ -1902,11 +1902,12 @@ def cover_view(C):
         found = json.loads(cover_plan_path(C).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         raise Waiting("land cover needs cover_plan.json: run the Collect land cover stage first", "cover_collect")
-    folder = str(sources.shared_folder(C["_PROJECT"]) / found["sources"][0]["folder"])
+    shared = sources.shared_folder(C["_PROJECT"])
     out = dict(C)
     for pre in pres:
-        out[f"{pre}_SOURCE"] = folder
-        out[f"{pre}_CLASSES"] = C[f"{pre}_CLASSES"] or found["roles"][COVER_PRES[pre]]
+        own = found.get(COVER_PRES[pre]) if not C[f"{pre}_CLASSES"] else None       # a finer layer for this role alone (forest: C-CAP canopy)
+        out[f"{pre}_SOURCE"] = str(shared / (own["source"] if own else found["sources"][0])["folder"])
+        out[f"{pre}_CLASSES"] = own["classes"] if own else C[f"{pre}_CLASSES"] or found["roles"][COVER_PRES[pre]]
     return out
 
 
@@ -1917,7 +1918,7 @@ def plan_cover_collect(C, create=False):
     own, made = border_input(C)
     params = {"COVER_PROVIDER": C["COVER_PROVIDER"], "COVER_YEAR": C["COVER_YEAR"], "crops": C["CROPS_SOURCE"] is not None, "catalogue": cover_catalog.VERSION, "CRS_WKT": C["CRS_WKT"]}
     if C["COVER_PROVIDER"] == "automatic" and cover_catalog.fine_wanted(C["DEM_RES_M"]):
-        params["fine"] = list(cover_catalog.FINE)                # only then: other plans stay up to date
+        params["fine"] = list(cover_catalog.FINE) + ["ccap_canopy"]     # only then: other plans stay up to date
     return Plan(stage_signature("cover_collect", COVER_COLLECT_VERSION, params, own, masks + made), cover_plan_path(C), [])
 
 
@@ -1948,7 +1949,8 @@ def stage_cover_collect(C, force):
         size = sum(t["size"] or 0 for t in found["tiles"])
         info(f"  {found['sources'][0]['label']}: {len(found['tiles']):,} files, {fetch.size_text(size)}; classes "
              + "; ".join(f"{role} {', '.join(map(str, c))}" for role, c in found["roles"].items()))
-    need_files(C, "Collect land cover", [cover_view(C)[f"{pre}_SOURCE"] for pre in COVER_PRES if cover_from_plan(C, pre)][:1])
+    view = cover_view(C)
+    need_files(C, "Collect land cover", list(dict.fromkeys(view[f"{pre}_SOURCE"] for pre in COVER_PRES if cover_from_plan(C, pre))))
 
 
 # ---------------------------------------------------------------- collect surface water
@@ -2004,7 +2006,7 @@ def plan_water_collect(C, create=False):
     own, made = border_input(C)
     params = {"WATER_PROVIDER": C["WATER_PROVIDER"], "catalogue": water_catalog.VERSION, "CRS_WKT": C["CRS_WKT"]}
     if any(water_catalog.extra_wanted(k, C["DEM_RES_M"], C["WATER_EXTRA"]) for k in water_catalog.DETAIL_M):
-        params["extra"] = water_catalog.EXTRAS           # only then: other plans stay up to date
+        params["extra"] = {**water_catalog.EXTRAS, "ccap_water": [1]}           # only then: other plans stay up to date
     return Plan(stage_signature("water_collect", WATER_COLLECT_VERSION, params, own, masks + made), water_plan_path(C), [])
 
 

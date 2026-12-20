@@ -361,7 +361,7 @@ class NewProjectDialog(QDialog):
             hand = us_states.by_hand(states, around)
             self.about.setText(f"{len(states)} selected, " + (f"~{size_text(left)} to download" if left else "nothing to download") + unknown
                                + (f" ({size_text(here)} already here)" if here and left else "")
-                               + f", excluding heights and land cover (found by the stages). Scale ~1 : {scale:,.0f}. "
+                               + f", excluding heights, land cover{'' if us_states.alaska_alone(states) else ' and lakes'} (found by the stages). Scale ~1 : {scale:,.0f}. "
                                + ("Extends past the state line; sea all round." if around
                                   else f"Edge: {sea:g} mm offshore, else state line." if sea else "Edge: state line.")
                                + (f" Manual downloads (when the stage asks): {', '.join(hand)}." if hand else ""))

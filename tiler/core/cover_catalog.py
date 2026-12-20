@@ -22,7 +22,7 @@ from pyproj import Transformer
 
 from tiler.core.dem_catalog import Tile, at, sizes
 
-VERSION = 4                        # of the rule, the providers and their roles: a new one puts plans out of date
+VERSION = 5                      # of the rule, the providers and their roles: a new one puts plans out of date
 LATEST = "latest"
 ROLES = ("forest", "all_veg", "crops")
 COVERED = 0.98                     # automatic: a national source is taken when it has data at this share of the points (the margin may reach abroad)
@@ -401,6 +401,47 @@ class CcapRefined(Provider):
         return out
 
 
+class CcapLayer(Provider):
+    """One of NOAA C-CAP's first 1 m layers, canopy (1 trees, 2 scrub / shrub) or open water (1): one COG per state (25 states, often only
+    part of the state; Hawaii per county), fetched in blocks. 0 means both "none here" and "outside", so a point counts as covered where the
+    layer has something within REACH_M (dem_catalog.cog). Not a provider of its own: canopy gives the forest role of a map whose provider is
+    too coarse (plan()), water is an extra for the polygons (water_catalog)."""
+    REACH_M = 3000.0
+
+    def __init__(self, kind):
+        from tiler.core.dem_catalog import cog
+        super().__init__(f"ccap_{kind}", f"ccap_{kind}", f"C-CAP 1 m {kind}", 1.0, {"forest": [1]} if kind == "canopy" else {},
+                         {**CCAP_INFO, "what": f"NOAA C-CAP high resolution {kind} layer v2 (2020-2022), 1 m, EPSG:5070, cut in blocks from one file per "
+                                               f"state ({'1 trees, 2 scrub / shrub' if kind == 'canopy' else '1 open water'}; 0 none or outside)"}, 2021)
+        self.kind = kind
+        self.blocks = [(o, cog.CogBlocks(f"ccap_{kind}_{f['name']}", self.label, f[kind], 1.0, "", "", self.info, [tuple(o.bounds)], block=8192,
+                                         folder=self.folder, bytes_per_cell=0.05, empty=(0,), reach_m=self.REACH_M))
+                       for o, f in _fine_files("ccap_layers")]
+
+    def _mine(self, lon, lat):
+        import shapely
+        lon, lat = np.asarray(lon, float), np.asarray(lat, float)
+        for outline, b in self.blocks:
+            inside = shapely.contains_xy(outline, lon, lat) if len(lon) else np.zeros(0, bool)
+            if inside.any():
+                hit = np.zeros(len(lon), bool)
+                hit[inside] = b.covers(lon[inside], lat[inside])
+                yield b, hit
+
+    def covers(self, lon, lat):
+        out = np.zeros(len(lon), bool)
+        for _, hit in self._mine(lon, lat):
+            out |= hit
+        return out
+
+    def tiles(self, lon, lat, say=print):
+        out = []
+        for b, hit in self._mine(lon, lat):
+            if hit.any():
+                out += b.tiles(np.asarray(lon)[hit], np.asarray(lat)[hit], say)
+        return out
+
+
 # ---------------------------------------------------------------- the world
 class WorldCover(Provider):
     """ESA WorldCover, 10 m, the whole world, 3 x 3 degree tiles on AWS; tiles of nothing but sea don't exist. 2020 is v100, 2021 v200."""
@@ -530,8 +571,25 @@ def plan(points, which, crops_used, say=print, catalogue=None, year=LATEST, cell
     lon, lat = points
     p = choose(which, lon, lat, year, catalogue, cell_m)
     mine = p.covers(lon, lat)
-    tiles = p.tiles(np.asarray(lon)[mine], np.asarray(lat)[mine], say) if mine.any() else []
+    tiles = [(p, t) for t in p.tiles(np.asarray(lon)[mine], np.asarray(lat)[mine], say)] if mine.any() else []
     warnings = [] if mine.all() else [f"{p.label} has no data at {100 * (1 - mine.mean()):.1f}% of the map's area points: no land cover there"]
-    return {"version": VERSION, "provider": p.name, "year": p.year, "roles": roles(p, crops_used), "sources": [p.about()], "warnings": warnings,
-            "tiles": [{"path": t.path, "url": t.url, "size": t.size, "source": p.name, **({"window": list(t.window)} if t.window else {})}
-                      for t in tiles]}
+    out = {"version": VERSION, "provider": p.name, "year": p.year, "roles": roles(p, crops_used), "sources": [p.about()], "warnings": warnings}
+    if (forest := forest_layer(which, p, lon, lat, cell_m, catalogue)) is not None:
+        say(f"  forest from {forest.label}: {p.label} is too coarse for this map")
+        out["forest"] = {"source": forest.about(), "classes": forest.roles["forest"]}
+        out["sources"].append(forest.about())                          # so its files count as listed, and it is cited
+        tiles += [(forest, t) for t in forest.tiles(lon, lat, say)]
+    out["tiles"] = [{"path": t.path, "url": t.url, "size": t.size, "source": s.name, **({"window": list(t.window)} if t.window else {})}
+                    for s, t in tiles]
+    return out
+
+
+def forest_layer(which, p, lon, lat, cell_m, catalogue=None):
+    """A finer layer for the forest role alone (C-CAP's 1 m canopy), when the provider is automatic, the map wants finer than the provider
+    (cells at most half the map's) and the layer covers the map (COVERED of the points); else None. catalogue: tests give "ccap_canopy" there."""
+    if which != "automatic" or not fine_wanted(cell_m) or p.cell_m <= cell_m / 2 or not len(lon):
+        return None
+    if catalogue is not None and "ccap_canopy" not in catalogue:
+        return None
+    layer = catalogue["ccap_canopy"](None) if catalogue is not None else CcapLayer("canopy")
+    return layer if layer.cell_m < p.cell_m and layer.covers(lon, lat).mean() >= COVERED else None

@@ -42,11 +42,13 @@ class CogBlocks(Source):
     """A source of one COG at `url`, fetched in blocks. boxes: (west, south, east, north) where it may have data, so that maps elsewhere never ask."""
 
     def __init__(self, name, label, url, cell_m, kind, datum, info, boxes, block=BLOCK, spacing_m=3000.0, folder=None, bytes_per_cell=BYTES_PER_CELL,
-                 empty=()):
+                 empty=(), reach_m=0.0):
         """folder: below the shared one, if not elevation/<name>/ (land cover, say); bytes_per_cell: about, compressed (heights 2.4, classes 0.3);
-        empty: values that mean no data besides the file's nodata (land cover padded with 0 outside its region)."""
+        empty: values that mean no data besides the file's nodata (land cover padded with 0 outside its region);
+        reach_m: a point counts as covered when data lies this near (layers whose 0 means both "none here" and "outside": a canopy layer)."""
         super().__init__(name, label, cell_m, kind, datum, info, spacing_m=spacing_m)
         self.url, self.boxes, self.block, self._folder, self.bytes_per_cell, self.empty = url, boxes, block, folder, bytes_per_cell, tuple(empty)
+        self.reach_m = reach_m
 
     @property
     def folder(self):
@@ -78,6 +80,8 @@ class CogBlocks(Source):
             have &= np.asarray(coarse.data) != self.header["nodata"]
         if self.empty:
             have &= ~np.isin(np.asarray(coarse.data), self.empty)
+        if self.reach_m:
+            have = _grow(have, round(self.reach_m / (step * abs(self.header["transform"].a))))
         rr = np.minimum((r[inside] - r0) * shape[0] // (r1 - r0), shape[0] - 1)
         cc = np.minimum((c[inside] - c0) * shape[1] // (c1 - c0), shape[1] - 1)
         data[inside] = have[rr, cc]
@@ -120,6 +124,19 @@ class CogBlocks(Source):
             t.window = (col, row, w, h)
             out.append(t)
         return out
+
+
+def _grow(a, cells):
+    """True cells grown by `cells` in every direction (a square)."""
+    out = a.copy()
+    for _ in range(max(0, cells)):
+        grown = out.copy()
+        grown[1:] |= out[:-1]
+        grown[:-1] |= out[1:]
+        grown[:, 1:] |= grown[:, :-1].copy()
+        grown[:, :-1] |= grown[:, 1:].copy()
+        out = grown
+    return out
 
 
 def version(url):

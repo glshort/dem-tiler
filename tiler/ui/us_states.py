@@ -231,12 +231,13 @@ def has_unknown_sizes(states):
 
 
 def download_bytes(states, sea=False, around=False):
-    """Without heights and land cover: the stages that collect them find those for the map. Files of unknown size count 0."""
+    """Without heights, land cover and (but for Alaska alone) lakes and rivers: the stages that collect them find those for the map. Files of
+    unknown size count 0."""
     kinds = glaciers(states)
     return (FIXED_BYTES + (COUNTRIES_BYTES if sea or around else 0) + (CANADA_BYTES if around and near_canada(states) else 0)
             + (DNR_BYTES if alaska_alone(states) else 0) + (ALASKA_ICE_BYTES if "alaska" in kinds else 0) + (WEST_ICE_BYTES if "west" in kinds else 0)
             + sum(RIVER_FILES[r][1] for r in river_regions(states))
-            + (HYDRO_3DHP_BYTES if alaska_alone(states) else sum(data()["states"][s]["water_bytes"] for s in states)))
+            + (HYDRO_3DHP_BYTES if alaska_alone(states) else 0))
 
 
 def bytes_here(states, sea=False, around=False):
@@ -292,18 +293,7 @@ def sources_list(name, states, sea=False, around=False):
            *([COUNTRIES_ENTRY] if sea or around else []), *([CANADA_ENTRY] if around and near_canada(states) else []),
            *([DNR_ENTRY] if alaska_alone(states) else []), *([ALASKA_ICE_ENTRY] if "alaska" in kinds else []),
            *([WEST_ICE_ENTRY] if "west" in kinds else []), *([HYDRO_3DHP_ENTRY] if alaska_alone(states) else [])]
-    for s in ([] if alaska_alone(states) else states):
-        state = data()["states"][s]
-        out.append(f"## {_water(s)}\n- url: {USGS}/Hydrography/NHD/State/GPKG/NHD_H_{state['water']}_State_GPKG.zip\n"
-                   f"- page: https://www.usgs.gov/national-hydrography/access-national-hydrography-products\n"
-                   f"- what: USGS National Hydrography Dataset (high resolution), {state['name']}\n"
-                   f"- used by: WATER_SOURCE: layers NHDWaterbody and NHDArea, FType 390 lake/pond, 436 reservoir, 460 stream/river\n"
-                   f"- licence: public domain (US government)\n- about: {state['water_bytes']}\n")
     return "\n".join(out)
-
-
-def _water(state):
-    return f"water/nhd/NHD_H_{data()['states'][state]['water']}_State_GPKG.zip"
 
 
 def fill(project, states, print_mm, sea_mm=0, around=False):
@@ -344,10 +334,9 @@ def fill(project, states, print_mm, sea_mm=0, around=False):
         prep("ice", ICE_SOURCE=ice[0] if len(ice) == 1 else ice)
     if alaska_alone(states):
         prep("water", WATER_SOURCE=source(HYDRO_3DHP), WATER_SOURCE_LAYER="hydro_3dhp_all_waterbody", WATER_WHERE="featuretypelabel IN ('Lake', 'River')")
-    else:
-        water = [source(_water(s)) for s in states]
-        prep("water", WATER_SOURCE=water[0] if len(water) == 1 else water, WATER_SOURCE_LAYER=["NHDWaterbody", "NHDArea"],
-             WATER_WHERE="FType IN (390, 436, 460)")
+    else:                                                 # NHD's state files, found by Collect surface water, with finer water added at fine scales
+        prep("water_collect", WATER_PROVIDER="nhd")      # not automatic: the margin may reach Canada or Mexico, and NHD is wanted all the same
+        prep("water", WATER_SOURCE="")
     lines = [source(rivers(r)) for r in river_regions(states)]
     if lines:                                             # Hawaii: none
         prep("water", WATER_LINES_SOURCE=lines[0] if len(lines) == 1 else lines,

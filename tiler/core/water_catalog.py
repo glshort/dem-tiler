@@ -10,7 +10,8 @@ Geofabrik's index of its regions (their outlines reach a little past the borders
 Extra water from a raster (WATER_EXTRA, "automatic" or "none"), as for the heights: each vector provider has a detail on the ground (DETAIL_M:
 NHD's 1 : 24,000, about 12 m). When the map wants finer (half its cell, as heights do) and a raster with smaller cells covers the map (EXTRAS, the
 coarsest that is fine enough, else the finest), its water is added to the polygons where they have none (farm ponds, creeks NHD draws only as
-lines); the polygons keep their own outlines. Its files are the land cover provider's, so they are downloaded once for both.
+lines); the polygons keep their own outlines. Its files are the land cover provider's, so they are downloaded once for both; or NOAA C-CAP's
+1 m water layer (cover_catalog.CcapLayer), which is water alone.
 
 The area is given as points in longitude and latitude, as for the heights (dem_catalog.area_points)."""
 import json
@@ -161,8 +162,8 @@ def choose_extra(kind, lon, lat, cell_m, extra="automatic", catalogue=None):
     if not extra_wanted(kind, cell_m, extra) or not len(lon):
         return None
     if catalogue is None:
-        from tiler.core.cover_catalog import MAKE, YEARS
-        catalogue = {k: (MAKE[k](max(YEARS[k])), v) for k, v in EXTRAS.items()}
+        from tiler.core.cover_catalog import MAKE, YEARS, CcapLayer
+        catalogue = {k: (MAKE[k](max(YEARS[k])), v) for k, v in EXTRAS.items()} | {"ccap_water": (CcapLayer("water"), [1])}
     fit = [(p, v) for p, v in catalogue.values() if p.cell_m < DETAIL_M[kind] and p.covers(lon, lat).mean() >= COVERED]
     if not fit:
         return None
@@ -210,7 +211,8 @@ def plan(points, which, say=print, index=None, cell_m=None, extra="automatic", e
             warnings.append(f"{p.label} is the finest water there is here: {p.cell_m:g} m cells, the map could show {cell_m / 2:.1f} m")
         out["sources"].append({**p.about(), "values": values})
         out["extra"] = {"source": p.name, "values": values}
-        out["tiles"] += [{"path": t.path, "url": t.url, "size": t.size, "source": p.name} for t in more]
+        out["tiles"] += [{"path": t.path, "url": t.url, "size": t.size, "source": p.name, **({"window": list(t.window)} if t.window else {})}
+                         for t in more]
     elif extra_wanted(kind, cell_m, extra):
         say(f"  no raster finer than {source['label']} covers this map: polygons only")
     return out

@@ -35,7 +35,7 @@ def test_every_state(tmp_path):
             files = [f for ds in datasets for f in ds.files]
             hand = {f.path.split("/")[1] for f in files if f.by_hand}            # glaciers need a login or a browser, Statistics Canada a browser
             glaciers = {"alaska_glaciers_2020", "glaciers_american_west"}
-            assert len(files) >= (2 if code == "HI" else 3) and hand <= glaciers | {"canada_provinces"}, name
+            assert len(files) >= (1 if code == "HI" else 2) and hand <= glaciers | {"canada_provinces"}, name
             assert ("canada_provinces" in hand) == (around and us_states.near_canada([code])), name
             assert len(glaciers & hand) == len(us_states.glaciers([code])), name
             assert sum(f.about_size or 0 for f in files) == us_states.download_bytes([code], around=around), name
@@ -47,7 +47,8 @@ def test_every_state(tmp_path):
     read_toml(project.folder / "project.toml")
     C = load_config(project.folder / "prep.toml")
     listed = [ds.path for ds in fetch.read(project.folder)]
-    for key in ("LAND_SOURCE", "WATER_SOURCE", "WATER_LINES_SOURCE"):
+    assert C["WATER_SOURCE"] == "" and C["WATER_PROVIDER"] == "nhd" and C["WATER_EXTRA"] == "automatic"      # Collect surface water: NHD
+    for key in ("LAND_SOURCE", "WATER_LINES_SOURCE"):
         assert Path(C[key]).relative_to(tmp_path / "sources").as_posix() in {p.rstrip("/") for p in listed}, key
         assert fetch.not_there(project.folder, C[key]), key                           # so the stages say what to do
     assert C["DEM_SOURCES"] == [] and C["DEM_KIND"] == "automatic" and not project.modified     # heights from the stage Collect source DEMs
@@ -171,12 +172,11 @@ def test_iowa_as_made_by_hand():
 
 
 def test_several_states(tmp_path):
-    """Pieces that two neighbours need are listed once; each has its own water file."""
+    """Pieces that two neighbours need are listed once; their lakes come from Collect surface water."""
     project = Project.create("two", tmp_path)
     us_states.fill(project, ["MO", "IA"], 500)
     assert project.get("LAND_WHERE", which="prep") == "STUSPS IN ('IA', 'MO')"
-    water = [tmp_path / "sources" / "water" / "nhd" / f"NHD_H_{name}_State_GPKG.zip" for name in ("Iowa", "Missouri")]
-    assert load_config(project.folder / "prep.toml")["WATER_SOURCE"] == [str(p) for p in water]
+    assert load_config(project.folder / "prep.toml")["WATER_SOURCE"] == "" and "water/nhd/" not in (project.folder / "SOURCES.md").read_text(encoding="utf-8")
     assert us_states.download_bytes(["IA", "MO"]) < us_states.download_bytes(["IA"]) + us_states.download_bytes(["MO"])
     assert us_states.bytes_here(["IA", "MO"]) == 0
     (tmp_path / "sources" / "outlines" / "us_states").mkdir(parents=True)
@@ -186,10 +186,10 @@ def test_several_states(tmp_path):
 
 
 def test_sizes_are_written_down_after_the_first_download(tmp_path):
-    text = us_states.sources_list("x", ["DC"])
+    text = us_states.sources_list("x", ["AK"])                                   # its coastline comes with an expected size only
     for newline in ("\n", "\r\n"):
         (tmp_path / "SOURCES.md").write_bytes(text.replace("\n", newline).encode())
-        path = next(f.path for ds in fetch.read(tmp_path) for f in ds.files if f.path.startswith("water/nhd/"))
+        path = next(f.path for ds in fetch.read(tmp_path) for f in ds.files if "about" in f.info and not f.by_hand)
         fetch.record(tmp_path, path, 123, "ab" * 32)
         files = {f.path: f for ds in fetch.read(tmp_path) for f in ds.files}
         assert files[path].size == 123 and files[path].sha256 == "ab" * 32 and "about" not in files[path].info and files[path].info["url"]
@@ -232,7 +232,7 @@ def test_dialog(app, tmp_path):
     tick(d, "US-IA")
     assert d.name.text() == "Iowa" and "already" in d.problem.text() and not d.ok.isEnabled()
     tick(d, "US-MO")
-    assert d.name.text() == "Iowa and Missouri" and d.ok.isEnabled() and "GB" in d.about.text()
+    assert d.name.text() == "Iowa and Missouri" and d.ok.isEnabled() and "MB to download" in d.about.text() and "and lakes" in d.about.text()
     d.search.setText("new")
     d.only.setChecked(True)                                           # places without a recipe out of sight, ticked ones stay
     shown = [i.text(0) for i in d._pickable if not i.isHidden()]
@@ -259,11 +259,13 @@ def test_new_state_project_in_the_window(app, tmp_path):
     w.new_project("Delaware", ["DE"], 250.0)
     assert w.tabs.currentWidget() is w.prep_tab and not w.isWindowModified()
     assert w.project.get("PRINT_SIZE_MM") == 250 and "Albers" in w.prep_tab.print_form.crs_note.text()
-    tab = w.prep_tab                                                  # one water file or several
+    tab = w.prep_tab                                                  # lakes from Collect surface water; one water file of your own or several
     tab.list.setCurrentItem(tab.items["water"])
     field = tab.fields["WATER_SOURCE"]
+    assert w.project.get("WATER_SOURCE", which="prep") == "" and field.values() == [] and w.project.get("WATER_PROVIDER", which="prep") == "nhd"
+    field.add([tmp_path / "projects" / "Delaware" / "one.gpkg"])
     one = w.project.get("WATER_SOURCE", which="prep")
-    assert isinstance(one, str) and field.values() == [one]
+    assert one == "one.gpkg" and field.values() == [one]
     field.add([tmp_path / "projects" / "Delaware" / "more.gpkg"])
     assert w.project.get("WATER_SOURCE", which="prep") == [one, "more.gpkg"]
     field.list.setCurrentRow(1)

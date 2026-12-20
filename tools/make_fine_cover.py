@@ -8,6 +8,7 @@ outline it covers (simplified, in degrees), so a plan can pick the files a map n
 - epa_region3: EPA's 1 m land cover of the 98 counties of PA, WV and VA outside the watershed (2020-2022), one zip of 3.9 GB.
 - ccap_2016: NOAA C-CAP 1 m 2016, Massachusetts per county and Connecticut in one file.
 - texas_10m: Texas statewide 10 m land cover 2021, one zip on Zenodo.
+- ccap_layers: NOAA C-CAP's 1 m canopy and water layers, one COG each per state (25 states; Hawaii per county), fetched in blocks.
 
 County outlines from the Census Bureau's TIGERweb map service. Standard library only; a minute or so."""
 import json
@@ -120,15 +121,54 @@ def texas():
     return {"name": f["key"], "url": f["links"]["self"], "bytes": f["size"], "year": 2021, "outline": state_outline("48")}
 
 
+CCAP_LAYERS = "https://ocmgeodatastor1.blob.core.windows.net/ccap/bulk_download/C-CAP_High-Resolution_Data/Initial_C-CAP_High-Resolution_Land_Cover_Layers/"
+CCAP_STATES = "al ca ct fl ga il in la ma me mi mn ms nc nh nj ny oh or pa ri sc tx wa wi".split()
+CCAP_HAWAII = {"hawaii": "15001", "honolulu": "15003", "kauai": "15007", "maui": "15009"}
+
+
+def ccap_layers():
+    """NOAA C-CAP's first 1 m layers, canopy (1 trees, 2 scrub / shrub) and open water (1), one COG per state (Hawaii: per county), found by
+    HEAD requests over the years they were made in."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def find(kind, region, stem):
+        for year in (2021, 2022, 2020, 2023, 2019):
+            url = f"{CCAP_LAYERS}{kind.title()}/{region}/{stem}_{year}_ccap_v2_hires_{kind}.tif"
+            try:
+                return url, year, int(get(url, method="HEAD", tries=2).headers["Content-Length"])
+            except OSError:
+                continue
+        return None
+
+    places = [("CONUS", st, {"state": st}) for st in CCAP_STATES] + [("Pacific", f"hi_{c}", {"county": g}) for c, g in CCAP_HAWAII.items()]
+    with ThreadPoolExecutor(8) as pool:
+        found = list(pool.map(lambda p: (p, find("canopy", p[0], p[1]), find("water", p[0], p[1])), places))
+    fips = {}
+    q = urllib.parse.urlencode({"where": "1=1", "outFields": "STUSAB,STATE", "f": "json", "returnGeometry": "false"})
+    for f in json.load(get(f"{STATES}?{q}"))["features"]:
+        fips[f["attributes"]["STUSAB"].lower()] = f["attributes"]["STATE"]
+    out = []
+    for (region, stem, where), canopy, water in found:
+        assert canopy and water, f"C-CAP layers of {stem} not found"
+        out.append({"name": stem, "canopy": canopy[0], "canopy_year": canopy[1], "canopy_bytes": canopy[2], "water": water[0], "water_year": water[1],
+                    "water_bytes": water[2], **({"state": fips[where["state"]]} if "state" in where else where)})
+    return out
+
+
 def main():
     ches, region3, noaa = chesapeake(), epa(), ccap_2016()
-    shapes = outlines({f["county"] for f in ches} | set(region3["counties"]) | {f["county"] for f in noaa if "county" in f})
+    layers = ccap_layers()
+    shapes = outlines({f["county"] for f in ches} | set(region3["counties"]) | {f["county"] for f in noaa if "county" in f}
+                      | {f["county"] for f in layers if "county" in f})
+    for f in layers:
+        f["outline"] = shapes[f.pop("county")] if "county" in f else state_outline(f.pop("state"))
     out = {"chesapeake": [{k: f[k] for k in ("name", "url", "bytes", "year")} | {"outline": shapes[f["county"]], "county": f["county"]} for f in ches],
            "epa_region3": [{k: region3[k] for k in ("name", "url", "bytes", "year")} | {"counties": region3["counties"],
                                                                                          "outlines": [shapes[c] for c in region3["counties"]]}],
            "ccap_2016": [{k: f[k] for k in ("name", "url", "bytes", "year")} | {"outline": shapes[f["county"]] if "county" in f else state_outline(f["state"])}
                          for f in noaa],
-           "texas_10m": [texas()]}
+           "texas_10m": [texas()],
+           "ccap_layers": layers}
     OUT.write_text(json.dumps(out, separators=(",", ":")) + "\n", encoding="utf-8")
     print(f"{OUT}: Chesapeake {len({f['county'] for f in ches})} counties, {len(ches)} files, {sum(f['bytes'] for f in ches) / 1e9:.1f} GB; "
           f"EPA region 3 {len(region3['counties'])} counties, {region3['bytes'] / 1e9:.1f} GB; C-CAP 2016 {len(noaa)} files, "

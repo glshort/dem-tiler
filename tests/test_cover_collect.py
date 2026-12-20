@@ -135,6 +135,40 @@ def test_fine_sources_by_cell(monkeypatch):
     assert [t.path for t in tiles] == ["land_cover/texas_landcover_2021/TX_10m_landcover_2021.zip"] and tiles[0].size > 1e9
 
 
+def test_forest_from_a_finer_canopy_layer(tmp_path):
+    """Where the provider is too coarse for the map, the forest role comes from C-CAP's 1 m canopy, if it covers the map: its own folder and
+    class, its files in the plan, listed among the sources (so they count and are cited); the other roles keep the provider's."""
+    from tiler.core.prep_inputs import cover_view
+
+    class Layer(cover_catalog.Provider):
+        def __init__(self, cells, there=True):
+            super().__init__(f"layer_{cells:g}", "layer", "Layer", cells, {"forest": [1], "all_veg": [2], "crops": [3]}, {}, 2021)
+            self.there = there
+
+        def covers(self, lon, lat):
+            return np.full(len(lon), self.there)
+
+        def tiles(self, lon, lat, say=print):
+            return [cover_catalog.Tile(f"{self.folder}t.tif", "http://x/t.tif", 10)]
+    pts = np.array([0.0, 0.1]), np.array([0.0, 0.1])
+    national = {"worldcover": lambda y: Layer(10), "ccap_canopy": lambda y: Layer(1)}
+    found = cover_catalog.plan(pts, "automatic", True, say=lambda *a: None, catalogue=national, cell_m=3.0)
+    assert found["forest"] == {"source": found["sources"][1], "classes": [1]} and found["sources"][1]["name"] == "layer_1"
+    assert [t["source"] for t in found["tiles"]] == ["layer_10", "layer_1"]
+    assert "forest" not in cover_catalog.plan(pts, "automatic", True, say=lambda *a: None, catalogue=national, cell_m=30.0)   # 10 m is enough
+    assert "forest" not in cover_catalog.plan(pts, "worldcover", True, say=lambda *a: None, catalogue=national, cell_m=3.0)  # picked by hand
+    gone = {"worldcover": lambda y: Layer(10), "ccap_canopy": lambda y: Layer(1, there=False)}
+    assert "forest" not in cover_catalog.plan(pts, "automatic", True, say=lambda *a: None, catalogue=gone, cell_m=3.0)
+    (tmp_path / "interim").mkdir()
+    (tmp_path / "interim" / "cover_plan.json").write_text(json.dumps(found), encoding="utf-8")
+    C = {"COVER_PROVIDER": "automatic", "INTERIM_FOLDER": str(tmp_path / "interim"), "_PROJECT": tmp_path,
+         **{f"{p}_SOURCE": "" for p in ("ALL_VEG", "CROPS", "FOREST")}, **{f"{p}_CLASSES": [] for p in ("ALL_VEG", "CROPS", "FOREST")}}
+    view = cover_view(C)
+    assert view["FOREST_SOURCE"].replace("\\", "/").endswith("land_cover/layer_1") and view["FOREST_CLASSES"] == [1]
+    assert view["ALL_VEG_SOURCE"].replace("\\", "/").endswith("land_cover/layer_10") and view["ALL_VEG_CLASSES"] == [2]
+    assert cover_view({**C, "FOREST_CLASSES": [7]})["FOREST_SOURCE"] == view["ALL_VEG_SOURCE"]        # classes of its own: the provider's
+
+
 def test_ccap_refined_asks_only_in_its_regions(monkeypatch):
     """NOAA C-CAP's refined 1 m files: a map outside their regions never asks the server; inside, one block grid per region file."""
     from tiler.core.dem_catalog import cog
