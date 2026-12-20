@@ -53,7 +53,7 @@
    "lower_48": true,
    "rivers": ["na"],
    "canada": false,
-   "glaciers": "rgi02"
+   "glaciers": "west"
   },
   "CO": {
    "name": "Colorado",
@@ -64,7 +64,7 @@
    "lower_48": true,
    "rivers": ["na"],
    "canada": false,
-   "glaciers": "rgi02"
+   "glaciers": "west"
   },
   "CT": {
    "name": "Connecticut",
@@ -141,7 +141,7 @@
    "lower_48": true,
    "rivers": ["na"],
    "canada": true,
-   "glaciers": "rgi02"
+   "glaciers": "west"
   },
   "IL": {
    "name": "Illinois",
@@ -295,7 +295,7 @@
    "lower_48": true,
    "rivers": ["na"],
    "canada": true,
-   "glaciers": "rgi02"
+   "glaciers": "west"
   },
   "NE": {
    "name": "Nebraska",
@@ -317,7 +317,7 @@
    "lower_48": true,
    "rivers": ["na"],
    "canada": false,
-   "glaciers": "rgi02"
+   "glaciers": "west"
   },
   "NH": {
    "name": "New Hampshire",
@@ -416,7 +416,7 @@
    "lower_48": true,
    "rivers": ["na"],
    "canada": true,
-   "glaciers": "rgi02"
+   "glaciers": "west"
   },
   "PA": {
    "name": "Pennsylvania",
@@ -493,7 +493,7 @@
    "lower_48": true,
    "rivers": ["na"],
    "canada": false,
-   "glaciers": "rgi02"
+   "glaciers": ""
   },
   "VT": {
    "name": "Vermont",
@@ -526,7 +526,7 @@
    "lower_48": true,
    "rivers": ["na"],
    "canada": true,
-   "glaciers": "rgi02"
+   "glaciers": "west"
   },
   "WV": {
    "name": "West Virginia",
@@ -559,7 +559,7 @@
    "lower_48": true,
    "rivers": ["na"],
    "canada": false,
-   "glaciers": "rgi02"
+   "glaciers": "west"
   }
  }
 }

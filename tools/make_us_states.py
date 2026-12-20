@@ -23,9 +23,9 @@ LOWER_48 = lambda code: code not in ("AK", "HI")                # NLCD's own map
 # HydroRIVERS regions with each state's rivers: they are cut along whole basins, and Alaska's Yukon and Kuskokwim are in the Arctic one.
 # Hawaii is in none of them that cover North America.
 RIVERS = {"AK": ["na", "ar"], "HI": []}
-# Glacier outlines: Alaska's own 2020 inventory, RGI 7.0 region 02 for the states with glaciers in the West (from RGI 6.0's list, not checked
-# against RGI 7.0: it needs a login)
-GLACIERS = {"AK": "alaska"} | dict.fromkeys(("WA", "OR", "CA", "ID", "MT", "WY", "CO", "NV", "UT"), "rgi02")
+# Glacier outlines: Alaska's own 2020 inventory; for the West, Fountain et al.'s glaciers and perennial snowfields (1 : 24,000 maps revised on
+# NAIP), whose file holds these eight states (checked 2026-12-19: 5,036 outlines)
+GLACIERS = {"AK": "alaska"} | dict.fromkeys(("WA", "OR", "CA", "ID", "MT", "WY", "CO", "NV"), "west")       # the states in Fountain's file (no Utah)
 NEAR_KM = 300                                                   # a neighbouring country this close may be on a map with the land around the state
 
 

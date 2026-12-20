@@ -33,14 +33,16 @@ def test_every_state(tmp_path):
         for around in (False, True):
             datasets = fetch.parse(us_states.sources_list("x", [code], around=around))
             files = [f for ds in datasets for f in ds.files]
-            hand = {f.path.split("/")[1] for f in files if f.by_hand}            # glaciers need a login, Statistics Canada a browser
-            assert len(files) >= (2 if code == "HI" else 3) and hand <= {"alaska_glaciers_2020", "rgi7", "canada_provinces"}, name
+            hand = {f.path.split("/")[1] for f in files if f.by_hand}            # glaciers need a login or a browser, Statistics Canada a browser
+            glaciers = {"alaska_glaciers_2020", "glaciers_american_west"}
+            assert len(files) >= (2 if code == "HI" else 3) and hand <= glaciers | {"canada_provinces"}, name
             assert ("canada_provinces" in hand) == (around and us_states.near_canada([code])), name
-            assert len({"alaska_glaciers_2020", "rgi7"} & hand) == len(us_states.glaciers([code])), name
+            assert len(glaciers & hand) == len(us_states.glaciers([code])), name
             assert sum(f.about_size or 0 for f in files) == us_states.download_bytes([code], around=around), name
-            assert all(f.about_size for f in files if "rgi7" not in f.path) and len(us_states.by_hand([code], around)) == len(hand), name
+            assert all(f.about_size for f in files) and len(us_states.by_hand([code], around)) == len(hand), name
         west, south, east, north = us_states.data()["states"][code]["bounds"]
         assert -190 < west < east < -60 and 18 < south < north < 72, name
+    assert us_states.glaciers(["UT"]) == [] and us_states.glaciers(["MT"]) == ["west"]
     us_states.fill(project, ["IA"], 300)
     read_toml(project.folder / "project.toml")
     C = load_config(project.folder / "prep.toml")
@@ -85,7 +87,7 @@ def test_small_glaciers_are_judged_in_groups():
 
 def test_land_around_the_state(tmp_path):
     """Washington with the land around: Idaho and Oregon from the Census file, Canada from Statistics Canada, the rest from Natural Earth;
-    glaciers from RGI. Alaska: Canada and the rest, but no other states."""
+    glaciers from the West's inventory. Alaska: Canada and the rest, but no other states."""
     wa, ak = Project.create("wa", tmp_path), Project.create("ak", tmp_path)
     us_states.fill(wa, ["WA"], 300, sea_mm=10, around=True)
     us_states.fill(ak, ["AK"], 1000, around=True)
@@ -94,7 +96,8 @@ def test_land_around_the_state(tmp_path):
     assert C["BORDER_MARGIN_MM"] == 20 and not C["BORDER_SEA_MM"] and not C["BORDER_MIN_PART_MM2"]          # as new projects have it
     assert C["UNMAPPED_SOURCE"] == [str(shared / p) for p in (us_states.OUTLINES, us_states.CANADA, us_states.COUNTRIES)]
     assert C["UNMAPPED_WHERE"] == ["STUSPS NOT IN ('WA')", "", "ADM0_A3 NOT IN ('USA', 'CAN')"]
-    assert C["ICE_SOURCE"] == str(shared / us_states.RGI02) and C["LAND_WHERE"] == "STUSPS IN ('WA')"
+    assert C["ICE_SOURCE"] == str(shared / us_states.WEST_ICE) and C["LAND_WHERE"] == "STUSPS IN ('WA')"
+    assert fetch.read(wa.folder) and {ds.path: ds for ds in fetch.read(wa.folder)}[us_states.WEST_ICE_ZIP].files[0].by_hand
     assert wa.get("UNMAPPED_PATH") and wa.get("SURFACE_ICE_PATH")                   # the tiler paints them
     C = load_config(ak.folder / "prep.toml")
     assert C["UNMAPPED_SOURCE"] == [str(shared / us_states.CANADA), str(shared / us_states.COUNTRIES)] and C["UNMAPPED_WHERE"][0] == ""

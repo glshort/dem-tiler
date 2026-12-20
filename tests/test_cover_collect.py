@@ -21,8 +21,11 @@ from tiler.core.dem_catalog import cog
 
 def fake_coarse(url):
     """NLCD's coarse copy as the map service would send it, for the box asked for: data west of 83.03 W only (Detroit, not Windsor)."""
-    x0, x1 = map(float, re.search(r"subset=[Xx]\(([^,]+),([^)]+)\)", url).groups())
-    y0, y1 = map(float, re.search(r"subset=[Yy]\(([^,]+),([^)]+)\)", url).groups())
+    if box := re.search(r"bbox=([^,]+),([^,]+),([^,]+),([^&]+)", url):             # Annual NLCD (WCS 1.0.0)
+        x0, y0, x1, y1 = map(float, box.groups())
+    else:
+        x0, x1 = map(float, re.search(r"subset=[Xx]\(([^,]+),([^)]+)\)", url).groups())
+        y0, y1 = map(float, re.search(r"subset=[Yy]\(([^,]+),([^)]+)\)", url).groups())
     n = 50
     transform = from_origin(x0, y1, (x1 - x0) / n, (y1 - y0) / n)
     cols, rows = np.meshgrid(np.arange(n) + 0.5, np.arange(n) + 0.5)
@@ -38,14 +41,20 @@ def test_the_provider_and_year(monkeypatch):
     over_the_border = np.array([-96.0, -96.0]), np.array([42.0, 51.0])          # Manitoba: outside every state's box, no question asked
     detroit, windsor = (np.array([-83.08]), np.array([42.36])), (np.array([-82.98]), np.array([42.29]))     # Windsor lies in Michigan's box
     nowhere = np.array([10.0]), np.array([50.0])
-    assert cover_catalog.choose("automatic", *iowa).name == "nlcd_2021"
-    assert cover_catalog.choose("automatic", *detroit).name == "nlcd_2021"
+    assert cover_catalog.choose("automatic", *iowa).name == "annual_nlcd_2025"
+    assert cover_catalog.choose("automatic", *detroit).name == "annual_nlcd_2025"
     assert cover_catalog.choose("automatic", *windsor).name == "nrcan_landcover_2020"
     assert cover_catalog.choose("automatic", *over_the_border).name == "esa_worldcover_2021"
     assert cover_catalog.choose("automatic", *nowhere).name == "esa_worldcover_2021"
-    assert cover_catalog.choose("automatic", *iowa, year=2016).name == "nlcd_2016"
-    assert cover_catalog.choose("automatic", *iowa, year=2020).name == "esa_worldcover_2020"      # NLCD has no 2020
+    assert cover_catalog.choose("automatic", *iowa, year=2016).name == "annual_nlcd_2016"
+    assert cover_catalog.choose("automatic", *iowa, year=1985).name == "annual_nlcd_1985"
+    assert cover_catalog.choose("automatic", *nowhere, year=2020).name == "esa_worldcover_2020"
     assert cover_catalog.choose("automatic", np.array([-150.0]), np.array([61.2])).name == "nlcd_ak_2016"     # Anchorage (fake: west of 83 W)
+    honolulu = np.array([-157.86]), np.array([21.31])
+    assert cover_catalog.choose("automatic", *honolulu).name == "annual_nlcd_hi_2025"
+    with pytest.raises(SystemExit, match="none of the land cover sources"):
+        cover_catalog.choose("automatic", *honolulu, year=1990)                 # Hawaii's begins in 2000
+    assert cover_catalog.AnnualNLCDHawaii.URL.format(2024).endswith("/Annual_NLCD_LndCov_2024_HI_C1V0.zip")
     assert cover_catalog.choose("worldcover", *iowa).name == "esa_worldcover_2021"
     assert cover_catalog.choose("esri", *iowa).name == "esri_lulc_2023"
     assert cover_catalog.choose("nrcan", *iowa, year=2015).name == "nrcan_landcover_2015"
@@ -60,6 +69,9 @@ def test_the_provider_and_year(monkeypatch):
     assert 100 not in cover_catalog.roles(cover_catalog.WorldCover(2021), crops_used=False)["all_veg"]    # moss and lichen: bare rock
     tiles = nlcd.tiles(*iowa, say=lambda *a: None)
     assert tiles[0].path.startswith("land_cover/nlcd_2021/nlcd_2021_") and "subset=X(" in tiles[0].url and tiles[0].size == 25_000_000
+    annual = cover_catalog.AnnualNLCD(2024).tiles(*iowa, say=lambda *a: None)
+    assert [t.path for t in annual] == [t.path.replace("nlcd_2021", "annual_nlcd_2024") for t in tiles]          # the same squares
+    assert "&width=5000&height=5000&TIME=2024-01-01" in annual[0].url and "bbox=" in annual[0].url
     assert "NLCD_2016_Land_Cover_AK" in cover_catalog.NLCD(2016, "AK").tiles(np.array([-150.0]), np.array([61.2]), say=lambda *a: None)[0].url
     assert cover_catalog.WorldCover.tile_name(48, -156) == "N48W156" and cover_catalog.WorldCover.tile_name(-3, 9) == "S03E009"
     esri = cover_catalog.Esri(2023)
@@ -74,10 +86,10 @@ def test_iowa_at_fine_scales(monkeypatch):
     ames = np.array([-93.65, -93.60]), np.array([42.02, 42.04])
     omaha = np.array([-95.9, -96.0]), np.array([41.25, 41.26])                 # Council Bluffs, Iowa, and Omaha, Nebraska
     assert cover_catalog.choose("automatic", *ames, cell_m=5.0).name == "iowa_hrlc_2009"
-    assert cover_catalog.choose("automatic", *ames, cell_m=100.0).name == "nlcd_2021"
-    assert cover_catalog.choose("automatic", *ames).name == "nlcd_2021"
-    assert cover_catalog.choose("automatic", *ames, cell_m=5.0, year=2021).name == "nlcd_2021"
-    assert cover_catalog.choose("automatic", *omaha, cell_m=5.0).name == "nlcd_2021"
+    assert cover_catalog.choose("automatic", *ames, cell_m=100.0).name == "annual_nlcd_2025"
+    assert cover_catalog.choose("automatic", *ames).name == "annual_nlcd_2025"
+    assert cover_catalog.choose("automatic", *ames, cell_m=5.0, year=2021).name == "annual_nlcd_2021"
+    assert cover_catalog.choose("automatic", *omaha, cell_m=5.0).name == "annual_nlcd_2025"
     assert cover_catalog.choose("iowa_hrlc", *omaha).name == "iowa_hrlc_2009"
     p = cover_catalog.IowaHRLC()
     assert p.covers(*omaha).tolist() == [True, False]

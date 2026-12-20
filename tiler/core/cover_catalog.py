@@ -4,8 +4,8 @@ A provider says where it has data, which years it has, how to list its pieces fo
 (what is green and not forest or cropland: forest is painted over it, cropland under it) and cropland. Class numbers differ from source to source,
 so a stage asks the plan for them instead of a fixed list. One provider and one year per map: their classes can't be mixed in one raster.
 
-Automatic: the first national source whose data really covers the map (NLCD for the lower 48, NLCD for Alaska, NRCan for Canada; read from a coarse
-copy, so a point across a border counts as abroad), else ESA WorldCover, which covers the world. Esri's annual map is used only when asked for.
+Automatic: the first national source whose data really covers the map (Annual NLCD for the lower 48 and for Hawaii, NLCD for Alaska, NRCan for
+Canada; read from a coarse copy, so a point across a border counts as abroad), else ESA WorldCover, which covers the world. Esri's annual map is used only when asked for.
 Before those, when the map's cell is under 60 m (twice the national 30 m), a regional fine source that covers the whole map (FINE: Iowa's 1 m).
 The year: COVER_YEAR, "latest" (the default) = the provider's most recent.
 
@@ -20,7 +20,7 @@ from pyproj import Transformer
 
 from tiler.core.dem_catalog import Tile, at, sizes
 
-VERSION = 3                        # of the rule, the providers and their roles: a new one puts plans out of date
+VERSION = 4                        # of the rule, the providers and their roles: a new one puts plans out of date
 LATEST = "latest"
 ROLES = ("forest", "all_veg", "crops")
 COVERED = 0.98                     # automatic: a national source is taken when it has data at this share of the points (the margin may reach abroad)
@@ -89,6 +89,10 @@ class NLCD(Provider):
         ax, ay = self.axes
         return at(self.SERVICE.format(self.coverage) + f"&subset={ax}({x0:.0f},{x1:.0f})&subset={ay}({y0:.0f},{y1:.0f}){extra}")
 
+    def coarse_url(self, x0, x1, y0, y1, factor):
+        """A copy of the box with cells 1 / factor as fine as the source's."""
+        return self.url(x0, x1, y0, y1, f"&SCALEFACTOR={factor:.6f}")
+
     def covers(self, lon, lat):
         out = _in_boxes(lon, lat, self.boxes)
         if not out.any():
@@ -97,7 +101,7 @@ class NLCD(Provider):
         x, y = np.asarray(x), np.asarray(y)
         x0, x1, y0, y1 = x.min() - 1000, x.max() + 1000, y.min() - 1000, y.max() + 1000
         factor = min(30.0 / COARSE_M, COARSE * 30.0 / max(x1 - x0, y1 - y0))
-        a, transform = self.coarse(self.url(x0, x1, y0, y1, f"&SCALEFACTOR={factor:.6f}"))
+        a, transform = self.coarse(self.coarse_url(x0, x1, y0, y1, factor))
         rows, cols = (~transform @ (x, y))[::-1]
         rows = np.clip(np.floor(rows).astype(int), 0, a.shape[0] - 1)
         cols = np.clip(np.floor(cols).astype(int), 0, a.shape[1] - 1)
@@ -123,6 +127,53 @@ class NLCD(Provider):
         say(f"  {self.label}: {len(squares)} squares of {cell / 1000:g} km")
         return [Tile(f"{self.folder}{self.name}_{i}_{j}.tif", self.url(i * cell + offset, (i + 1) * cell + offset, j * cell + offset, (j + 1) * cell + offset),
                      (cell // 30) ** 2) for i, j in squares]
+
+
+ANNUAL_CITE = "U.S. Geological Survey (2024). Annual NLCD Collection 1 Science Products. U.S. Geological Survey data release. https://doi.org/10.5066/P94UXNTS"
+
+
+class AnnualNLCD(NLCD):
+    """Annual NLCD, Collection 1, lower 48: one map a year from 1985, 30 m, the same grid, classes and squares as NLCD. From the MRLC's map
+    service, which serves every year as one coverage with a time axis; only its WCS 1.0.0 reads that axis (2.0.1 fails on it)."""
+    SERVICE = ("https://www.mrlc.gov/geoserver/mrlc_Land-Cover-Native_conus_year_data/wcs?service=WCS&version=1.0.0&request=GetCoverage"
+               "&coverage=Land-Cover-Native_conus_year_data&format=GeoTIFF&crs=EPSG:5070")
+
+    def __init__(self, year):
+        Provider.__init__(self, f"annual_nlcd_{year}", "nlcd", f"Annual NLCD {year}", 30.0, NLCD_ROLES,
+                          {"what": f"Annual NLCD land cover {year} (Collection 1), 30 m, EPSG:5070, in squares of 150 km",
+                           "page": "https://www.usgs.gov/centers/eros/science/annual-national-land-cover-database",
+                           "licence": "public domain (US government)", "cite": ANNUAL_CITE,
+                           "varies": "made by the service on request: the same request may not give the same bytes"}, year)
+        self.crs = 5070
+        self.boxes = [s["bounds"] for s in _states()["states"].values() if s["lower_48"]]
+
+    def url(self, x0, x1, y0, y1, extra="", cells=None):
+        w, h = cells or (round((x1 - x0) / 30), round((y1 - y0) / 30))
+        return at(self.SERVICE + f"&bbox={x0:.0f},{y0:.0f},{x1:.0f},{y1:.0f}&width={w}&height={h}&TIME={self.year}-01-01T00:00:00.000Z")
+
+    def coarse_url(self, x0, x1, y0, y1, factor):
+        return self.url(x0, x1, y0, y1, cells=(max(1, round((x1 - x0) / 30 * factor)), max(1, round((y1 - y0) / 30 * factor))))
+
+
+class AnnualNLCDHawaii(Provider):
+    """Annual NLCD, Collection 1, Hawaii, from 2000: one zip a year for all the islands (3 MB; the map service's Hawaii coverage answers no
+    request), so a map anywhere in Hawaii takes the whole file."""
+    URL = "https://www.mrlc.gov/downloads/sciweb1/shared/mrlc/data-bundles/Annual_NLCD_LndCov_{}_HI_C1V0.zip"
+    BOXES = [(-160.8, 18.8, -154.7, 22.4)]          # the main islands (the NW islands are not in it)
+
+    def __init__(self, year):
+        super().__init__(f"annual_nlcd_hi_{year}", "nlcd_hawaii", f"Annual NLCD Hawaii {year}", 30.0, NLCD_ROLES,
+                         {"what": f"Annual NLCD land cover {year}, Hawaii (Collection 1), 30 m, Hawaii Albers, one zip for all the islands",
+                          "page": "https://www.usgs.gov/centers/eros/science/annual-national-land-cover-database",
+                          "licence": "public domain (US government)", "cite": ANNUAL_CITE}, year)
+
+    def covers(self, lon, lat):
+        return _in_boxes(lon, lat, self.BOXES)
+
+    def tiles(self, lon, lat, say=print):
+        url = at(self.URL.format(self.year))
+        say(f"  {self.label}: one file for all the islands")
+        return [Tile(f"{self.folder}{url.rsplit('/', 1)[1]}", url, sizes([url], say).get(url))]
 
 
 # ---------------------------------------------------------------- NRCan, Canada
@@ -251,10 +302,11 @@ class Esri(Provider):
 
 
 # ---------------------------------------------------------------- the rule
-YEARS = {"nlcd": (2001, 2004, 2006, 2008, 2011, 2013, 2016, 2019, 2021), "nlcd_alaska": (2001, 2011, 2016), "nrcan": (2010, 2015, 2020),
+YEARS = {"nlcd": tuple(range(1985, 2026)), "nlcd_hawaii": tuple(range(2000, 2026)), "nlcd_alaska": (2001, 2011, 2016), "nrcan": (2010, 2015, 2020),
          "worldcover": (2020, 2021), "esri": (2017, 2018, 2019, 2020, 2021, 2022, 2023), "iowa_hrlc": (2009,)}
-MAKE = {"nlcd": NLCD, "nlcd_alaska": lambda y: NLCD(y, "AK"), "nrcan": NRCan, "worldcover": WorldCover, "esri": Esri, "iowa_hrlc": IowaHRLC}
-AUTOMATIC = ("nlcd", "nlcd_alaska", "nrcan", "worldcover")             # in this order; the last covers the world
+MAKE = {"nlcd": AnnualNLCD, "nlcd_hawaii": AnnualNLCDHawaii, "nlcd_alaska": lambda y: NLCD(y, "AK"), "nrcan": NRCan, "worldcover": WorldCover,
+        "esri": Esri, "iowa_hrlc": IowaHRLC}
+AUTOMATIC = ("nlcd", "nlcd_hawaii", "nlcd_alaska", "nrcan", "worldcover")             # in this order; the last covers the world
 FINE = ("iowa_hrlc",)              # automatic, before those, when the map's cell is finer than twice theirs (30 m): regional sources, finer and older
 NATIONAL_CELL_M = 30.0
 PROVIDERS = ("automatic", *MAKE)

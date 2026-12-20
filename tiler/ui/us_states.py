@@ -147,16 +147,20 @@ ALASKA_ICE_ENTRY = """## ice/alaska_glaciers_2020/
 - size: 433
 - sha256: 0f5829bc66b6e00ab5312f33557e28fb8d122265c315a738a2e70ada6aa2228b
 """
-RGI02_ZIP = "ice/rgi7/RGI2000-v7.0-G-02_western_canada_usa.zip"
-RGI02 = RGI02_ZIP + "/RGI2000-v7.0-G-02_western_canada_usa.shp"
-RGI02_ENTRY = f"""## {RGI02_ZIP}
-- page: https://nsidc.org/data/nsidc-0770/versions/7 (regional files, glacier product: region 02, Western Canada and USA)
-- login: NASA Earthdata
-- what: Randolph Glacier Inventory 7.0, glacier outlines of region 02 (Western Canada and USA), around 2000
+# The West's glaciers and perennial snowfields: one small open file for WA, OR, CA, ID, MT, WY, CO and NV. Its server refuses programs (403),
+# so it is taken in by hand (browser, no login).
+WEST_ICE_ZIP = "ice/glaciers_american_west/Glacier_Outlines_24K.zip"
+WEST_ICE = WEST_ICE_ZIP + "/Glacier_Outlines_24K.shp"
+WEST_ICE_BYTES = 7_552_384
+WEST_ICE_ENTRY = f"""## {WEST_ICE_ZIP}
+- page: https://pdxscholar.library.pdx.edu/geology_data/4/ (Data Sets: Glacier_Outlines_24K.zip)
+- manual: the server refuses programs; download it in a browser (no login)
+- what: Glaciers and perennial snowfields of the American West (1 : 24,000 maps, revised on NAIP imagery), 5,036 outlines
 - used by: ICE_SOURCE
-- licence: CC BY 4.0
-- cite: RGI 7.0 Consortium, 2023. Randolph Glacier Inventory - A Dataset of Global Glacier Outlines, Version 7.0. Boulder, Colorado USA. NSIDC: National Snow and Ice Data Center. doi:10.5067/f6jmovy5navz
-- note: the file name follows RGI's own pattern; if the download is called otherwise, take it in with "Pick file..."
+- licence: CC0 1.0
+- cite: Fountain, A. G., Glenn, B. and Basagic, H. J. (2023). Data From: The Geography of Glaciers and Perennial Snowfields in the American West. Portland State University, Geology Faculty Datasets 4. https://doi.org/10.15760/geology-data.04
+- size: {WEST_ICE_BYTES}
+- sha256: 550F2A813A8A038140214C999C1A8C9F3E5224132B84FE04A60D49C72B2A8FB4
 """
 
 
@@ -217,20 +221,20 @@ def neighbours(project):
 
 
 def glaciers(states):
-    """The glacier inventories these states need: "alaska", "rgi02"."""
+    """The glacier inventories these states need: "alaska", "west"."""
     return sorted({data()["states"][s]["glaciers"] for s in states} - {""})
 
 
 def has_unknown_sizes(states):
-    """Are there files on the list whose size isn't known before they come (RGI)?"""
-    return "rgi02" in glaciers(states)
+    """Are there files on the list whose size isn't known before they come? None since the West's glaciers replaced RGI."""
+    return False
 
 
 def download_bytes(states, sea=False, around=False):
     """Without heights and land cover: the stages that collect them find those for the map. Files of unknown size count 0."""
     kinds = glaciers(states)
     return (FIXED_BYTES + (COUNTRIES_BYTES if sea or around else 0) + (CANADA_BYTES if around and near_canada(states) else 0)
-            + (DNR_BYTES if alaska_alone(states) else 0) + (ALASKA_ICE_BYTES if "alaska" in kinds else 0)
+            + (DNR_BYTES if alaska_alone(states) else 0) + (ALASKA_ICE_BYTES if "alaska" in kinds else 0) + (WEST_ICE_BYTES if "west" in kinds else 0)
             + sum(RIVER_FILES[r][1] for r in river_regions(states))
             + (HYDRO_3DHP_BYTES if alaska_alone(states) else sum(data()["states"][s]["water_bytes"] for s in states)))
 
@@ -245,7 +249,7 @@ def by_hand(states, around=False):
     """Names of the datasets on the list that have to be downloaded by hand (with a login, or in a browser)."""
     return ([*(["Statistics Canada's provinces"] if around and near_canada(states) else []),
              *(["Alaska's glacier outlines (NASA Earthdata login)"] if "alaska" in glaciers(states) else []),
-             *(["RGI 7.0 glacier outlines (NASA Earthdata login)"] if "rgi02" in glaciers(states) else [])])
+             *(["glacier outlines of the American West (browser, no login)"] if "west" in glaciers(states) else [])])
 
 
 def _bounds(states):
@@ -287,7 +291,7 @@ def sources_list(name, states, sea=False, around=False):
     out = [HEAD.format(name=name, states=in_words(states)), *map(rivers_entry, river_regions(states)),
            *([COUNTRIES_ENTRY] if sea or around else []), *([CANADA_ENTRY] if around and near_canada(states) else []),
            *([DNR_ENTRY] if alaska_alone(states) else []), *([ALASKA_ICE_ENTRY] if "alaska" in kinds else []),
-           *([RGI02_ENTRY] if "rgi02" in kinds else []), *([HYDRO_3DHP_ENTRY] if alaska_alone(states) else [])]
+           *([WEST_ICE_ENTRY] if "west" in kinds else []), *([HYDRO_3DHP_ENTRY] if alaska_alone(states) else [])]
     for s in ([] if alaska_alone(states) else states):
         state = data()["states"][s]
         out.append(f"## {_water(s)}\n- url: {USGS}/Hydrography/NHD/State/GPKG/NHD_H_{state['water']}_State_GPKG.zip\n"
@@ -336,7 +340,7 @@ def fill(project, states, print_mm, sea_mm=0, around=False):
     else:
         prep("land_mask", LAND_SOURCE=source(OUTLINES), LAND_WHERE=f"STUSPS IN ({codes})")
     if kinds:
-        ice = [source({"alaska": ALASKA_ICE, "rgi02": RGI02}[k]) for k in kinds]
+        ice = [source({"alaska": ALASKA_ICE, "west": WEST_ICE}[k]) for k in kinds]
         prep("ice", ICE_SOURCE=ice[0] if len(ice) == 1 else ice)
     if alaska_alone(states):
         prep("water", WATER_SOURCE=source(HYDRO_3DHP), WATER_SOURCE_LAYER="hydro_3dhp_all_waterbody", WATER_WHERE="featuretypelabel IN ('Lake', 'River')")
