@@ -658,7 +658,7 @@ def read_union(path, crs, layer=None, where=None, touching=None, min_km2=0.0, in
         gdf = gdf[gdf.geometry.notna() & ~gdf.geometry.is_empty]
         if gdf.crs is None:
             raise SystemExit(f"{path} has no CRS; set one in QGIS (Layer Properties -> Source) and save again")
-        gdf = gdf.to_crs(crs)
+        gdf = _to_map(gdf, crs, touching)
         if touching is not None:
             gdf = gdf[gdf.intersects(shapely.box(*touching.bounds))]
             if cut and len(gdf):
@@ -685,6 +685,24 @@ def read_union(path, crs, layer=None, where=None, touching=None, min_km2=0.0, in
         warn(f"{lines:,} lines in {os.path.basename(path)} are not used: only polygons count here"
              + (" (rivers drawn as lines go into WATER_LINES_SOURCE)" if touching is not None else ""))
     return polys_only((union_in_blocks if in_blocks else shapely.union_all)(shapely.make_valid(geoms))), len(geoms)
+
+
+def _to_map(gdf, crs, touching=None):
+    """Features reprojected to the map. Those that come out with infinite coordinates (other continents of a world file, in a UTM zone) are cut
+    to the box around `touching` in their own projection first, and reprojected again; without `touching` they are left out."""
+    out = gdf.to_crs(crs)
+    bad = ~np.isfinite(out.geometry.bounds.to_numpy()).all(axis=1)
+    if not bad.any():
+        return out
+    keep = out.geometry.values.copy()
+    if touching is not None:
+        window = gpd.GeoSeries([shapely.segmentize(shapely.box(*touching.bounds), max(touching.bounds[2] - touching.bounds[0],
+                                                                                     touching.bounds[3] - touching.bounds[1]) / 50)],
+                               crs=crs).to_crs(gdf.crs).iloc[0].envelope
+        again = gpd.GeoSeries(shapely.clip_by_rect(np.array(gdf.geometry.values[bad]), *window.bounds), crs=gdf.crs).to_crs(crs)
+        keep[bad] = again.values
+    out = out.set_geometry(keep)
+    return out[np.isfinite(out.geometry.bounds.to_numpy()).all(axis=1)]          # empty ones (bounds NaN) go too
 
 
 def _portions(path, layer, where):

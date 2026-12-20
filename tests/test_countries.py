@@ -80,6 +80,20 @@ def test_unmapped_stage_added_later(tmp_path):
     assert project.get("UNMAPPED_WHERE", which="prep") == "CNTR_ID NOT IN ('CH')"
 
 
+def test_world_file_in_a_utm_zone(tmp_path):
+    """Countries on the other side of the world come out of a UTM zone with infinite coordinates: they are cut to the area first, or left out."""
+    from shapely.geometry import box
+    from tiler.core.prep_inputs import read_union
+    path = tmp_path / "world.gpkg"
+    gpd.GeoDataFrame({"CNTR_ID": ["LU", "BE", "NZ", "RU"]}, geometry=[box(5.7, 49.4, 6.5, 50.2), box(2.5, 49.5, 5.7, 51.5), box(166, -47, 178, -34),
+                                                                     box(19, 41, 180, 82)], crs=4326).to_file(path)
+    near = gpd.GeoSeries([box(5.5, 49.2, 6.7, 50.4)], crs=4326).to_crs(32632).iloc[0]
+    g, n = read_union(str(path), "EPSG:32632", where="CNTR_ID <> 'LU'", touching=near)
+    assert n == 1 and g.is_valid and not g.is_empty and g.bounds[0] > 0                     # Belgium; Russia's far side and New Zealand gone
+    g, n = read_union(str(path), "EPSG:32632", where="CNTR_ID <> 'LU'", touching=near, cut=True)
+    assert g.is_valid and g.within(near.envelope.buffer(1))
+
+
 def test_scale_warning():
     assert countries.check_scale("VA", 300) and not countries.check_scale("FR", 300)
 

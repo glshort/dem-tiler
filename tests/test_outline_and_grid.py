@@ -114,6 +114,19 @@ def test_grid_leaves_room_for_the_prime_tower(tmp_path):
     assert make_grid(outline, [(290 * mm, 310 * mm)], 3 * mm, 0, None, lambda cell: False) is None
 
 
+def test_islands_close_together_are_one_group():
+    """A coast drawn without a margin is many outlines close together (Norway: 66): islands less than two reaches apart stay with the land they lie
+    off, or with each other, and no tile is left empty."""
+    sizes = [(290, 260), (240, 310)]
+    main = box(0, 0, 1_000, 800)
+    skerries = [Point(1_004 + 7 * i, 400).buffer(2) for i in range(5)]          # 2 mm off the coast and 3 mm apart: reach 3
+    far = [Point(-400, 500).buffer(60), Point(-400, 625).buffer(60)]            # two islands 5 mm apart, far off: a tile together
+    cells, held, _ = make_grid(shapely.union_all([main, *skerries, *far]), sizes, 3, 0.1)
+    assert all(not g.is_empty for g in held) and all(not c.is_empty for c in cells)
+    assert sum(g.intersects(far[0]) for g in held) == 1 and next(g for g in held if g.intersects(far[0])).intersects(far[1])
+    assert all(any(g.contains(s) for g in held) or sum(g.intersects(s) for g in held) > 1 for s in skerries)
+
+
 def test_islands_get_their_own_tiles():
     sizes = [(290, 260), (240, 310)]
     main, near, far = box(0, 0, 1_000, 800), Point(-80, 400).buffer(60), Point(-400, 500).buffer(100)

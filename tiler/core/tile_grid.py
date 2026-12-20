@@ -135,8 +135,21 @@ def make_grid(outline, sizes, reach, small, crs=None, printable=None):
     return made and (*made, False)
 
 
+def _groups(outline, apart):
+    """The outline's separate parts, those less than `apart` from each other taken together (islands off a coast drawn without a margin): a tile
+    of its own is only for a group that stands apart."""
+    parts = list(shapely.get_parts(outline))
+    blobs = list(shapely.get_parts(shapely.union_all(shapely.buffer(np.array(parts), apart / 2, join_style="mitre"))))
+    if len(blobs) == len(parts):
+        return parts
+    tree, groups = shapely.STRtree(blobs), {}
+    for p in parts:
+        groups.setdefault(int(tree.query(p.representative_point(), predicate="intersects")[0]), []).append(p)
+    return [shapely.union_all(g) if len(g) > 1 else g[0] for g in groups.values()]
+
+
 def _make_grid(lines, outline, sizes, reach, small, fits):
-    parts = sorted(shapely.get_parts(outline), key=lambda p: -p.area)
+    parts = sorted(_groups(outline, 2 * reach), key=lambda p: -p.area)
     alone = [p for p in parts[1:] if fits(room := p.buffer(reach, join_style="mitre"), room)]
     if alone:
         made = _rows_and_columns(lines, shapely.union_all([p for p in parts if p not in alone]), sizes, reach, small, fits)
