@@ -71,7 +71,7 @@ class NewProjectDialog(QDialog):
         row.addWidget(change)
 
         self.search = QLineEdit(placeholderText="Name or code (Iowa, US-IA, GL)", clearButtonEnabled=True)
-        self.only = QCheckBox("Recipes only")
+        self.only = QCheckBox("Recipes only", checked=True)                 # on at first: places without a recipe out of sight
         self.note = QLabel()
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Place", "Code"])

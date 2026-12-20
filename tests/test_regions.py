@@ -44,6 +44,9 @@ def test_tree(app, tmp_path):
     d = NewProjectDialog(tmp_path)
     assert d.kind.itemText(1) == "Region template"
     assert d.root.text(0) == "World" and d.root.isExpanded()
+    assert d.only.isChecked() and d.item("JP").isHidden() and not d.item("FR").isHidden()             # recipes only, at first
+    d.only.setChecked(False)
+    assert not d.item("JP").isHidden()
     picks = [i.code for i in d._pickable]
     assert len(d._item_of) < 400 and "GL" in picks and "FR" in picks and "US-IA" not in picks   # countries are made, their parts when opened
     japan, usa = d.item("JP"), d.item("US")
