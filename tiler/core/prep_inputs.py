@@ -642,19 +642,20 @@ LINE_TYPES = ("LineString", "MultiLineString", "LinearRing")
 READ_FEATURES = 50_000             # polygons held in memory at a time while reading
 
 
-def read_union(path, crs, layer=None, where=None, touching=None, min_km2=0.0, in_blocks=False, join_by=None, cut=False):
+def read_union(path, crs, layer=None, where=None, touching=None, min_km2=0.0, in_blocks=False, join_by=None, cut=False, layers=None):
     """All polygons of a vector file (or a list of files), reprojected, repaired and dissolved into one geometry.
     layer: one layer's name, or a list of names (their features all count); where: SQL filter on the attributes, or a list of them, one per file
     ("" = all its features); touching: only features that intersect this geometry (in crs); min_km2: only features at least
     this big; in_blocks: faster, but rings may start at another point, and the outermost border's smoothing depends on that (it moved by km).
     join_by: attribute that says which polygons belong together (a river's name or number): min_km2 counts for all of them as one.
     cut: features cut to the box around `touching` as they are read, so a province or a country is never dissolved whole (only where
-    nothing is judged by its whole size).
+    nothing is judged by its whole size). layers: one `layer` per file instead (files of different kinds side by side).
     Returns (geometry, number of features used)."""
     kept, areas, names, lines = [], [], [], 0
     paths = path if isinstance(path, list) else [path]
     wheres = where if isinstance(where, list) else [where] * len(paths)
-    for path, gdf in ((p, gdf) for p, w in zip(paths, wheres) for gdf, _ in _portions(p, layer, w)):        # in portions: of a million lakes only the big ones are needed
+    layers = layers if layers is not None else [layer] * len(paths)
+    for path, gdf in ((p, gdf) for p, w, one in zip(paths, wheres, layers) for gdf, _ in _portions(p, one, w)):        # in portions: of a million lakes only the big ones are needed
         gdf = gdf[gdf.geometry.notna() & ~gdf.geometry.is_empty]
         if gdf.crs is None:
             raise SystemExit(f"{path} has no CRS; set one in QGIS (Layer Properties -> Source) and save again")
@@ -2051,17 +2052,26 @@ def water_view(C):
         found = json.loads(water_plan_path(C).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         raise Waiting("surface water needs water_plan.json: run the Collect surface water stage first", "water_collect")
-    shared, inner = sources.shared_folder(C["_PROJECT"]), found.get("inner") or ""
-    files = [str(shared / t["path"]) + (f"/{inner}" if inner else "") for t in found["tiles"] if t.get("source", found["provider"]) == found["provider"]]
+    shared = sources.shared_folder(C["_PROJECT"])
+    groups = water_catalog.polygon_groups(found)
+    files, layers, wheres = [], [], []
+    for name, layer, where, inner in groups:
+        for t in found["tiles"]:
+            if t.get("source", found["provider"]) == name:
+                files.append(str(shared / t["path"]) + (f"/{inner}" if inner else ""))
+                layers.append(C["WATER_SOURCE_LAYER"] or layer)
+                wheres.append(C["WATER_WHERE"] or where)
     out = dict(C)
     out["WATER_SOURCE"] = files[0] if len(files) == 1 else files
-    out["WATER_SOURCE_LAYER"] = C["WATER_SOURCE_LAYER"] or found.get("layer")
-    out["WATER_WHERE"] = C["WATER_WHERE"] or found.get("where")
+    out["WATER_SOURCE_LAYER"] = C["WATER_SOURCE_LAYER"] or groups[0][1]
+    out["WATER_WHERE"] = C["WATER_WHERE"] or groups[0][2]
+    if len(groups) > 1:                                 # providers side by side: each file is read with its own layer and filter
+        out["_WATER_LAYERS"], out["_WATER_WHERES"] = layers, wheres
     if extra := found.get("extra"):
         about = next(s for s in found["sources"] if s["name"] == extra["source"])
         out["_WATER_EXTRA"] = {"paths": [str(shared / t["path"]) for t in found["tiles"] if t.get("source") == extra["source"]],
                                "values": extra["values"], "label": about["label"], "cell_m": about.get("cell_m"),
-                               "detail_m": water_catalog.DETAIL_M.get(found["provider"], 0.0)}
+                               "detail_m": water_catalog.detail_of(found)}
     return out
 
 
@@ -2468,6 +2478,8 @@ def plan_water(C, create=False):
     params.update(_extra_sizes(C, "water"), edits=edits_id(C, "WATER_EDITS", create), **more)
     if C["WATER_JOIN_BY"]:                                # these came later: only there when used, so older results stay up to date
         params["WATER_JOIN_BY"] = C["WATER_JOIN_BY"]
+    if C.get("_WATER_LAYERS"):                            # NHD and OpenStreetMap side by side
+        params["per_file"] = {"layers": C["_WATER_LAYERS"], "wheres": C["_WATER_WHERES"]}
     if C["WATER_LINES_SOURCE"]:
         params.update({k: C[k] for k in (*_line_sizes(), "WATER_LINES_SOURCE_LAYER", "WATER_LINES_WHERE")})
     if extra := C.get("_WATER_EXTRA"):                  # only then: other results stay up to date
@@ -2510,8 +2522,9 @@ def stage_water(C, force):
     with step("Reading and dissolving the lakes and rivers"):
         water, n_src, lines, n_lines = Polygon(), 0, [], 0
         if C["WATER_SOURCE"]:
-            water, n_src = read_union([sources.local(p, unpacked(C), info=info, shared=sources.shared_folder(C["_PROJECT"])) for p in water_sources(C)], crs, C["WATER_SOURCE_LAYER"], C["WATER_WHERE"], touching=outer_border(C),
-                                      min_km2=C["WATER_MIN_SOURCE_KM2"], in_blocks=True, join_by=C["WATER_JOIN_BY"])
+            water, n_src = read_union([sources.local(p, unpacked(C), info=info, shared=sources.shared_folder(C["_PROJECT"])) for p in water_sources(C)], crs,
+                                      C["WATER_SOURCE_LAYER"], C.get("_WATER_WHERES") or C["WATER_WHERE"], touching=outer_border(C),
+                                      min_km2=C["WATER_MIN_SOURCE_KM2"], in_blocks=True, join_by=C["WATER_JOIN_BY"], layers=C.get("_WATER_LAYERS"))
             water = polys_only(shapely.force_2d(water))
     if C["WATER_SOURCE"] and water.is_empty:
         warn("no lakes or rivers on this map: check WATER_SOURCE, WATER_WHERE and WATER_MIN_SOURCE_KM2")

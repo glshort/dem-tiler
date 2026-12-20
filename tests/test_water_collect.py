@@ -45,23 +45,26 @@ INDEX = {"type": "FeatureCollection", "features": [
 
 
 def pick(lon, lat, which="automatic"):
+    """(NHD states, OSM wanted at each point, OSM regions for all the points)."""
     regs = water_catalog.regions(INDEX)
     within = water_catalog.inside(regs, np.asarray(lon, float), np.asarray(lat, float))
-    kind, states = water_catalog.choose(which, regs, within)
-    return kind, states, [r.id for r in water_catalog.osm_regions(regs, within)[0]]
+    states, osm = water_catalog.choose(which, regs, within)
+    return states, osm.tolist(), [r.id for r in water_catalog.osm_regions(regs, within)[0]]
 
 
 def test_the_provider_and_files():
-    assert pick([-93.6, -92], [42.0, 41.5])[:2] == ("nhd", ["IA"])                    # Ames: one state
-    assert pick([-96.5, -95.5], [41.5, 41.5])[:2] == ("nhd", ["IA", "NE"])           # over the state line: both files
-    assert pick([-96.0], [41.5])[:2] == ("nhd", ["IA", "NE"])                         # in both outlines
-    assert pick([-83.0], [42.3])[0] == "osm"                                          # Detroit / Windsor: also in Ontario's outline
-    assert pick([-83.0, -93.0], [42.3, 42.0])[0] == "osm"                             # one point abroad: OSM for all
+    assert pick([-93.6, -92], [42.0, 41.5])[:2] == (["IA"], [False, False])          # Ames: one state
+    assert pick([-96.5, -95.5], [41.5, 41.5])[:2] == (["IA", "NE"], [False, False])  # over the state line: both files
+    assert pick([-96.0], [41.5])[:2] == (["IA", "NE"], [False])                       # in both outlines
+    assert pick([-83.0], [42.3])[:2] == (["MI"], [True])                              # Detroit / Windsor: also in Ontario's outline: both
+    assert pick([-80.0, -93.0], [45.0, 42.0])[:2] == (["IA"], [True, False])          # one point abroad: OSM there only
     assert pick([-120.0], [38.0])[2] == ["norcal"]                                    # the smallest region with a file
     assert pick([-120.0], [37.05])[2] == ["norcal", "socal"]                          # where two overlap, both
+    assert pick([2.0, 7.0], [5.0, 5.0])[:2] == ([], [True, True])                     # no US state: OSM alone
     assert pick([2.0, 7.0], [5.0, 5.0])[2] == ["testland", "testland/east"]           # west: only the country has it; east: its part
-    assert pick([-93.6], [42.0], "osm")[:3] == ("osm", None, ["us/iowa"])
-    with pytest.raises(SystemExit, match="not all in the US"):
+    assert pick([-93.6], [42.0], "osm") == ([], [True], ["us/iowa"])
+    assert pick([-80.0, -93.0], [45.0, 42.0], "nhd")[:2] == (["IA"], [True, False])   # nhd named: OSM beyond the US all the same
+    with pytest.raises(SystemExit, match="no part of this map is in a US state"):
         pick([2.0], [5.0], "nhd")
     regs = water_catalog.regions(INDEX)
     assert water_catalog.osm_regions(regs, water_catalog.inside(regs, [100.0], [0.0]))[1] == 1.0       # nothing holds it
@@ -80,6 +83,23 @@ def test_plan(monkeypatch, server):
     assert [t["path"] for t in found["tiles"]] == ["water/osm/us/iowa-latest-free.shp.zip"]
 
 
+def test_plan_across_the_border(monkeypatch, server):
+    """Michigan and Ontario: NHD for Michigan, Ontario's extract for the rest, Michigan's extract not at all; each with its own layer and filter."""
+    monkeypatch.setenv(dem_catalog.STAND_IN, server.url)
+    server.files["/download.geofabrik.de/index-v1.json"] = json.dumps(INDEX).encode()
+    server.files["/prd-tnm.s3.amazonaws.com/StagedProducts/Hydrography/NHD/State/GPKG/NHD_H_Michigan_State_GPKG.zip"] = b"x" * 10
+    server.files["/download.geofabrik.de/canada/ontario-latest-free.shp.zip"] = b"y" * 5
+    server.files["/download.geofabrik.de/us/michigan-latest-free.shp.zip"] = b"z" * 5
+    for which in ("automatic", "nhd"):
+        found = water_catalog.plan((np.array([-85.0, -83.0, -80.0]), np.array([44.0, 42.3, 45.0])), which, say=lambda *a: None)
+        assert found["provider"] == "nhd+osm" and not found["warnings"], found
+        assert [(t["path"], t["source"]) for t in found["tiles"]] == [("water/nhd/NHD_H_Michigan_State_GPKG.zip", "nhd"),
+                                                                      ("water/osm/canada/ontario-latest-free.shp.zip", "osm")]
+        assert water_catalog.polygon_groups(found) == [("nhd", ["NHDWaterbody", "NHDArea"], "FType IN (390, 436, 460)", ""),
+                                                       ("osm", None, "fclass IN ('water', 'reservoir', 'river')", "gis_osm_water_a_free_1.shp")]
+        assert water_catalog.detail_of(found) == 12.0
+
+
 def osm_zip(folder):
     """The synthetic map's lakes as a Geofabrik shapefile zip: its water layer, with OpenStreetMap's fclass."""
     lakes = gpd.read_file(folder / "lakes.gpkg")
@@ -92,6 +112,38 @@ def osm_zip(folder):
         for f in out.iterdir():
             z.write(f, f.name)
     return buffer.getvalue()
+
+
+def test_two_kinds_of_file_side_by_side(tmp_path):
+    """A plan with NHD and OpenStreetMap: each file read with its own layer and filter, the water of both taken."""
+    _, prep = make_project(tmp_path, variant="veg")
+    run("tiler.core.prep_inputs", prep)
+    interim = tmp_path / "interim"
+    before = area(interim / "water_mask.gpkg")
+    lakes = gpd.read_file(tmp_path / "lakes.gpkg").reset_index(drop=True)
+    half = lakes.index % 2 == 0
+    nhd = lakes[half].assign(FType=lakes[half]["kind"].map({"Lake": 390, "River": 460, "Bay": 999}))[["FType", "geometry"]]
+    folder = tmp_path / "sources" / "water"
+    (folder / "nhd").mkdir(parents=True)
+    nhd.to_file(folder / "nhd" / "state.gpkg", layer="NHDWaterbody")
+    nhd.iloc[:0].to_file(folder / "nhd" / "state.gpkg", layer="NHDArea")
+    (folder / "osm").mkdir()
+    rest = tmp_path / "rest"
+    rest.mkdir()
+    lakes[~half].to_file(rest / "lakes.gpkg")
+    (folder / "osm" / "region.shp.zip").write_bytes(osm_zip(rest))
+    plan = {"version": 2, "provider": "nhd+osm", "layer": None, "where": None, "inner": "",
+            "polygons": [{k: s[k] for k in ("name", "layer", "where", "inner")} for s in (water_catalog.NHD, water_catalog.OSM)],
+            "sources": [{k: s[k] for k in ("name", "label", "folder", "info")} for s in (water_catalog.NHD, water_catalog.OSM)], "warnings": [],
+            "tiles": [{"path": "water/nhd/state.gpkg", "url": "", "size": None, "source": "nhd"},
+                      {"path": "water/osm/region.shp.zip", "url": "", "size": None, "source": "osm"}]}
+    (interim / "water_plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    set_line(prep, "WATER_SOURCE", '""')
+    set_line(prep, "WATER_WHERE", '""')
+    prep.write_text(prep.read_text(encoding="utf-8") + '[water_collect]\nWATER_PROVIDER = "automatic"\n', encoding="utf-8")
+    out = run("tiler.core.prep_inputs", prep, "--only", "water")
+    assert "Surface water from state.gpkg and gis_osm_water_a_free_1.shp" in out, out
+    assert abs(area(interim / "water_mask.gpkg") / before - 1) < 0.01          # all the lakes, the bay filtered out in either half
 
 
 def area(path):

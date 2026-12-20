@@ -1,11 +1,12 @@
 """Where lake and river polygons can be downloaded for a map (see plan()), for the stage "Collect surface water".
 
-Two providers, one per map (their layers and attributes differ):
+Two providers (their layers and attributes differ; each file is read with its own):
 - nhd: the USGS National Hydrography Dataset, one GeoPackage per US state (the files the US state template uses); lakes / ponds, reservoirs and
   rivers drawn as areas.
 - osm: OpenStreetMap water polygons as Geofabrik extracts them (shapefiles, one zip per region; the smallest regions that hold the map), anywhere.
-Automatic: nhd when every point of the map lies in a US state and in no other country, else osm. Which state or region a point is in is read from
-Geofabrik's index of its regions (their outlines reach a little past the borders, so a point near a border counts as abroad too: osm then).
+Automatic (and nhd): NHD for the points in a US state, OpenStreetMap for the rest (a map across the border: both, and the water stage takes all of
+both). Which state or region a point is in is read from Geofabrik's index of its regions (their outlines reach a little past the borders, so a point
+near a border counts for both countries: both are taken there).
 
 Extra water from a raster (WATER_EXTRA, "automatic" or "none"), as for the heights: each vector provider has a detail on the ground (DETAIL_M:
 NHD's 1 : 24,000, about 12 m). When the map wants finer (half its cell, as heights do) and a raster with smaller cells covers the map (EXTRAS, the
@@ -24,7 +25,7 @@ import shapely
 
 from tiler.core.dem_catalog import Tile, ask_json, at, sizes
 
-VERSION = 1                        # of the rule and the providers: a new one puts plans out of date
+VERSION = 2                        # of the rule and the providers: a new one puts plans out of date (2: NHD and OSM side by side)
 INDEX = "https://download.geofabrik.de/index-v1.json"
 ROOT = Path(__file__).resolve().parents[2]
 PROVIDERS = ("automatic", "nhd", "osm")
@@ -126,23 +127,28 @@ def osm_regions(regs, within):
     return [regs[i] for i in sorted(picked, key=lambda i: regs[i].id)], missed / max(1, within.shape[1])
 
 
-def us_states_of(regs, within):
-    """Postal codes of the US states the points lie in, if every point lies in one and in no other country's region (else None)."""
-    states = np.array([r.state is not None and r.state in _states() and bool(_states()[r.state].get("water")) for r in regs])
-    foreign = np.array([r.foreign and r.state is None for r in regs])
-    if not within.shape[1] or not within[states].any(axis=0).all() or within[foreign].any():
-        return None
-    return sorted({regs[i].state for i in np.flatnonzero(states & within.any(axis=1))})
+def _nhd_states(regs):
+    return np.array([r.state is not None and r.state in _states() and bool(_states()[r.state].get("water")) for r in regs], bool)
 
 
 def choose(which, regs, within):
-    """("nhd", states) or ("osm", None): the provider named, or (automatic) NHD where it covers the whole map."""
-    states = us_states_of(regs, within)
-    if which == "nhd" and not states:
-        raise SystemExit("WATER_PROVIDER nhd: this map is not all in the US (NHD covers US states only); use automatic or osm")
-    if which == "nhd" or (which == "automatic" and states):
-        return "nhd", states
-    return "osm", None
+    """(US states for NHD, [point] -> OpenStreetMap is wanted there): the provider named, or (automatic) NHD for the points in a US state and
+    OpenStreetMap for the rest. A point near a border lies in both countries' outlines (Geofabrik's reach past the border): it wants both, since
+    NHD stops at the border and which side the point is on is not known. With nhd the same, but a map with no point in a US state is an error.
+    osm: OpenStreetMap for every point."""
+    n = within.shape[1]
+    if which == "osm":
+        return [], np.ones(n, bool)
+    states = _nhd_states(regs)
+    foreign = np.array([r.foreign and r.state is None for r in regs], bool)
+    in_state = within[states].any(axis=0) if states.any() else np.zeros(n, bool)
+    abroad = within[foreign].any(axis=0) if foreign.any() else np.zeros(n, bool)
+    if which == "nhd" and not in_state.any():
+        raise SystemExit("WATER_PROVIDER nhd: no part of this map is in a US state (NHD covers US states only); use automatic or osm")
+    if not in_state.any():
+        return [], np.ones(n, bool)
+    picked = sorted({regs[i].state for i in np.flatnonzero(states & within[:, in_state].any(axis=1))})
+    return picked, abroad | ~in_state
 
 
 def _osm_path(url):
@@ -178,30 +184,40 @@ def plan(points, which, say=print, index=None, cell_m=None, extra="automatic", e
     lon, lat = points
     regs = regions(index)
     within = inside(regs, lon, lat)
-    kind, states = choose(which, regs, within)
-    warnings = []
-    if kind == "nhd":
-        source = NHD
+    states, osm = choose(which, regs, within)
+    warnings, used, tiles = [], [], []
+    if states:
         urls = {s: at(NHD_URL.format(_states()[s]["water"])) for s in states}
         say(f"  NHD: {len(states)} state{'s' if len(states) != 1 else ''} ({', '.join(states)})")
         found = sizes(list(urls.values()), say)
-        tiles = [Tile(f"{NHD['folder']}{u.rsplit('/', 1)[1]}", u, found.get(u)) for u in urls.values()]
         warnings += [f"NHD has no file for {s} at {urls[s]}" for s in states if urls[s] not in found]
-        tiles = [t for t in tiles if t.url in found]
-    else:
-        source = OSM
-        picked, missed = osm_regions(regs, within)
+        tiles += [(NHD, Tile(f"{NHD['folder']}{u.rsplit('/', 1)[1]}", u, found.get(u))) for u in urls.values() if u in found]
+        used.append(NHD)
+    if osm.any():
+        mine = within[:, osm]
+        nhd_has = within[_nhd_states(regs)].any(axis=0)[osm] if states else np.zeros(osm.sum(), bool)
+        if states:              # where NHD has the US side, only the other country's extracts: the US state's own would repeat NHD
+            us = np.array([r.state is not None or r.countries == ["US"] for r in regs], bool)
+            mine = mine & ~(us[:, None] & nhd_has[None, :])
+        picked, _ = osm_regions(regs, mine)
         say(f"  OpenStreetMap: {len(picked)} Geofabrik extract{'s' if len(picked) != 1 else ''} ({', '.join(r.name for r in picked)})")
-        if missed:
-            warnings.append(f"no Geofabrik extract with shapefiles holds {100 * missed:.1f}% of the map's area points: no water there")
+        shp = np.array([r.shp is not None for r in regs], bool)
+        lost = ~(mine & shp[:, None]).any(axis=0) & ~nhd_has
+        if lost.any():
+            warnings.append(f"no Geofabrik extract with shapefiles holds {100 * lost.sum() / len(lon):.1f}% of the map's area points: no water there")
         urls = [at(r.shp) for r in picked]
         found = sizes(urls, say)
-        tiles = [Tile(_osm_path(r.shp), u, found.get(u)) for r, u in zip(picked, urls) if u in found]
+        tiles += [(OSM, Tile(_osm_path(r.shp), u, found.get(u))) for r, u in zip(picked, urls) if u in found]
         warnings += [f"{r.shp}: not there" for r, u in zip(picked, urls) if u not in found]
-    about = {k: source[k] for k in ("name", "label", "folder", "info")}
-    out = {"version": VERSION, "provider": source["name"], "layer": source["layer"], "where": source["where"], "inner": source["inner"],
-           "sources": [about], "warnings": warnings,
-           "tiles": [{"path": t.path, "url": t.url, "size": t.size, "source": source["name"]} for t in tiles]}
+        if picked:
+            used.append(OSM)
+    first = used[0] if used else (NHD if states else OSM)
+    kind = first["name"]
+    out = {"version": VERSION, "provider": "+".join(s["name"] for s in used) or kind,
+           "layer": first["layer"], "where": first["where"], "inner": first["inner"],         # the first; "polygons" has each
+           "polygons": [{k: s[k] for k in ("name", "layer", "where", "inner")} for s in used],
+           "sources": [{k: s[k] for k in ("name", "label", "folder", "info")} for s in used], "warnings": warnings,
+           "tiles": [{"path": t.path, "url": t.url, "size": t.size, "source": s["name"]} for s, t in tiles]}
     if picked := choose_extra(kind, np.asarray(lon), np.asarray(lat), cell_m, extra, extras):
         p, values = picked
         mine = p.covers(lon, lat)
@@ -214,5 +230,17 @@ def plan(points, which, say=print, index=None, cell_m=None, extra="automatic", e
         out["tiles"] += [{"path": t.path, "url": t.url, "size": t.size, "source": p.name, **({"window": list(t.window)} if t.window else {})}
                          for t in more]
     elif extra_wanted(kind, cell_m, extra):
-        say(f"  no raster finer than {source['label']} covers this map: polygons only")
+        say(f"  no raster finer than {first['label']} covers this map: polygons only")
     return out
+
+
+def detail_of(plan):
+    """What the plan's polygons show on the ground (m): the coarsest of its providers."""
+    names = [p["name"] for p in plan.get("polygons", [])] or [plan.get("provider")]
+    return max((DETAIL_M.get(n, 0.0) for n in names), default=0.0)
+
+
+def polygon_groups(plan):
+    """[(provider name, layer, where, file inside the download)] of a plan, one per provider of polygons."""
+    return [(p["name"], p["layer"], p["where"], p["inner"]) for p in plan.get("polygons", [])] \
+        or [(plan["provider"], plan.get("layer"), plan.get("where"), plan.get("inner") or "")]
