@@ -41,10 +41,12 @@ def remote(url):
 class CogBlocks(Source):
     """A source of one COG at `url`, fetched in blocks. boxes: (west, south, east, north) where it may have data, so that maps elsewhere never ask."""
 
-    def __init__(self, name, label, url, cell_m, kind, datum, info, boxes, block=BLOCK, spacing_m=3000.0, folder=None, bytes_per_cell=BYTES_PER_CELL):
-        """folder: below the shared one, if not elevation/<name>/ (land cover, say); bytes_per_cell: about, compressed (heights 2.4, classes 0.3)."""
+    def __init__(self, name, label, url, cell_m, kind, datum, info, boxes, block=BLOCK, spacing_m=3000.0, folder=None, bytes_per_cell=BYTES_PER_CELL,
+                 empty=()):
+        """folder: below the shared one, if not elevation/<name>/ (land cover, say); bytes_per_cell: about, compressed (heights 2.4, classes 0.3);
+        empty: values that mean no data besides the file's nodata (land cover padded with 0 outside its region)."""
         super().__init__(name, label, cell_m, kind, datum, info, spacing_m=spacing_m)
-        self.url, self.boxes, self.block, self._folder, self.bytes_per_cell = url, boxes, block, folder, bytes_per_cell
+        self.url, self.boxes, self.block, self._folder, self.bytes_per_cell, self.empty = url, boxes, block, folder, bytes_per_cell, tuple(empty)
 
     @property
     def folder(self):
@@ -74,6 +76,8 @@ class CogBlocks(Source):
         have = ~np.ma.getmaskarray(coarse)
         if self.header["nodata"] is not None:
             have &= np.asarray(coarse.data) != self.header["nodata"]
+        if self.empty:
+            have &= ~np.isin(np.asarray(coarse.data), self.empty)
         rr = np.minimum((r[inside] - r0) * shape[0] // (r1 - r0), shape[0] - 1)
         cc = np.minimum((c[inside] - c0) * shape[1] // (c1 - c0), shape[1] - 1)
         data[inside] = have[rr, cc]

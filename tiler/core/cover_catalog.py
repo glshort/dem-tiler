@@ -6,7 +6,9 @@ so a stage asks the plan for them instead of a fixed list. One provider and one 
 
 Automatic: the first national source whose data really covers the map (Annual NLCD for the lower 48 and for Hawaii, NLCD for Alaska, NRCan for
 Canada; read from a coarse copy, so a point across a border counts as abroad), else ESA WorldCover, which covers the world. Esri's annual map is used only when asked for.
-Before those, when the map's cell is under 60 m (twice the national 30 m), a regional fine source that covers the whole map (FINE: Iowa's 1 m).
+Before those, when the map's cell is under 60 m (twice the national 30 m), a regional fine source that covers the whole map (FINE: Iowa's 1 m,
+the Chesapeake Bay watershed's 1 m, EPA's 1 m for the rest of PA, WV and VA, NOAA C-CAP's refined 1 m for Maine, Rhode Island and some coasts): of those, the coarsest with cells at most half the map's, else the finest.
+A map that reaches across two of them gets neither (their classes differ): the national source then.
 The year: COVER_YEAR, "latest" (the default) = the provider's most recent.
 
 The area is given as points in longitude and latitude, as for the heights (dem_catalog.area_points)."""
@@ -245,6 +247,126 @@ class IowaHRLC(Provider):
         return [Tile(f"{self.folder}HRLC_2009_{n}.zip", at(url.format(int(n))), counties[n][1]) for n in numbers]
 
 
+# ---------------------------------------------------------------- regional 1 m, files per county (configs/fine_cover.json)
+@cache
+def _fine_files(key):
+    """[(outline, file record)] of a source in configs/fine_cover.json (tools/make_fine_cover.py)."""
+    import shapely
+    import shapely.geometry
+    d = json.loads((ROOT / "configs" / "fine_cover.json").read_text(encoding="utf-8"))[key]
+    shape = lambda g: shapely.make_valid(shapely.geometry.shape(g))           # noqa: E731  simplified outlines may cross themselves
+    return [(shape(f["outline"]) if "outline" in f else shapely.union_all([shape(o) for o in f["outlines"]]), f) for f in d]
+
+
+class CountyFiles(Provider):
+    """A regional source of files that each cover a county (or a set of them), listed with their outlines in configs/fine_cover.json, so nothing
+    is asked of the server to plan. A year picks, per county, the file of that edition: its own year or the next (surveys take two summers)."""
+    KEY = ""
+
+    def files(self):
+        return [(o, f) for o, f in _fine_files(self.KEY) if f["year"] in (self.year, self.year + 1)]
+
+    def _which(self, lon, lat):
+        import shapely
+        lon, lat = np.asarray(lon, float), np.asarray(lat, float)
+        return [(f, shapely.contains_xy(o, lon, lat)) for o, f in self.files()]
+
+    def covers(self, lon, lat):
+        hits = [hit for _, hit in self._which(lon, lat)]
+        return np.any(hits, axis=0) if hits and len(lon) else np.zeros(len(lon), bool)
+
+    def tiles(self, lon, lat, say=print):
+        files = [f for f, hit in self._which(lon, lat) if hit.any()]
+        say(f"  {self.label}: {len(files)} file{'s' * (len(files) != 1)}")
+        return [Tile(f"{self.folder}{f['name']}", at(f["url"]), f["bytes"]) for f in files]
+
+
+CHESAPEAKE_CLASSES = ("10 tidal waters, 11 lakes and reservoirs, 12-13 ponds, 14 streams and rivers, 15 bare shore, 20 roads, 21 structures, "
+                      "22 other impervious, 23-26 tree canopy over roads / structures / other impervious / turf, 27 turf grass, 28 bare developed, "
+                      "30-31 extractive, 32-35 solar fields, 36-38 suspended succession, 40 forest, 41 forested other, 42-44 natural succession, "
+                      "45-46 harvested forest, 50-55 riverine wetlands, 60-65 terrene wetlands, 70-75 tidal wetlands, 80-81 cropland, "
+                      "82-84 orchards and vineyards, 85-86 pasture and hay; 0 outside the county")
+
+
+class Chesapeake(CountyFiles):
+    """Chesapeake Bay Program land use / land cover, 2024 edition: 1 m, one GeoTIFF per county of the Chesapeake Bay watershed and edition
+    (2013/14, 2017/18, 2021/22), on ScienceBase's public storage."""
+    KEY = "chesapeake"
+
+    def __init__(self, year):
+        super().__init__(f"chesapeake_lulc_{year}", "chesapeake", f"Chesapeake Bay land use / land cover {year}", 1.0,
+                         {"forest": [23, 24, 25, 26, 40, 41, 53, 54, 63, 64, 73, 74],
+                          "all_veg": [27, 36, 37, 38, 42, 43, 44, 45, 46, 51, 52, 61, 62, 71, 72], "crops": [80, 81, 82, 83, 84, 85, 86]},
+                         {"what": f"Chesapeake Bay Program land use / land cover, 2024 edition, {year}/{year + 1 - 2000:02d}, 1 m, "
+                                  f"one file per county ({CHESAPEAKE_CLASSES})",
+                          "page": "https://www.sciencebase.gov/catalog/item/66d099c9d34e98e8a924e574", "licence": "public domain (US government)",
+                          "cite": "Claggett, P. R., McDonald, S. M., O'Neil-Dunne, J., et al. (2025). Chesapeake Bay Land Use/Land Cover (LULC) "
+                                  "Database 2024 Edition. U.S. Geological Survey data release. https://doi.org/10.5066/P14BEBRC"}, year)
+
+
+class EpaRegion3(CountyFiles):
+    """EPA's 1 m land cover of the 98 counties of Pennsylvania, West Virginia and Virginia outside the Chesapeake Bay watershed (WV 2020,
+    VA 2021, PA 2022), one zip for all of them: with the Chesapeake files, all of EPA Region 3. Its classes are not Chesapeake's, and low
+    vegetation includes fields, so it has no cropland."""
+    KEY = "epa_region3"
+
+    def __init__(self, year=2021):
+        super().__init__("epa_region3_2021", "epa_region3", "EPA Region 3 1 m land cover", 1.0, {"forest": [3, 10, 11, 12], "all_veg": [4, 5], "crops": []},
+                         {"what": "EPA 1 m land cover, 98 counties of PA (2022), WV (2020) and VA (2021) outside the Chesapeake Bay watershed, "
+                                  "one zip (1 water, 3 tree canopy, 4 scrub / shrub, 5 low vegetation, 6 barren, 7 structures, 8 other impervious, "
+                                  "9 roads, 10-12 tree canopy over structures / other impervious / roads; 15 no data)",
+                          "page": "https://catalog.data.gov/dataset/high-resolution-1-meter-land-cover-for-portions-of-u-s-environmental-protection-agency-epa",
+                          "licence": "public domain (US government)",
+                          "cite": "U.S. EPA (2025). High-Resolution (1 Meter) Land Cover for Portions of EPA Region 3 Outside of the Chesapeake Bay "
+                                  "Watershed. https://doi.org/10.23719/1532161"}, year)
+
+    def files(self):
+        return _fine_files(self.KEY)
+
+
+CCAP_BLOB = "https://ocmgeodatastor1.blob.core.windows.net/ccap/bulk_download/C-CAP_High-Resolution_Data/"
+CCAP_INFO = {"page": "https://coast.noaa.gov/digitalcoast/data/ccapregional.html", "licence": "public domain (US government); not to be used to train "
+             "models that make similar land cover", "cite": "NOAA Office for Coastal Management (2024). C-CAP High-Resolution Land Cover, version 2. "
+             "https://coast.noaa.gov/digitalcoast/data/"}
+
+
+class CcapRefined(Provider):
+    """NOAA C-CAP's refined 1 m land cover, version 2: one COG per region (all of Maine and Rhode Island, Puget Sound, Houston, Tampa Bay,
+    north-east Ohio, Green Bay, the Alabama / Mississippi coast, Waquoit Bay), fetched in blocks (dem_catalog.cog). 0 and 127: outside."""
+    REGIONS = {"me_statewide_2021": (-71.9, 42.3, -65.9, 47.8), "ri_2021": (-72.3, 40.9, -70.7, 42.3), "wa_puget_2021": (-124.3, 46.4, -120.0, 49.5),
+               "tx_houston_2020": (-97.0, 28.0, -93.7, 30.7), "fl_tampa_2021": (-83.2, 26.7, -81.0, 28.6), "oh_northeast_2021": (-83.2, 40.3, -80.2, 42.6),
+               "wi_greenbay_2020": (-88.5, 44.2, -87.6, 44.9), "al_ms_coastal": (-89.9, 29.9, -87.1, 31.6), "ma_waquoit_2021": (-70.7, 41.5, -70.3, 41.8)}
+    URL = CCAP_BLOB + "Refined_C-CAP_High-Resolution_Land_Cover_Classification/CONUS/{}_ccap_v2_hires_landcover.tif"
+    CLASSES = ("2 impervious, 4 impervious under canopy, 5 open space developed, 6 cultivated, 7 pasture / hay, 8 grassland, 11 forest, 12 scrub / shrub, "
+               "13-15 palustrine forested / scrub / emergent wetland, 16-18 estuarine forested / scrub / emergent wetland, 19 unconsolidated shore, "
+               "20 bare land, 21 open water, 22-23 aquatic bed, 25 snow / ice")
+
+    def __init__(self, year=2021):
+        from tiler.core.dem_catalog import cog
+        super().__init__("ccap_hires_2021", "ccap_refined", "C-CAP 1 m land cover", 1.0,
+                         {"forest": [4, 11, 13, 16], "all_veg": [8, 12, 14, 15, 17, 18], "crops": [6, 7]},
+                         {**CCAP_INFO, "what": f"NOAA C-CAP high resolution land cover v2 (2020/2021), 1 m, EPSG:5070, regional files cut in blocks "
+                                               f"({self.CLASSES}; 0 outside)"}, year)
+        self.blocks = [cog.CogBlocks(f"{self.name}_{r}", self.label, self.URL.format(r), 1.0, "", "", self.info, [box], block=8192,
+                                     folder=self.folder, bytes_per_cell=0.1, empty=(0, 127)) for r, box in self.REGIONS.items()]
+
+    def covers(self, lon, lat):
+        return np.any([b.covers(lon, lat) for b in self.blocks], axis=0) if len(lon) else np.zeros(0, bool)
+
+    def tiles(self, lon, lat, say=print):
+        lon, lat = np.asarray(lon, float), np.asarray(lat, float)
+        out, left = [], np.ones(len(lon), bool)
+        for b in self.blocks:
+            if not _in_boxes(lon[left], lat[left], b.boxes).any():
+                continue
+            mine = np.zeros(len(lon), bool)
+            mine[left] = b.covers(lon[left], lat[left])
+            if mine.any():
+                out += b.tiles(lon[mine], lat[mine], say)
+                left &= ~mine
+        return out
+
+
 # ---------------------------------------------------------------- the world
 class WorldCover(Provider):
     """ESA WorldCover, 10 m, the whole world, 3 x 3 degree tiles on AWS; tiles of nothing but sea don't exist. 2020 is v100, 2021 v200."""
@@ -303,11 +425,12 @@ class Esri(Provider):
 
 # ---------------------------------------------------------------- the rule
 YEARS = {"nlcd": tuple(range(1985, 2026)), "nlcd_hawaii": tuple(range(2000, 2026)), "nlcd_alaska": (2001, 2011, 2016), "nrcan": (2010, 2015, 2020),
-         "worldcover": (2020, 2021), "esri": (2017, 2018, 2019, 2020, 2021, 2022, 2023), "iowa_hrlc": (2009,)}
+         "worldcover": (2020, 2021), "esri": (2017, 2018, 2019, 2020, 2021, 2022, 2023), "iowa_hrlc": (2009,),
+         "chesapeake": (2013, 2017, 2021), "epa_region3": (2021,), "ccap_refined": (2021,)}
 MAKE = {"nlcd": AnnualNLCD, "nlcd_hawaii": AnnualNLCDHawaii, "nlcd_alaska": lambda y: NLCD(y, "AK"), "nrcan": NRCan, "worldcover": WorldCover,
-        "esri": Esri, "iowa_hrlc": IowaHRLC}
+        "esri": Esri, "iowa_hrlc": IowaHRLC, "chesapeake": Chesapeake, "epa_region3": EpaRegion3, "ccap_refined": CcapRefined}
 AUTOMATIC = ("nlcd", "nlcd_hawaii", "nlcd_alaska", "nrcan", "worldcover")             # in this order; the last covers the world
-FINE = ("iowa_hrlc",)              # automatic, before those, when the map's cell is finer than twice theirs (30 m): regional sources, finer and older
+FINE = ("iowa_hrlc", "chesapeake", "epa_region3", "ccap_refined")    # automatic, before those, when the map's cell is finer than twice theirs (30 m): regional sources
 NATIONAL_CELL_M = 30.0
 PROVIDERS = ("automatic", *MAKE)
 ALL_YEARS = tuple(sorted({y for ys in YEARS.values() for y in ys}, reverse=True))
@@ -344,8 +467,12 @@ def choose(which, lon, lat, year=LATEST, catalogue=None, cell_m=None):
             raise SystemExit(f"COVER_YEAR {year}: {which} has {', '.join(map(str, years[which]))}")
         return p
     keys = [k for k in AUTOMATIC if k in make]
-    fine = [k for k in FINE if k in make] if fine_wanted(cell_m) else []
-    for key in fine + keys[:-1]:
+    if fine_wanted(cell_m) and len(lon):
+        fit = [p for k in FINE if k in make and (p := pick(k)) is not None and p.covers(lon, lat).mean() >= COVERED]
+        if fit:                                     # the coarsest fine enough (cells at most half the map's), else the finest
+            enough = [p for p in fit if p.cell_m <= cell_m / 2]
+            return max(enough, key=lambda p: p.cell_m) if enough else min(fit, key=lambda p: p.cell_m)
+    for key in keys[:-1]:
         p = pick(key)
         if p is not None and len(lon) and p.covers(lon, lat).mean() >= COVERED:
             return p

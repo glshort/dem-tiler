@@ -100,6 +100,33 @@ def test_iowa_at_fine_scales(monkeypatch):
     assert found["roles"] == {"forest": [3, 4, 5, 6], "all_veg": [2, 7, 8], "crops": [9, 10, 11]} and found["year"] == 2009
 
 
+def test_chesapeake_and_epa_region3(monkeypatch):
+    """The 1 m county files of the Chesapeake Bay watershed and EPA's for the rest of PA, WV and VA; a map across the two gets neither."""
+    monkeypatch.setattr(cover_catalog.NLCD, "coarse", staticmethod(fake_coarse))
+    fairfax = np.array([-77.32, -77.28]), np.array([38.84, 38.86])
+    bluefield = np.array([-81.23, -81.21]), np.array([37.26, 37.28])
+    assert cover_catalog.choose("automatic", *fairfax, cell_m=3.0).name == "chesapeake_lulc_2021"
+    assert cover_catalog.choose("automatic", *fairfax, cell_m=3.0, year=2013).name == "chesapeake_lulc_2013"
+    assert cover_catalog.choose("automatic", *bluefield, cell_m=3.0).name == "epa_region3_2021"
+    both = np.concatenate([fairfax[0], bluefield[0]]), np.concatenate([fairfax[1], bluefield[1]])
+    assert cover_catalog.choose("automatic", *both, cell_m=3.0).key not in cover_catalog.FINE
+    tiles = cover_catalog.Chesapeake(2013).tiles(*fairfax, say=lambda *a: None)
+    assert {t.path.rsplit("/", 1)[1] for t in tiles} >= {"fair_51059_lulc_2014_2024-Edition.tif"} and all(t.size > 1_000_000 for t in tiles)
+    assert all(t.url.startswith("https://prod-is-usgs-sb-prod-publish.s3.amazonaws.com/") for t in tiles)
+    epa = cover_catalog.EpaRegion3().tiles(*bluefield, say=lambda *a: None)
+    assert [t.path for t in epa] == ["land_cover/epa_region3_2021/EnviroAtlas_PA_WV_VA_98_Counties_HighRes_LandCover_w_metadata.zip"]
+
+
+def test_ccap_refined_asks_only_in_its_regions(monkeypatch):
+    """NOAA C-CAP's refined 1 m files: a map outside their regions never asks the server; inside, one block grid per region file."""
+    from tiler.core.dem_catalog import cog
+    monkeypatch.setattr(cog.CogBlocks, "header", property(lambda self: (_ for _ in ()).throw(AssertionError("asked"))))
+    p = cover_catalog.CcapRefined()
+    assert not p.covers(np.array([-104.99]), np.array([39.74])).any()                # Denver
+    assert {b.url.rsplit("/", 1)[1] for b in p.blocks} >= {"me_statewide_2021_ccap_v2_hires_landcover.tif", "ri_2021_ccap_v2_hires_landcover.tif"}
+    assert all(b.empty == (0, 127) and b.folder == "land_cover/ccap_hires_2021/" for b in p.blocks)
+
+
 def test_plan_names_the_year(monkeypatch, server):
     monkeypatch.setenv(dem_catalog.STAND_IN, server.url)
     url = "/esa-worldcover.s3.eu-central-1.amazonaws.com/v100/2020/map/ESA_WorldCover_10m_2020_v100_N48W156_Map.tif"

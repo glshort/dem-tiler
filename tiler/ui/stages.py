@@ -75,6 +75,14 @@ def shown(stage, project):
     return tuple(s for s in stage.settings if s.key not in hide)
 
 
+def _years(years):
+    """1985-2025 for a run of years, else the years themselves."""
+    years = sorted(years)
+    if len(years) > 2 and years == list(range(years[0], years[-1] + 1)):
+        return f"{years[0]}-{years[-1]}"
+    return ", ".join(map(str, years))
+
+
 def _cover(prefix):
     return (Setting(f"{prefix}_SOURCE", "Source", "raster", "Classified raster or tile folder; empty = Collect land cover"),
             Setting(f"{prefix}_CLASSES", "Classes", "classes", "Comma-separated; empty = from Collect land cover"),
@@ -156,13 +164,14 @@ STAGES = (
            Setting("DEM_FILL_MAX_DIST_KM", "Max. fill distance", "number", "From nearest data", "km"),
            Setting("DEM_FILL_SMOOTHING", "Fill smoothing", "whole", "Filled cells only; 0 leaves streaks in large holes", "", "none", maximum=100)),
           after=("outer_border", "land_mask", "unmapped", "dem_collect"), optional=False),
-    Stage("cover_collect", "Collect land cover", "Finds and downloads land cover for the map's land: NLCD (30 m, US), NRCan (30 m, Canada), ESA WorldCover "
-          "(10 m, elsewhere), Esri (10 m, on request), Iowa 2009 (1 m, maps with cells < 60 m). Latest year by default. Used by vegetation stages with no source set.",
+    Stage("cover_collect", "Collect land cover", "Finds and downloads land cover for the map's land: Annual NLCD (30 m, L48 + Hawaii), NLCD Alaska, "
+          "NRCan (30 m, Canada), ESA WorldCover (10 m, elsewhere), Esri (10 m, on request); 1 m regional sources for maps with cells < 60 m (Iowa, "
+          "Chesapeake Bay, EPA Region 3, C-CAP). Latest year by default. Used by vegetation stages with no source set.",
           "cover_plan.json", "",
-          (Setting("COVER_PROVIDER", "Provider", "cover_provider", "Automatic: national source covering the whole map (NLCD L48, NLCD Alaska, NRCan), "
-                   "else ESA WorldCover. Cells < 60 m: first Iowa 2009 (1 m) if it covers the map. Esri: only if picked"),
+          (Setting("COVER_PROVIDER", "Provider", "cover_provider", "Automatic: national source covering the whole map (Annual NLCD, NLCD Alaska, NRCan), "
+                   "else ESA WorldCover. Cells < 60 m: first a 1 m regional source covering the whole map. Esri: only if picked"),
            Setting("COVER_YEAR", "Year", "cover_year", "latest = provider's most recent. "
-                   + "; ".join(f"{k}: {', '.join(map(str, y))}" for k, y in cover_catalog.YEARS.items()))),
+                   + "; ".join(f"{k}: {_years(y)}" for k, y in cover_catalog.YEARS.items()))),
           after=("outer_border", "land_mask")),
     Stage("all_veg", "All vegetation", "All vegetation, as smoothed patches from land cover. Above cropland, below forest.",
           "all_veg_mask.gpkg", "all_veg_mask_debug.gpkg", _cover("ALL_VEG"), after=("outer_border", "land_mask", "cover_collect")),
