@@ -38,9 +38,10 @@ OPTIONAL_KEYS = (                  # may be omitted in the file -> None (or the 
     "SURFACE_WATER_MIN_WIDTH_MM", "BULLNOSE_ENABLED", "UNMAPPED_PATH", "UNMAPPED_FILAMENT", "SURFACE_ICE_FILAMENT",
     "ALL_VEG_PATH", "ALL_VEG_FILAMENT", "FOREST_PATH", "FOREST_FILAMENT", "CROPS_PATH", "CROPS_FILAMENT", "WALL_COLOR_DEPTH_MM",
     "TARGET_PRINTER", "DUAL_X_MM", "OVERHANG_PATH", "BOWTIES_PATH", "HEIGHTS_FROM_LOWEST_LAND", "HEIGHT_CURVE",
-    "MARKS_ENABLED", "MARK_ID_ENABLED", "MARK_ARROW_ENABLED", "SLICER", *UNUSED_KEYS,
+    "MARKS_ENABLED", "MARK_ID_ENABLED", "MARK_ARROW_ENABLED", "SLICER", *UNUSED_KEYS, *(f"{p}_IN_UNMAPPED" for p in ("ALL_VEG", "CROPS", "FOREST", "WATER", "ICE")),
 )
 SLICERS = {"bambu": "Bambu Studio", "prusa": "PrusaSlicer"}       # SLICER; omitted = bambu
+IN_UNMAPPED = {"ALL_VEG": "ALL_VEG_PATH", "CROPS": "CROPS_PATH", "FOREST": "FOREST_PATH", "WATER": "SURFACE_WATER_PATH", "ICE": "SURFACE_ICE_PATH"}  # <p>_IN_UNMAPPED: the layer of that path is drawn on unmapped land too
 CURVE_RANGE = (0.2, 2.0)          # HEIGHT_CURVE
 PATH_KEYS = (                    # relative paths are resolved against the config file's folder
     "DEM_PATH", "GRID_PATH", "BORDER_PATH", "OVERHANG_PATH", "OUTPUT_FOLDER", "BAMBU_TEMPLATE_3MF",
@@ -160,7 +161,8 @@ def _fill_defaults(v):
             ("HEIGHT_CURVE", 1.0),                                 # straight
             ("MARKS_ENABLED", False),                              # before 2026-12-17 one switch for both marks
             ("MARK_ID_ENABLED", v["MARKS_ENABLED"] or False),      # left out: as the old switch says
-            ("MARK_ARROW_ENABLED", v["MARKS_ENABLED"] or False)):
+            ("MARK_ARROW_ENABLED", v["MARKS_ENABLED"] or False),
+            *((f"{p}_IN_UNMAPPED", False) for p in IN_UNMAPPED)):                # layers drawn on unmapped land too: none
         if v[key] is None:
             v[key] = default
 
@@ -215,7 +217,7 @@ def _check(v):
             raise SystemExit(f"config: MODIFIER_ABOVE_SEA_MM ({v['MODIFIER_ABOVE_SEA_MM']:g}) must be above 0 and below {hi:g}: Studio slices "
                              f"each layer at its middle, so the lowest land's top layer (sliced at {hi:g} mm above sea level) must be "
                              f"inside the modifier.")
-    for key in ("BULLNOSE_ENABLED", "HEIGHTS_FROM_LOWEST_LAND", "MARKS_ENABLED", "MARK_ID_ENABLED", "MARK_ARROW_ENABLED"):
+    for key in ("BULLNOSE_ENABLED", "HEIGHTS_FROM_LOWEST_LAND", "MARKS_ENABLED", "MARK_ID_ENABLED", "MARK_ARROW_ENABLED", *(f"{p}_IN_UNMAPPED" for p in IN_UNMAPPED)):
         if not isinstance(v[key], bool):
             raise SystemExit(f"config: {key} must be true or false.")
     c = v["HEIGHT_CURVE"]

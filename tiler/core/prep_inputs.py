@@ -1499,9 +1499,47 @@ def dem_masks(C):
     return [str(p) for p in (Path(C["INTERIM_FOLDER"]) / "land_mask.gpkg", unmapped_path(C)) if p]
 
 
-def cover_masks(C):
-    """Where land cover is painted: the land mask only (unmapped land is one plain colour)."""
-    return [str(Path(C["INTERIM_FOLDER"]) / "land_mask.gpkg")]
+IN_UNMAPPED = {"all_veg": "ALL_VEG", "crops": "CROPS", "forest": "FOREST", "ice": "ICE", "water": "WATER"}   # stage: prefix of its *_IN_UNMAPPED
+COLLECTS_FOR = {"cover_collect": ("all_veg", "crops", "forest"), "water_collect": ("water",)}
+
+
+def in_unmapped(C, stage):
+    """Is this layer drawn on the unmapped land too (its *_IN_UNMAPPED in project.toml, [unmapped]), and is there an Unmapped land stage?"""
+    return bool(C["BUILD"].get(f"{IN_UNMAPPED[stage]}_IN_UNMAPPED")) and unmapped_path(C) is not None
+
+
+def reads_unmapped(C, stage):
+    """Does the stage read the unmapped land: a layer drawn there, or a collect stage for one of those."""
+    if stage in COLLECTS_FOR:
+        return any(in_unmapped(C, s) and C[f"{IN_UNMAPPED[s]}_SOURCE"] is not None for s in COLLECTS_FOR[stage])
+    return stage in IN_UNMAPPED and in_unmapped(C, stage)
+
+
+def stage_reads(C, s):
+    """The stages whose results s reads: its `after`, and the unmapped land when a layer is drawn there too."""
+    extra = ("unmapped",) if "unmapped" not in s.after and reads_unmapped(C, s.name) else ()
+    return tuple(s.after) + extra
+
+
+def cover_masks(C, stage=None):
+    """Where land cover (or water, ...) is painted: the land mask, and the unmapped land too when the stage draws there (otherwise unmapped
+    land is one plain colour)."""
+    land = [str(Path(C["INTERIM_FOLDER"]) / "land_mask.gpkg")]
+    return land + [str(unmapped_path(C))] if stage and reads_unmapped(C, stage) else land
+
+
+def paint_area(C, stage, label):
+    """(files that bound the layer, after need_result) and the signature param for them."""
+    masks = cover_masks(C, stage)
+    for p, s in zip(masks, ("land_mask", "unmapped")):
+        need_result(p, label, s)
+    return masks, ({"in_unmapped": True} if len(masks) > 1 else {})     # only then: other results stay up to date
+
+
+def read_area(masks, crs):
+    """The union of the mask files: where a layer may be drawn."""
+    each = [gpd.read_file(p).to_crs(crs).geometry.union_all() for p in masks]
+    return polys_only(each[0] if len(each) == 1 else shapely.union_all(each))
 
 
 def dem_sources(C):
@@ -1913,10 +1951,9 @@ def cover_view(C):
 
 def plan_cover_collect(C, create=False):
     need_border(C, "Collect land cover")
-    masks = cover_masks(C)
-    need_result(masks[0], "Collect land cover", "land_mask")
+    masks, more = paint_area(C, "cover_collect", "Collect land cover")
     own, made = border_input(C)
-    params = {"COVER_PROVIDER": C["COVER_PROVIDER"], "COVER_YEAR": C["COVER_YEAR"], "crops": C["CROPS_SOURCE"] is not None, "catalogue": cover_catalog.VERSION, "CRS_WKT": C["CRS_WKT"]}
+    params = {"COVER_PROVIDER": C["COVER_PROVIDER"], "COVER_YEAR": C["COVER_YEAR"], "crops": C["CROPS_SOURCE"] is not None, "catalogue": cover_catalog.VERSION, "CRS_WKT": C["CRS_WKT"]} | more
     if C["COVER_PROVIDER"] == "automatic" and cover_catalog.fine_wanted(C["DEM_RES_M"]):
         params["fine"] = list(cover_catalog.FINE) + ["ccap_canopy"]     # only then: other plans stay up to date
     return Plan(stage_signature("cover_collect", COVER_COLLECT_VERSION, params, own, masks + made), cover_plan_path(C), [])
@@ -1933,7 +1970,7 @@ def stage_cover_collect(C, force):
         info(f"Collect land cover: {C['COVER_PROVIDER']}, {'the most recent year' if C['COVER_YEAR'] == cover_catalog.LATEST else C['COVER_YEAR']}")
         margin = C["DEM_RES_M"] * dem_catalog.MARGIN_CELLS
         with step("Reading the land"):
-            parts = [g for p in cover_masks(C) for g in gpd.read_file(p).to_crs(C["CRS"]).geometry.values if g is not None]
+            parts = [g for p in cover_masks(C, "cover_collect") for g in gpd.read_file(p).to_crs(C["CRS"]).geometry.values if g is not None]
             lon, lat = dem_catalog.area_points(parts, C["CRS"], 3000.0, margin, outer_border(C).buffer(margin))
         if not len(lon):
             raise SystemExit("Collect land cover: there is no land inside the outermost border")
@@ -2001,10 +2038,9 @@ def extra_paths(C):
 
 def plan_water_collect(C, create=False):
     need_border(C, "Collect surface water")
-    masks = cover_masks(C)
-    need_result(masks[0], "Collect surface water", "land_mask")
+    masks, more = paint_area(C, "water_collect", "Collect surface water")
     own, made = border_input(C)
-    params = {"WATER_PROVIDER": C["WATER_PROVIDER"], "catalogue": water_catalog.VERSION, "CRS_WKT": C["CRS_WKT"]}
+    params = {"WATER_PROVIDER": C["WATER_PROVIDER"], "catalogue": water_catalog.VERSION, "CRS_WKT": C["CRS_WKT"]} | more
     if any(water_catalog.extra_wanted(k, C["DEM_RES_M"], C["WATER_EXTRA"]) for k in water_catalog.DETAIL_M):
         params["extra"] = {**water_catalog.EXTRAS, "ccap_water": [1]}           # only then: other plans stay up to date
     return Plan(stage_signature("water_collect", WATER_COLLECT_VERSION, params, own, masks + made), water_plan_path(C), [])
@@ -2021,7 +2057,7 @@ def stage_water_collect(C, force):
         info(f"Collect surface water: {C['WATER_PROVIDER']}")
         margin = C["DEM_RES_M"] * dem_catalog.MARGIN_CELLS
         with step("Reading the land"):
-            parts = [g for p in cover_masks(C) for g in gpd.read_file(p).to_crs(C["CRS"]).geometry.values if g is not None]
+            parts = [g for p in cover_masks(C, "water_collect") for g in gpd.read_file(p).to_crs(C["CRS"]).geometry.values if g is not None]
             lon, lat = dem_catalog.area_points(parts, C["CRS"], 3000.0, margin, outer_border(C).buffer(margin))
         if not len(lon):
             raise SystemExit("Collect surface water: there is no land inside the outermost border")
@@ -2151,13 +2187,12 @@ def _plan_cover(C, create, name, pre, label):
     C = cover_view(C)
     need_source(C, f"{pre}_SOURCE")
     folder = Path(C["INTERIM_FOLDER"])
-    land_path = folder / "land_mask.gpkg"
     need_border(C, label)
-    need_result(land_path, label, "land_mask")
+    masks, more = paint_area(C, name, label)
     own, made = border_input(C)
     params = _cover_params(C, pre)
-    params.update(CRS_WKT=C["CRS_WKT"], cover=COVER_VERSION, edits=edits_id(C, f"{pre}_EDITS", create))
-    return Plan(stage_signature(name, VEG_VERSION, params, [*raster_files(C, [C[f"{pre}_SOURCE"]]), *own], [land_path, *made]),
+    params.update(CRS_WKT=C["CRS_WKT"], cover=COVER_VERSION, edits=edits_id(C, f"{pre}_EDITS", create), **more)
+    return Plan(stage_signature(name, VEG_VERSION, params, [*raster_files(C, [C[f"{pre}_SOURCE"]]), *own], [*map(Path, masks), *made]),
                 folder / f"{name}_mask.gpkg", [folder / f"{name}_mask_debug.gpkg", folder / f"{name}_cover.tif"])
 
 
@@ -2171,7 +2206,7 @@ def _stage_cover(C, force, name, pre, label):
         return
     C = cover_view(C)
     out, (dbg, cover_path), params, crs = plan.out, plan.others, _cover_params(C, pre), C["CRS"]
-    land_path = out.with_name("land_mask.gpkg")
+    masks = cover_masks(C, name)
     res, close, grow = float(params["RES_M"]), params["CLOSE_GAPS_M"], params["GROW_M"]
     info(f"{label} from {os.path.basename(C[f'{pre}_SOURCE'])}: classes {', '.join(map(str, params['CLASSES']))}, {res:g} m cells")
     info(size_note(C, *(f"{pre}_{k}" for k in ("RES_M", "MIN_PATCH_KM2", "CLOSE_GAPS_M", "GROW_M", "FILL_HOLES_KM2", "MIN_PIECE_KM2"))))
@@ -2206,8 +2241,8 @@ def _stage_cover(C, force, name, pre, label):
             smooth.append(Polygon(smooth_ring(p.exterior, params["SMOOTH_PASSES"]), holes))
         valid = [q for g in shapely.make_valid(np.asarray(smooth, dtype=object)) for q in _pieces(g)] if smooth else []
         veg = join_touching(valid) if valid else Polygon()
-    with step("Clipping to the land mask"):
-        land = polys_only(gpd.read_file(land_path).to_crs(crs).geometry.union_all())
+    with step("Clipping to the land mask" + (" and the unmapped land" if len(masks) > 1 else "")):
+        land = read_area(masks, crs)
         veg, dropped, min_piece = polys_only(veg.intersection(land)), [], params.get("MIN_PIECE_KM2", 0) * 1e6
         if min_piece:                                     # too small to print, also after everything that could be joined up is
             parts = _pieces(veg)
@@ -2259,16 +2294,15 @@ ICE_VERSION = "ice-v1"
 def plan_ice(C, create=False):
     need_source(C, "ICE_SOURCE")
     folder = Path(C["INTERIM_FOLDER"])
-    land_path = folder / "land_mask.gpkg"
     need_border(C, "Glaciers")
-    need_result(land_path, "Glaciers", "land_mask")
+    masks, more = paint_area(C, "ice", "Glaciers")
     own, made = border_input(C)
     params = {k: C[k] for k in ("ICE_SOURCE_LAYER", "ICE_MIN_AREA_KM2", "CRS_WKT")}
-    params.update(_extra_sizes(C, "ice"), edits=edits_id(C, "ICE_EDITS", create))
+    params.update(_extra_sizes(C, "ice"), edits=edits_id(C, "ICE_EDITS", create), **more)
     if C["ICE_MIN_AREA_KM2"]:                             # only then: glaciers kept whole (0) stay up to date
         params["small_ice_in_groups_m"] = round(ice_gap_m(C), 3)
     params |= source_params(C, "ICE_SOURCE", mask_cell(C))
-    return Plan(stage_signature("ice", ICE_VERSION, params, [*source_files(C, "ICE_SOURCE"), *own], [land_path, *made]),
+    return Plan(stage_signature("ice", ICE_VERSION, params, [*source_files(C, "ICE_SOURCE"), *own], [*map(Path, masks), *made]),
                 folder / "ice_mask.gpkg", [folder / "ice_mask_debug.gpkg"])
 
 
@@ -2297,7 +2331,7 @@ def stage_ice(C, force):
     if stage_is_current(C, "ice", "Glaciers", plan, force):
         return
     out, (dbg,), crs = plan.out, plan.others, C["CRS"]
-    land_path = out.with_name("land_mask.gpkg")
+    masks = cover_masks(C, "ice")
     files = water_sources(C, "ICE_SOURCE")
     info(f"Glaciers from {' and '.join(os.path.basename(p) for p in files)}")
     info(size_note(C, "ICE_CLOSE_GAPS_M", "ICE_MIN_AREA_KM2"))
@@ -2313,8 +2347,8 @@ def stage_ice(C, force):
     min_area = C["ICE_MIN_AREA_KM2"] * 1e6                # judged before clipping: a glacier cut by the coast is still a big glacier
     big = ice_groups(C, parts, min_area) if min_area and parts else np.ones(len(parts), bool)
     kept, dropped = [p for p, b in zip(parts, big) if b], [p for p, b in zip(parts, big) if not b]
-    with step("Clipping to the land mask"):
-        land = polys_only(gpd.read_file(land_path).to_crs(crs).geometry.union_all())
+    with step("Clipping to the land mask" + (" and the unmapped land" if len(masks) > 1 else "")):
+        land = read_area(masks, crs)
         whole = MultiPolygon(kept)                        # pieces of a union: they don't overlap
         ice = polys_only(whole.intersection(land))
         off_land = polys_only(whole.difference(land))
@@ -2392,13 +2426,12 @@ def plan_water(C, create=False):
     for key in [k for k in ("WATER_SOURCE", "WATER_LINES_SOURCE") if C[k]] or ["WATER_SOURCE"]:         # one of the two will do
         need_source(C, key)
     folder = Path(C["INTERIM_FOLDER"])
-    land_path = folder / "land_mask.gpkg"
     need_border(C, "Surface water")
-    need_result(land_path, "Surface water", "land_mask")
+    masks, more = paint_area(C, "water", "Surface water")
     own, made = border_input(C)
     numbers = [s.ground for s in print_sizes.SIZES["water"] if not s.extra and s.ground not in _line_sizes()]
     params = {k: C[k] for k in (*numbers, "WATER_SOURCE_LAYER", "WATER_WHERE", "CRS_WKT")}
-    params.update(_extra_sizes(C, "water"), edits=edits_id(C, "WATER_EDITS", create))
+    params.update(_extra_sizes(C, "water"), edits=edits_id(C, "WATER_EDITS", create), **more)
     if C["WATER_JOIN_BY"]:                                # these came later: only there when used, so older results stay up to date
         params["WATER_JOIN_BY"] = C["WATER_JOIN_BY"]
     if C["WATER_LINES_SOURCE"]:
@@ -2406,7 +2439,7 @@ def plan_water(C, create=False):
     if extra := C.get("_WATER_EXTRA"):                  # only then: other results stay up to date
         params["extra"] = {"values": extra["values"], "cell_m": round(mask_cell(C), 3), "detail_m": extra["detail_m"], "version": WATER_EXTRA_VERSION}
     sources = [*water_sources(C), *water_sources(C, "WATER_LINES_SOURCE"), *extra_paths(C)]
-    return Plan(stage_signature("water", WATER_VERSION, params, [*sources, *own], [land_path, *made]),
+    return Plan(stage_signature("water", WATER_VERSION, params, [*sources, *own], [*map(Path, masks), *made]),
                 folder / "water_mask.gpkg", [folder / "water_mask_debug.gpkg"])
 
 
@@ -2437,7 +2470,7 @@ def stage_water(C, force):
     if stage_is_current(C, "water", "Surface water", plan, force):
         return
     out, (dbg,), crs = plan.out, plan.others, C["CRS"]
-    land_path = out.with_name("land_mask.gpkg")
+    masks = cover_masks(C, "water")
     info("Surface water from " + " and ".join(os.path.basename(p) for p in (*water_sources(C), *water_sources(C, "WATER_LINES_SOURCE"))))
     info(size_note(C, *(s.ground for s in print_sizes.SIZES["water"] if C["WATER_LINES_SOURCE"] or s.ground not in _line_sizes())))
     with step("Reading and dissolving the lakes and rivers"):
@@ -2458,8 +2491,8 @@ def stage_water(C, force):
         more = sum(p.area for p in extra_added)
         info(f"  {len(extra_added):,} pieces of water added from {extra['label']}, "
              + (f"{more / 1e6:,.2f} km2" if more >= 1e5 else f"{more:,.0f} m2"))
-    with step("Clipping to the land mask"):
-        land = polys_only(gpd.read_file(land_path).to_crs(crs).geometry.union_all())
+    with step("Clipping to the land mask" + (" and the unmapped land" if len(masks) > 1 else "")):
+        land = read_area(masks, crs)
         source = [p for p in shapely.get_parts(polys_only(water.intersection(land))) if not p.is_empty]
     if C["WATER_LINES_SOURCE"]:
         with step("Reading the rivers drawn as lines"):
@@ -2894,17 +2927,18 @@ def stage_status(C):
             outdated, current
     edited: the result was edited by hand; when the stage is not current, running it stops unless the edits may be overwritten
     text:   the same in words
-    sig:    fingerprint of what the stage depends on; None if it can't be told yet."""
+    sig:    fingerprint of what the stage depends on; None if it can't be told yet
+    after:  the stages whose results it reads (its `after`, and the unmapped land when a layer is drawn there too)."""
     global _KNOWN_CONTENT
     out, stale = [], set()                                # stale: stages whose result may still change
     _KNOWN_CONTENT = {}
     try:
         for s in STAGES:
-            edited, sig, after, by_hand = False, None, [x.label for x in STAGES if x.name in stale and x.name in s.after], []
+            edited, sig, after, by_hand = False, None, [x.label for x in STAGES if x.name in stale and x.name in stage_reads(C, s)], []
             off = C[s.source] is not None and {"dem_collect": collect_off, "cover_collect": cover_collect_off, "water_collect": water_collect_off}.get(s.name, lambda C: "")(C)
             if C[s.source] is None or off:
                 out.append({"stage": s.name, "state": "off", "edited": False, "text": off or "not used",
-                            "sig": None})
+                            "sig": None, "after": list(s.after)})
                 continue
             try:
                 if C["PRINT_PROBLEM"] and s.name != "print":
@@ -2922,7 +2956,7 @@ def stage_status(C):
             except Waiting as e:
                 state, text = "waiting", f"waiting for {next(x.label for x in STAGES if x.name == e.stage)}"
             except Download as e:                         # sources come first in the plans: what it waits for has to be found out here
-                first = next((x for x in out if x["stage"] in s.after and x["state"] in ("new", "waiting", "problem")), None)
+                first = next((x for x in out if x["stage"] in stage_reads(C, s) and x["state"] in ("new", "waiting", "problem")), None)
                 if first:
                     state, text = "waiting", f"waiting for {next(x.label for x in STAGES if x.name == first['stage'])}"
                 else:
@@ -2934,7 +2968,8 @@ def stage_status(C):
                 state, text = "problem", str(e)
             if state != "current" or after:
                 stale.add(s.name)
-            out.append({"stage": s.name, "state": state, "edited": edited, "text": text, "sig": sig, "by_hand": by_hand})
+            out.append({"stage": s.name, "state": state, "edited": edited, "text": text, "sig": sig, "by_hand": by_hand,
+                        "after": list(stage_reads(C, s))})
     finally:
         _KNOWN_CONTENT = None
     return out

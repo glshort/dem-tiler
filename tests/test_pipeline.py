@@ -88,6 +88,43 @@ def test_unmapped_land(tmp_path):
     assert "Unmapped land: up to date" in again and "DEM: up to date" in again
 
 
+def test_layer_drawn_on_unmapped_land(tmp_path):
+    """ICE_IN_UNMAPPED (project.toml): the glacier stage keeps what lies on the unmapped land instead of clipping it to the land mask; off again,
+    the result is the one from before. Off, the stage doesn't wait for the unmapped land."""
+    cx, cy = CENTRE
+    glacier = box(cx + 7_000, cy - 6_000, cx + 14_000, cy - 4_000)          # from the island onto the neighbour's mainland
+    build, prep = make_project(tmp_path, variant="full", overrides={"paths": {"SURFACE_ICE_PATH": "interim/ice_mask.gpkg"}})
+    gpd.GeoDataFrame(geometry=[glacier], crs=CRS).to_file(tmp_path / "glaciers.gpkg", driver="GPKG")
+    prep.write_text(prep.read_text(encoding="utf-8") + '[ice]\nICE_SOURCE = "glaciers.gpkg"\nICE_MIN_AREA_KM2 = 0.0\n', encoding="utf-8")
+    run("tiler.core.prep_inputs", prep)
+    interim = tmp_path / "interim"
+    near = gpd.read_file(interim / "unmapped_mask.gpkg").union_all()
+    first = gpd.read_file(interim / "ice_mask.gpkg").union_all()
+    assert first.intersection(near).area < 1 and first.area > 1e6
+
+    C = load_prep_config(prep)
+    stage = next(s for s in prep_inputs.STAGES if s.name == "ice")
+    assert "unmapped" not in prep_inputs.stage_reads(C, stage)
+    assert next(s for s in prep_inputs.stage_status(C) if s["stage"] == "ice")["after"] == ["outer_border", "land_mask"]
+
+    text = build.read_text(encoding="utf-8")
+    assert text.count("ICE_IN_UNMAPPED = false") == 1                         # from defaults.toml
+    build.write_text(text.replace("ICE_IN_UNMAPPED = false", "ICE_IN_UNMAPPED = true"), encoding="utf-8")
+    C = load_prep_config(prep)
+    assert prep_inputs.reads_unmapped(C, "ice") and "unmapped" in prep_inputs.stage_reads(C, stage)
+    assert "unmapped" in next(s for s in prep_inputs.stage_status(C) if s["stage"] == "ice")["after"]
+    out = run("tiler.core.prep_inputs", prep)
+    assert "Glaciers: up to date" not in out and "unmapped land" in out
+    drawn = gpd.read_file(interim / "ice_mask.gpkg").union_all()
+    assert drawn.contains(Point(cx + 12_000, cy - 5_000)) and drawn.intersection(near).area > 1e6
+    assert drawn.difference(glacier).area < 1                                # never past the source, nor the land
+    assert load_config(build).ICE_IN_UNMAPPED is True
+
+    build.write_text(text, encoding="utf-8")
+    run("tiler.core.prep_inputs", prep)
+    assert gpd.read_file(interim / "ice_mask.gpkg").union_all().equals(first)
+
+
 def test_coast_step_is_eased(tmp_path):
     """Where the neighbour's coast stops short of the mapped one, the stage eases it, says so and shows it; it can be turned off."""
     _, prep = make_project(tmp_path, variant="full")

@@ -43,6 +43,31 @@ def test_every_colour_is_in_its_place(project):
     assert (w * tile.pixel_mm, h * tile.pixel_mm) == tile.size_mm and 40 <= tile.size_mm[0] < 44 and 30 <= tile.size_mm[1] < 34      # with the rounded edge
 
 
+def test_layers_drawn_on_unmapped_land(project, tmp_path):
+    """A layer switched on for unmapped land shows there instead of the unmapped colour, in the preview and in what the tiler paints."""
+    import geopandas as gpd
+    from shapely.geometry import box
+    from synthetic import CENTRE, CRS
+    cx, cy = CENTRE
+    ice = box(cx + 13_000, cy - 5_000, cx + 17_000, cy - 1_000)
+    gpd.GeoDataFrame(geometry=[ice], crs=CRS).to_file(tmp_path / "ice.gpkg", driver="GPKG")
+    off = load_config(project, SURFACE_ICE_PATH=str(tmp_path / "ice.gpkg"))
+    on = load_config(project, SURFACE_ICE_PATH=str(tmp_path / "ice.gpkg"), ICE_IN_UNMAPPED=True)
+    assert at(read_tile(off, "2"), off, 15_000, -3_000, north=False) == "UNMAPPED_FILAMENT"
+    tile = read_tile(on, "2")
+    assert at(tile, on, 15_000, -3_000, north=False) == "SURFACE_ICE_FILAMENT"
+    assert at(tile, on, 15_000, -7_000, north=False) == "UNMAPPED_FILAMENT"       # unmapped land outside the glacier
+    assert at(read_tile(on, "4"), on, 6_000, 500) == "ALL_VEG_FILAMENT"           # the rest as before
+
+    unmapped = box(cx + 10_000, 0, cx + 20_000, cy)
+    assert build_tiles.unmapped_paint(off, unmapped, {"ICE": ice}) is unmapped
+    assert build_tiles.unmapped_paint(on, unmapped, {"ICE": ice}).equals(unmapped.difference(ice))
+    assert build_tiles.unmapped_paint(on, unmapped, {"ICE": None, "WATER": ice}) is unmapped      # WATER_IN_UNMAPPED is off
+    assert build_tiles.tile_signature(off) != build_tiles.tile_signature(on)
+    assert build_tiles.tile_signature(off) == build_tiles.tile_signature(load_config(project, SURFACE_ICE_PATH=str(tmp_path / "ice.gpkg"),
+                                                                                    WATER_IN_UNMAPPED=False))
+
+
 def test_as_high_and_as_wide_as_the_tile_that_is_built(project):
     cfg = load_config(project)
     tile = read_tile(cfg, "4")

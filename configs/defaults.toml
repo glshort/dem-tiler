@@ -172,10 +172,17 @@ SURFACE_WATER_MIN_WIDTH_MM = 0.0   # parts of the water polygons narrower than t
 # ---------------------------------------------------------------- unmapped land (neighbouring land outside the map, e.g. Canada)
 # Inside UNMAPPED_PATH the terrain is the real DEM, exactly like mapped land, so it runs smoothly across the border; only its colour
 # differs. It counts as land: only cells outside BOTH the land mask (LAND_MASK_PATH) and UNMAPPED_PATH are set to sea (0 m).
-# Every face above sea level inside it is painted UNMAPPED_FILAMENT, over vegetation, water and ice. Make the polygon with Difference
-# against LAND_MASK_PATH so the shared border matches (hairline gaps along it are closed automatically).
+# Every face above sea level inside it is painted UNMAPPED_FILAMENT, over vegetation, water and ice, except where a layer is switched
+# on below. Make the polygon with Difference against LAND_MASK_PATH so the shared border matches (hairline gaps along it are closed automatically).
 [unmapped]
 # UNMAPPED_FILAMENT = 4            # omit = LAND_BASE_FILAMENT (stone)
+# A layer drawn on the unmapped land too (true): its prep stage keeps it there instead of clipping it to the land mask, and the unmapped
+# colour leaves it be. Omit = false: mapped land only. Run the layer's stage again after switching.
+ALL_VEG_IN_UNMAPPED = false
+CROPS_IN_UNMAPPED = false
+FOREST_IN_UNMAPPED = false
+WATER_IN_UNMAPPED = false          # SURFACE_WATER_PATH
+ICE_IN_UNMAPPED = false            # SURFACE_ICE_PATH
 
 
 # ---------------------------------------------------------------- plate fitting (applied to every tile 3MF, the keys file and the templates)

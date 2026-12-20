@@ -10,7 +10,7 @@ from tiler.core.print_sizes import SIZES, is_set
 class Setting(NamedTuple):
     key: str
     label: str
-    kind: str                      # vector, vectors (one or a list), raster, rasters (a list), mask / masks (vectors or rasters), edits, text, layers, number, whole, classes or one of CHOICES or RADIOS
+    kind: str                      # vector, vectors (one or a list), raster, rasters (a list), mask / masks (vectors or rasters), edits, text, layers, number, whole, classes, toggle (true / false) or one of CHOICES or RADIOS
     help: str = ""
     unit: str = ""
     zero: str = ""                 # what 0 means, shown instead of it
@@ -94,7 +94,14 @@ def _cover(prefix):
             *_size(f"{prefix}_FILL_HOLES_KM2", "Fill holes below", "Smaller holes filled"),
             *_size(f"{prefix}_MIN_PIECE_KM2", "Min. piece", "Final pass; smaller pieces dropped (unprintable)", "keep all"),
             Setting(f"{prefix}_SMOOTH_PASSES", "Smoothing passes", "whole", "Chaikin passes; each doubles the vertices", "", "none", maximum=5),
-            _edits(prefix, "Nothing added outside the land mask."))
+            _in_unmapped(prefix, "Patches"),
+            _edits(prefix, "Nothing added outside the land mask (and unmapped land, if drawn there)."))
+
+
+def _in_unmapped(prefix, what):
+    """Switch: the layer is drawn on unmapped land too (read by prep and the tiler, so in project.toml)."""
+    return Setting(f"{prefix}_IN_UNMAPPED", "Draw on unmapped land", "toggle", f"{what} drawn on unmapped land too, over its plain colour. "
+                   "Off = mapped land only. Needs Unmapped land", section="unmapped")
 
 
 STAGES = (
@@ -179,14 +186,15 @@ STAGES = (
           "crops_mask.gpkg", "crops_mask_debug.gpkg", _cover("CROPS"), after=("outer_border", "land_mask", "cover_collect")),
     Stage("forest", "Forest", "Forest, as smoothed patches from land cover; above other vegetation.",
           "forest_mask.gpkg", "forest_mask_debug.gpkg", _cover("FOREST"), after=("outer_border", "land_mask", "cover_collect")),
-    Stage("ice", "Glaciers", "Glacier outlines, clipped to the land mask.",
+    Stage("ice", "Glaciers", "Glacier outlines, clipped to the land mask (and unmapped land, if switched on).",
           "ice_mask.gpkg", "ice_mask_debug.gpkg",
           (Setting("ICE_SOURCE", "Source", "masks", "Polygons, or raster / tile folder with Raster values. Merged"),
            *_values("ICE", "ice", "e.g. 1 in an ice mask"),
            _layer("ICE"),
            *_size("ICE_CLOSE_GAPS_M", "Close gaps", "Joins glaciers across gaps ≤ 2× this", "none (exact outlines)"),
            *_size("ICE_MIN_AREA_KM2", "Min. glacier", "Smaller dropped, unless within one line width of others that together exceed it", "keep all"),
-           _edits("ICE", "Nothing added outside the land mask."))),
+           _in_unmapped("ICE", "Glaciers"),
+           _edits("ICE", "Nothing added outside the land mask (and unmapped land, if drawn there)."))),
     Stage("water_collect", "Collect surface water", "Finds and downloads lake and river polygons for the map's land: USGS NHD (per state) if the map "
           "is all in the US, else OpenStreetMap (Geofabrik extracts). Used by Surface water with no polygons set.",
           "water_plan.json", "",
@@ -211,6 +219,7 @@ STAGES = (
            Setting("WATER_LINES_WHERE", "Line filter", "text", "SQL WHERE, e.g. ORD_STRA >= 5; empty = all"),
            *_size("WATER_LINES_WIDTH_M", "Line width", "Painted width", "off"),
            *_size("WATER_LINES_MIN_LENGTH_M", "Min. line length", "Shorter networks dropped", "keep all"),
+           _in_unmapped("WATER", "Lakes and rivers"),
            _edits("WATER")), after=("outer_border", "land_mask", "water_collect")),
     Stage("tile_grid", "Tile grid", "Initial grid: fewest tiles that fit the plate. Hand edits (QGIS) are kept.",
           "tile_grid.gpkg", "tile_grid_debug.gpkg",
@@ -251,18 +260,26 @@ STAGES = (
                  "water_collect", "water", "tile_grid", "bowties", "mount_points", "layout_border")),
 )
 BY_NAME = {s.name: s for s in STAGES}
-BEFORE = {}                        # {stage: every stage that has to be ready first, directly or through another one}
-for _s in STAGES:                  # in pipeline order: what comes before is known already
-    BEFORE[_s.name] = {_b for _a in _s.after for _b in (_a, *BEFORE[_a])}
+def before_of(status=None):
+    """{stage: every stage that has to be ready first, directly or through another one}. status: what the core reported, whose "after" may
+    add the unmapped land (a layer drawn there too); without it, each stage's own `after`."""
+    out = {}
+    for s in STAGES:               # in pipeline order: what comes before is known already
+        reads = ((status or {}).get(s.name) or {}).get("after", s.after)
+        out[s.name] = {b for a in reads for b in (a, *out.get(a, ()))}
+    return out
+
+
+BEFORE = before_of()
 
 
 def can_run(status):
     """(stages a full run can do, stages that have to be left out) from the status the core reported. Left out: what has a problem, and
     what waits for one of those."""
-    run, left_out = [], []
+    run, left_out, before = [], [], before_of(status)
     for s in STAGES:
         state = status[s.name]["state"]
-        if state == "problem" or (state == "waiting" and any(a in left_out for a in BEFORE[s.name])):      # also through a stage not used
+        if state == "problem" or (state == "waiting" and any(a in left_out for a in before[s.name])):      # also through a stage not used
             left_out.append(s.name)
         elif state != "off":
             run.append(s.name)

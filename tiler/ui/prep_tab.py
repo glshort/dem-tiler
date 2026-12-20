@@ -6,7 +6,7 @@ import json
 
 from PySide6.QtCore import QLocale, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap, QTextCursor
-from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel,
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel,
                                QLineEdit, QListWidget, QPlainTextEdit, QProgressBar, QPushButton, QRadioButton, QScrollArea, QSplitter, QStackedWidget, QStyle,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
@@ -21,7 +21,7 @@ from tiler.ui.prep_process import PrepProcess
 from tiler.ui.preview import Preview
 from tiler.ui.project import FILES, STAGE_RESULTS, ProjectError
 from tiler.ui.print_settings import VECTOR_FILTER, PathField, PrintSettings
-from tiler.ui.stages import BEFORE, BY_NAME, CHOICES, RADIOS, STAGES, can_run, shown
+from tiler.ui.stages import BY_NAME, CHOICES, RADIOS, STAGES, before_of, can_run, shown
 
 RASTER_FILTER = "Rasters (*.tif *.tiff *.img *.vrt);;Packed downloads (*.zip *.tar *.gz *.tgz);;All files (*)"
 MASK_FILTER = ("Vector layers or rasters (*.gpkg *.shp *.geojson *.tif *.tiff *.img *.vrt);;Packed downloads (*.zip *.tar *.gz *.tgz);;"
@@ -267,6 +267,10 @@ def make_field(setting, project, change):
     elif setting.kind in RADIOS:
         field = RadioField(RADIOS[setting.kind], value)
         field.changed.connect(change)
+    elif setting.kind == "toggle":
+        field = QCheckBox()
+        field.setChecked(value is True)
+        field.toggled.connect(change)
     else:
         field = QLineEdit(str(value or ""))
         field.textChanged.connect(lambda text: change(text.strip()))
@@ -627,8 +631,8 @@ class PrepTab(QWidget):
             elif s.name in self._runs:
                 state, text = "running", self._doing[s.name]
             elif s.name in self._queue:
-                first = [b.label for b in STAGES if b.name in BEFORE[s.name] and (b.name in self._runs or b.name in self._queue)]
-                first += [b.label for b in STAGES if b.name in self._runs and s.name in BEFORE[b.name]]         # they read its old result
+                first = [b.label for b in STAGES if b.name in self._before()[s.name] and (b.name in self._runs or b.name in self._queue)]
+                first += [b.label for b in STAGES if b.name in self._runs and s.name in self._before()[b.name]]         # they read its old result
                 state, text = "waiting", f"queued pending {', '.join(first)}" if first else "queued"
             elif s.name in self._trouble:
                 state, text = self._trouble[s.name]["state"], self._trouble[s.name]["text"]
@@ -823,7 +827,7 @@ class PrepTab(QWidget):
             self._end(name)                                         # if it isn't finished by now
             return {name: options}
         status = self.status[name]
-        coming = any(b in self._queue or b in self._runs for b in BEFORE[name])
+        coming = any(b in self._queue or b in self._runs for b in self._before()[name])
         if not self._stale and (status["state"] in ("off", "problem") or (status["state"] == "waiting" and not coming)):
             self._say(f"{stage.label} can't run: {status['text']}\n")       # with settings saved since the check, the core has to say
             return {}
@@ -833,7 +837,7 @@ class PrepTab(QWidget):
             if not self._may_replace([name]):
                 return {}
             options += self._overwrite(name, True)
-        readers = {s.name: self._runs[s.name].options for s in STAGES if s.name in self._runs and name in BEFORE[s.name]}
+        readers = {s.name: self._runs[s.name].options for s in STAGES if s.name in self._runs and name in self._before()[s.name]}
         if readers:
             names = " and ".join(BY_NAME[r].label for r in readers)
             one = len(readers) == 1
@@ -868,14 +872,18 @@ class PrepTab(QWidget):
         for name in stages:
             stage, status = BY_NAME[name], self.status[name]
             kept = status["edited"] and stage.meant_to_be_edited
-            if not kept and (status["state"] != "current" or any(a in out for a in stage.after)):
+            if not kept and (status["state"] != "current" or any(a in out for a in status.get("after", stage.after))):
                 out.append(name)
         return out
+
+    def _before(self):
+        """{stage: every stage that has to be ready first}, as the last check said (a layer drawn on unmapped land waits for that too)."""
+        return before_of(self.status)
 
     def _mark_after(self, names):
         """What is made from these, and up to date so far, won't be."""
         for s in STAGES:
-            first = [n for n in names if n in BEFORE[s.name]]
+            first = [n for n in names if n in self._before()[s.name]]
             if first and self.status[s.name]["state"] == "current":
                 self.status[s.name] = {**self.status[s.name], "state": "outdated", "text": f"out of date with the new {BY_NAME[first[0]].label}"}
 
@@ -885,7 +893,7 @@ class PrepTab(QWidget):
             return
         for s in STAGES:
             free = s.name in self._queue and len(self._runs) < self.window_.app_tab.stages.value()
-            if free and not any(b in self._queue or b in self._runs for b in BEFORE[s.name]) and not any(s.name in BEFORE[r] for r in self._runs):
+            if free and not any(b in self._queue or b in self._runs for b in self._before()[s.name]) and not any(s.name in self._before()[r] for r in self._runs):
                 self._start(s.name)
         if not self.running and (self._finished or self._failed):
             self._run_ended()
@@ -943,7 +951,7 @@ class PrepTab(QWidget):
             self._failed.append(name)
             self.status[name] = {**self.status[name], "state": "outdated"}
             self._trouble[name] = {"state": "problem", "text": "error: see below", "because": name}
-            dropped = [s.name for s in STAGES if s.name in self._queue and name in BEFORE[s.name]]
+            dropped = [s.name for s in STAGES if s.name in self._queue and name in self._before()[s.name]]
             for d in dropped:
                 del self._queue[d]
                 self._trouble[d] = {"state": "waiting", "text": f"blocked: {BY_NAME[name].label}", "because": name}
@@ -954,7 +962,7 @@ class PrepTab(QWidget):
 
     def _mark_after_queue(self, name):
         """This one is ready, but something it is made from is to be made anew."""
-        self._mark_after([s.name for s in STAGES if s.name in BEFORE[name] and (s.name in self._queue or s.name in self._runs)])
+        self._mark_after([s.name for s in STAGES if s.name in self._before()[name] and (s.name in self._queue or s.name in self._runs)])
 
     def _run_ended(self):
         if self._failed:

@@ -45,7 +45,7 @@ from typing import NamedTuple
 from tiler.core import common
 from tiler.core.common import KEYS, LAYOUT, crs_label, file_bytes_id, map_extent_m, utf8_output, vector_id
 from tiler.core import relief
-from tiler.core.config import load_config
+from tiler.core.config import IN_UNMAPPED, load_config
 from tiler.core.layout import (BULLNOSE_ANGLE_DEG, bowtie_pockets, key_shapes, load_bowties, _rot_bounds, _rot_cs, _tpl_values, best_plate_angle, bullnose_levels, dual_zone_x,
                                grid_clip_box, load_mount_points, load_outline, mount_circles, template_bed_size, tile_areas, tower_box,
                                 unprinted_parts_mm2)
@@ -2223,6 +2223,16 @@ def paint_walls(cfg, P, F, walls, up, layers, unmapped, sea=None):
     return _tree_paint(cfg, P, wf, node_state)
 
 
+def unmapped_paint(cfg, unmapped, layers):
+    """Where the unmapped colour goes: the unmapped land less the layers drawn there too (<p>_IN_UNMAPPED), which then show as on mapped land.
+    layers: {prefix of config.IN_UNMAPPED: polygon or None}. With none of them switched on: `unmapped` as it is."""
+    on = [g for p, g in layers.items() if getattr(cfg, f"{p}_IN_UNMAPPED") and g is not None and not g.is_empty]
+    if unmapped is None or unmapped.is_empty or not on:
+        return unmapped
+    left = polys_only(unmapped.difference(shapely.union_all(on)))
+    return None if left.is_empty else left
+
+
 def paint_tile(cfg, mesh, allveg_final=None, forest_final=None, water_final=None, glacier_final=None, unmapped_final=None, crops_final=None,
                sea_final=None):
     """Cut the tile's big triangles along the paint outlines, then paint every triangle as a subdivision tree (paint_trees).
@@ -2477,6 +2487,7 @@ def _process_tile(cfg, job, idx):
         av_fin, fo_fin = _fin(job.allveg_by_tile, cfg.ALL_VEG_PATH), _fin(job.forest_by_tile, cfg.FOREST_PATH)
         w_fin, g_fin = _fin(job.water_by_tile, cfg.SURFACE_WATER_PATH), _fin(job.glacier_by_tile, cfg.SURFACE_ICE_PATH)
         u_fin, c_fin = _fin(job.unmapped_by_tile, cfg.UNMAPPED_PATH), _fin(job.crops_by_tile, cfg.CROPS_PATH)
+        u_fin = unmapped_paint(cfg, u_fin, {"ALL_VEG": av_fin, "CROPS": c_fin, "FOREST": fo_fin, "WATER": w_fin, "ICE": g_fin})
         s_fin = _fin({idx: sea}, True) if sea is not None else None    # coast walls face this: painted down to the sea
         at("Painting")
         clean_tile, paint, paint_note = paint_tile(cfg, clean_tile, av_fin, fo_fin, w_fin, g_fin, u_fin, c_fin, s_fin)
@@ -2588,6 +2599,8 @@ def tile_signature(cfg):
         parts += ("one-mark-v1", cfg.MARK_ID_ENABLED)
     if cfg.HEIGHT_CURVE != 1:                              # only then: straight tiles keep their signature
         parts += ("height-curve-v1", cfg.HEIGHT_CURVE)
+    if on := [p for p, path in IN_UNMAPPED.items() if getattr(cfg, f"{p}_IN_UNMAPPED") and getattr(cfg, path) and cfg.UNMAPPED_PATH]:
+        parts += ("in-unmapped-v1", tuple(on))             # only then: tiles with the unmapped colour over everything keep their signature
     if cfg.CROPS_PATH:                                     # only then: tiles without cropland keep their signature
         parts += ("crops-paint-v1", cfg.CROPS_FILAMENT)
     if _edge_grows_past_cells(cfg):                        # only then do the tiles differ from those of earlier versions

@@ -676,6 +676,12 @@ def test_settings_of_the_stages(window, prep_tab):
     assert not classes.note.isHidden() and project.get("FOREST_CLASSES", which="prep") == [1]
     classes.edit.setText("41, 42")
     assert classes.note.isHidden() and project.get("FOREST_CLASSES", which="prep") == [41, 42]
+    toggle = tab.fields["FOREST_IN_UNMAPPED"]                        # read by the tiler too: in project.toml
+    assert not toggle.isChecked() and project.get("FOREST_IN_UNMAPPED") in (None, False)
+    toggle.setChecked(True)
+    assert project.get("FOREST_IN_UNMAPPED") is True and project.get("FOREST_IN_UNMAPPED", which="prep") is None
+    toggle.setChecked(False)
+    assert project.get("FOREST_IN_UNMAPPED") is False
 
 
 def test_add_and_remove_in_the_prep_tab(window, prep_tab):

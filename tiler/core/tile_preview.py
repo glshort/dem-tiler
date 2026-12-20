@@ -21,7 +21,7 @@ from rasterio.transform import from_origin
 from shapely.geometry import box
 
 from tiler.core.common import KEYS, LAYOUT, utf8_output
-from tiler.core.config import load_config
+from tiler.core.config import IN_UNMAPPED, load_config
 from tiler.core.layout import bowtie_pockets, bullnose_levels, load_bowties, mount_circles
 from tiler.core.relief import curve
 
@@ -303,6 +303,8 @@ def read_tile(cfg, name):
 
     material = np.where(land, LAND, np.where(in_tile, SEA, 0)).astype("uint8")
     if cfg.OUTPUT_FORMAT == "3mf":                                  # painting only exists there
+        drawn_there = np.zeros(shape, dtype=bool)                   # layers drawn on unmapped land too: the unmapped colour leaves them be
+        layer_of = {path: p for p, path in IN_UNMAPPED.items()}
         for key, number in PAINTED:
             path = getattr(cfg, key)
             if path:
@@ -310,7 +312,10 @@ def read_tile(cfg, name):
                 if key == "SURFACE_WATER_PATH" and cfg.SURFACE_WATER_MIN_WIDTH_MM > 0 and len(g):
                     r, whole = cfg.SURFACE_WATER_MIN_WIDTH_MM / 2 * cfg.MM_TO_M, shapely.union_all(g)
                     g = [whole, whole.difference(whole.buffer(-r).buffer(r)).buffer(r)]
-                material[land & inside(g)] = number
+                here = land & inside(g)
+                if key in layer_of and getattr(cfg, f"{layer_of[key]}_IN_UNMAPPED"):
+                    drawn_there |= here
+                material[here & ~drawn_there if key == "UNMAPPED_PATH" else here] = number
     else:
         material[land] = UNPAINTED
 
