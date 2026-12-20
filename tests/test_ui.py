@@ -318,9 +318,30 @@ def test_unusual_prep_file_is_left_alone(tmp_path):
     assert not p.modified and p.has_stage("water")
 
 
+def still_waiting_for(tab):
+    """For a wait that ran out (now and then on GitHub's macOS, never seen elsewhere): each process the tab still waits for, whether the system
+    still has it ("ps: gone" or a zombie "Z" = Qt missed its end), and if it is alive, its Python stacks (PYTHONFAULTHANDLER: SIGABRT prints them)."""
+    import signal
+    said = [f"running {tab.running}, check {tab._check is not None}, todo {tab._todo}, queue {list(tab._queue)}, runs {list(tab._runs)}"]
+    for name, p in ([("status check", tab._check)] if tab._check else []) + list(tab._runs.items()):
+        q, before = p._process, len(p.output)
+        pid = q.processId()
+        line = f"{name}: Qt state {q.state().name}, pid {pid}"
+        if pid and os.name != "nt":
+            ps = subprocess.run(["ps", "-o", "stat=,etime=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+            line += f", ps: {ps or 'gone'}"
+            if ps and not ps.startswith("Z"):
+                os.kill(pid, signal.SIGABRT)
+                q.waitForFinished(5000)
+        rest = q.readAllStandardOutput().data().decode("utf-8", "replace")
+        said.append(f"{line}\n{(p.output[:before][-800:] + p.output[before:] + p._buffer + rest)[-2500:]}")
+    return "\n".join(said)
+
+
 @pytest.fixture
-def prep_tab(window, app, tmp_path):
+def prep_tab(window, app, tmp_path, monkeypatch):
     """The Prep tab of a project with every kind of stage; tab.wait(condition) keeps the window going meanwhile."""
+    monkeypatch.setenv("PYTHONFAULTHANDLER", "1")                    # for still_waiting_for
     make_project(tmp_path / "projects" / "isle", variant="veg")
     tab = window.prep_tab
     tab.idle = lambda: not tab.running and tab._check is None and tab._todo is None
@@ -328,7 +349,8 @@ def prep_tab(window, app, tmp_path):
     def wait(condition):
         end = time.time() + 120
         while not condition():
-            assert time.time() < end, tab.log.toPlainText()
+            if time.time() > end:
+                pytest.fail(f"{tab.log.toPlainText()[-800:]}\n--- still waiting for ---\n{still_waiting_for(tab)}")
             app.processEvents()
             time.sleep(0.01)
     tab.wait = wait
