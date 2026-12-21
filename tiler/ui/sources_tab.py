@@ -59,7 +59,6 @@ class SourcesTab(QWidget):
         self.check_all_button.setToolTip("Files with a listed sha256, changed since last check")
         self.check_all_button.clicked.connect(lambda: self.check(all_=True))
         self.unused_button = QPushButton("Remove unused...")
-        self.unused_button.setToolTip("Move unlisted files to Recycle Bin")
         self.unused_button.clicked.connect(self.remove_unused)
         buttons = QHBoxLayout()
         for b in (self.folder_button, self.check_button, self.remove_button):
@@ -138,7 +137,9 @@ class SourcesTab(QWidget):
                               f"{self.window_.projects_folder} list{free}. The prep stages download what they need when they run."
                               if self.entries else f"{root} empty. Stages download sources when run.")
                              + (f" {fetch.size_text(spare)} in files no project lists." if spare else "") + self._checking_text())
-        self.unused_button.setEnabled(bool(spare))
+        graphs = archive.graph_projects(self.window_.projects_folder)
+        self.unused_button.setEnabled(bool(spare) and not graphs)
+        self.unused_button.setToolTip(f"Unavailable: sources of node projects unknown ({', '.join(graphs)})" if graphs else "Move unlisted files to Recycle Bin")
         self._show_details()
 
     def _fill(self):
@@ -345,6 +346,9 @@ class SourcesTab(QWidget):
         self._take_away(paths, f"Remove {what}?", notes)
 
     def remove_unused(self):
+        if graphs := archive.graph_projects(self.window_.projects_folder):      # one may have come since the last look
+            self.window_.error("Can't remove unused files", f"Sources of node projects unknown: {', '.join(graphs)}.")
+            return
         paths = [p for e in archive.unused(self.entries.values()) for p in archive.removal(self.root, e, unused_only=True)]
         if paths:
             self._take_away(paths, f"Remove {len(paths)} unlisted item{'s' if len(paths) > 1 else ''}?", [])

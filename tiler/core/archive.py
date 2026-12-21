@@ -17,6 +17,7 @@ NOT_OURS = (".part", ".part.from", ".taking")
 CHECKED = ".checked.json"          # below the shared folder: what checking files against their sha256 found
 HIDDEN = (fetch.LOCKS, sources.UNPACKED, CHECKED)
 WRONG = "Error: sha256 mismatch"
+GRAPH = "graph.toml"              # the settings file of a node project (branch nodes-experimental), whose sources can't be read here
 
 
 @dataclass
@@ -37,6 +38,14 @@ def project_folders(projects):
     """The projects in the app's Projects folder that have a list of sources."""
     try:
         return sorted(p for p in Path(projects).iterdir() if p.is_dir() and fetch.listed_datasets(p) is not None)
+    except OSError:
+        return []
+
+
+def graph_projects(projects):
+    """Names of the node projects in the Projects folder. What they use isn't known here, so nothing can be called unused while there is one."""
+    try:
+        return sorted(p.name for p in Path(projects).iterdir() if (p / GRAPH).is_file())
     except OSError:
         return []
 
