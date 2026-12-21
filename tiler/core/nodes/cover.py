@@ -279,6 +279,7 @@ class CoverLayer(Node):
 
 class AllVegetation(CoverLayer):
     type, label, role = "all_vegetation", "All Vegetation", "all_veg"
+    purpose = "other vegetation"
     about = "Vegetation as smoothed patches. Without a Cropland node on the same data, cropland counts as vegetation."
     outputs = (Out("layer", "layer", "all_vegetation.gpkg"),)
     settings = CoverLayer.options("all_veg", 3, 2)
@@ -291,6 +292,7 @@ class AllVegetation(CoverLayer):
 
 class Cropland(CoverLayer):
     type, label, role = "cropland", "Cropland", "crops"
+    purpose = "cropland"
     about = "Cropland as smoothed patches. Goes below vegetation: natural patches lie among the fields."
     outputs = (Out("layer", "layer", "cropland.gpkg"),)
     settings = CoverLayer.options("crops", 7, 2)
@@ -298,6 +300,7 @@ class Cropland(CoverLayer):
 
 class Forest(CoverLayer):
     type, label, role = "forest", "Forest", "forest"
+    purpose = "forest"
     about = "Forest as smoothed patches. Goes above all vegetation."
     outputs = (Out("layer", "layer", "forest.gpkg"),)
     settings = CoverLayer.options("forest", 2, 3)

@@ -8,9 +8,9 @@ from shapely.geometry import MultiPolygon, Polygon
 from tiler.core import print_sizes
 from tiler.core.nodes.base import In, Node, Out
 from tiler.core.nodes.cover import layer_settings
-from tiler.core.nodes.unmapped import as_list, file_names
+from tiler.core.nodes.unmapped import file_names
 from tiler.core.polygons import buffer_parts, close_parts, read_area
-from tiler.core.prep_tools import filled_in, info, is_raster, parts_gdf, polys_only, read_sources, step, warn
+from tiler.core.prep_tools import as_list, filled_in, info, is_raster, parts_gdf, polys_only, read_sources, step, warn
 from tiler.core.print_sizes import size_setting
 from tiler.core.settings import Setting
 
@@ -73,6 +73,7 @@ def tell(made, s, gap, note=""):
 
 class Glaciers(Node):
     type, label, menu = "glaciers", "Glaciers", "Layers"
+    purpose = "glaciers"
     about = "Glacier outlines as in the source. Small ones are judged together with those next to them."
     inputs = (In("land", "mask", many=True),)
     outputs = (Out("layer", "layer", "glaciers.gpkg"),)

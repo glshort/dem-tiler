@@ -126,8 +126,8 @@ class Graph:
         raw, out = self.raw(node_id), {}
         for s in self.kind(node_id).settings:
             v = raw.get(s.key, s.default)
-            if s.kind in ("number", "whole", "size") and isinstance(v, (int, float)) and not isinstance(v, bool):
-                v = int(v) if s.kind == "whole" and v == int(v) else float(v)       # 20 and 20.0 are the same
+            if s.kind in ("number", "whole", "slot", "size") and isinstance(v, (int, float)) and not isinstance(v, bool):
+                v = int(v) if s.kind in ("whole", "slot") and v == int(v) else float(v)       # 20 and 20.0 are the same
             out[s.key] = v
         return out
 
@@ -173,6 +173,10 @@ class Graph:
         """The nodes that make a frame; a graph needs exactly one."""
         return [i for i in self.ids if not self.muted(i) and (k := self.kind(i)) and any(o.type == "frame" for o in k.outputs)]
 
+    def tiles_node(self):
+        """The node that builds the map's tiles, None without one; the first of several."""
+        return next((i for i in self.ids if not self.muted(i) and (k := self.kind(i)) and any(o.type == "tiles" for o in k.outputs)), None)
+
     def deps(self, node_id, muting=True):
         """The nodes whose results it reads, the frame's included. muting=False: as wired, whatever is muted."""
         kind = self.kind(node_id)
@@ -180,8 +184,13 @@ class Graph:
             return []
         links = [x for i in kind.inputs for x in (self.feeding(node_id, i.name) if muting else self.links(node_id).get(i.name, []))]
         found = [split(x)[0] for x in links if self.out(x)]
+        for i in list(found):
+            if (k := self.kind(i)) and k.hands_on and i != node_id:
+                found += [d for d in self.deps(i, muting) if d != node_id]
         if kind.needs_frame:
             found += self.frames()[:1]
+        if kind.whole_graph and (last := self.tiles_node()):                                # not the tiles themselves: they take long, and say nothing more
+            found += [i for i in self.ids if i in self.before(last, muting)]
         return list(dict.fromkeys(found))
 
     def before(self, node_id, muting=True):

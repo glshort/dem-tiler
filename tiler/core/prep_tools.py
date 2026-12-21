@@ -373,6 +373,11 @@ def read_lines(path, crs, layer=None, where=None, touching=None):
     return np.concatenate(kept)
 
 
+def as_list(setting):
+    """A setting that is one path or a list of them."""
+    return [setting] if isinstance(setting, str) and setting else list(setting or [])
+
+
 def is_raster(path):
     """A raster source rather than polygons: a raster file (also one inside a packed file), a packed file of rasters, or a folder of tiles."""
     p = Path(path)

@@ -67,6 +67,12 @@ _CAPTURE = None                                  # list collecting ("warn"|"deta
 _TELL = None                                     # where tell() sends what it is told: None = nowhere, the app didn't ask (--events)
 
 
+def speak(events=False):
+    """Let this process print, though it isn't the main one: the process of a node. events: also tell the app."""
+    global _IS_MAIN, _TTY, _TELL
+    _IS_MAIN, _TTY, _TELL = True, sys.stdout.isatty(), _tell_app if events else None
+
+
 def tell(**what):
     """Something for the app to know. What a worker has to say goes through the main process, which writes it for the app (_tell_app)."""
     if _TELL is not None:
@@ -2727,6 +2733,7 @@ def run_jobs(cfg, job, fn, indices, label, verb, report):
             if queue:
                 queue.put(None)
                 listener.join()
+                tell(event="workers_gone")
         except Exception as e:
             warn(f"a worker stopped ({e!r}), most likely out of memory. Lower N_WORKERS (in the app: App settings) and re-run; "
                  f"finished tiles are skipped because RESUME is on.")

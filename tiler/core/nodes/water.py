@@ -10,9 +10,9 @@ from tiler.core import water_catalog
 from tiler.core.nodes.base import In, Node, Out
 from tiler.core.nodes.cover import layer_settings
 from tiler.core.nodes.datasets import area, areas_of, checked, read_plan, tell_sources, tiles_of
-from tiler.core.nodes.unmapped import as_list, file_names
+from tiler.core.nodes.unmapped import file_names
 from tiler.core.polygons import _pieces, buffer_parts, close_parts, connected, read_area, widen_narrow
-from tiler.core.prep_tools import info, open_path, parts_gdf, polys_only, read_lines, read_raster_union, read_union, step, union_in_blocks, warn
+from tiler.core.prep_tools import as_list, info, open_path, parts_gdf, polys_only, read_lines, read_raster_union, read_union, step, union_in_blocks, warn
 from tiler.core.print_sizes import size_setting
 from tiler.core.settings import Setting
 from tiler.core.sources import shared_folder
@@ -219,6 +219,7 @@ def _size(key, *text):
 
 class SurfaceWater(Node):
     type, label, menu = "surface_water", "Surface Water", "Layers"
+    purpose = "lakes and rivers"
     about = "Printable lakes and rivers, joined and widened. Polygons, rivers drawn as lines, or both."
     inputs = (In("data", "dataset.water", required=False), In("land", "mask", many=True))
     outputs = (Out("layer", "layer", "surface_water.gpkg"),)
@@ -262,6 +263,10 @@ class SurfaceWater(Node):
     def sources(self, ctx):
         polygons = self._polygons(ctx)
         return polygons.files + self._rivers(ctx).files + (polygons.extra["paths"] if polygons.extra else [])
+
+    def uses(self, ctx):
+        lines = self._rivers(ctx).files
+        return (super().uses(ctx) if "data" in ctx.inputs else []) + ([("rivers drawn as lines", None, lines)] if lines else [])
 
     def params(self, ctx):
         return {"ground": self.ground(ctx), "extra": EXTRA_VERSION if self._polygons(ctx).extra else None}

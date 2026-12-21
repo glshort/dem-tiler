@@ -6,10 +6,9 @@ import numpy as np
 import shapely
 
 from tiler.core.common import tile_id_column, tile_label
-from tiler.core.config import template_file
+from tiler.core.config import defaults, template_file
 from tiler.core.layout import (check_grid, exclude_tag, load_outline, parse_template_settings, plate_check, read_template_raw, tower_box)
 from tiler.core.nodes.base import Node, Out
-from tiler.core.nodes.print_ import TOWER
 from tiler.core.prep_tools import info, parts_gdf, step, warn
 from tiler.core.settings import Setting
 from tiler.core.tile_grid import largest_tile_mm, make_grid
@@ -17,18 +16,22 @@ from tiler.core.tile_grid import largest_tile_mm, make_grid
 VERSION = "grid-v4"                # of the way a grid is made
 LATLON, RECTANGULAR = "latlon", "rectangular"          # along parallels and meridians, or straight along the map's x and y
 
-# how a tile is put on its plate, as in configs/defaults.toml: settings of the tiles node later
-PLATE = {**TOWER, "PRIME_TOWER_CORNER": "rear_right", "TILE_SHIFT_FOR_TOWER": True, "TILE_SHIFT_STEP_MM": 2.0, "ROTATE_FOR_BALANCE": True,
-         "ROTATE_MIN_GAIN_MM": 1.0, "PLATE_MARGIN_MM": 5.0, "BASE_MM": 10.0, "BULLNOSE_ENABLED": False, "BULLNOSE_ROWS": 10, "SIMPLIFY_MM": 0.02}
+# how a tile is put on its plate: no settings of any node. The tiles are built with the same ones
+PLATE = {k: defaults()[k] for k in ("PRIME_TOWER_AUTOPLACE", "PRIME_TOWER_DEPTH_MM", "PRIME_TOWER_GAP_MM", "PRIME_TOWER_CORNER", "TILE_SHIFT_FOR_TOWER",
+                                    "TILE_SHIFT_STEP_MM", "ROTATE_FOR_BALANCE", "ROTATE_MIN_GAIN_MM", "PLATE_MARGIN_MM", "BASE_MM", "BULLNOSE_ROWS", "SIMPLIFY_MM")}
+
+
+def printer_settings(project, page):
+    """The bed, the slicer and what else the Print node says about a plate, under the tiler's names. page: its print.json."""
+    (w, d), (tw, td) = page.bed_mm, page.tile_zone_mm
+    return {"SLICER": page.slicer, "BED_W_MM": w, "BED_D_MM": d, "DUAL_W_MM": tw, "DUAL_D_MM": td, "DUAL_X_MM": page.tile_zone_from_left_mm,
+            "BULLNOSE_ENABLED": getattr(page, "rounded_edge", False),              # not in a print.json from before it was a setting
+            "BAMBU_TEMPLATE_3MF": template_file("BAMBU_TEMPLATE_3MF", page.template, project, page.printer, page.slicer)}
 
 
 def plate_settings(project, frame, **more):
     """The print, its printer and the map's scale the way layout.py asks for them."""
-    page = frame.page
-    (w, d), (tw, td) = page.bed_mm, page.tile_zone_mm
-    return SimpleNamespace(**PLATE, CRS=frame.crs, MM_TO_M=frame.scale / 1000.0, SLICER=page.slicer, BED_W_MM=w, BED_D_MM=d, DUAL_W_MM=tw, DUAL_D_MM=td,
-                           DUAL_X_MM=page.tile_zone_from_left_mm,
-                           BAMBU_TEMPLATE_3MF=template_file("BAMBU_TEMPLATE_3MF", page.template, project, page.printer, page.slicer), **more)
+    return SimpleNamespace(**PLATE, CRS=frame.crs, MM_TO_M=frame.scale / 1000.0, **printer_settings(project, frame.page), **more)
 
 
 def names_of(grid, column=None):
@@ -152,7 +155,7 @@ class LayoutBorder(Node):
     about = "Outline of the layout sheets: the outermost border, moved inward so they stay hidden behind the tiles."
     outputs = (Out("sheet", "sheet", "layout_border.gpkg"),)
     needs_frame = True
-    settings = (Setting("setback_mm", "Setback", "number", "Inset from the outermost border", "mm", "none", 5.0),)
+    settings = (Setting("setback_mm", "Setback", "number", "Inset from the outermost border. Mounting holes that get this sheet keep clear of its edge", "mm", "none", 5.0),)
 
     def run(self, ctx):
         info(f"Layout border {ctx.s.setback_mm:g} mm inside the outermost border")

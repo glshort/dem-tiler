@@ -85,6 +85,7 @@ class Outline:
 
 class Region(Node):
     type, label, menu = "region", "Region", "Map"
+    purpose = "land and coastline"
     about = "Land the map is of, and its projection."
     outputs = (Out("outline", "outline", "outline.json"),)
     settings = (

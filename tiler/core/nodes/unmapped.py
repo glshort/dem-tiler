@@ -8,17 +8,12 @@ from shapely.geometry import Polygon
 
 from tiler.core.coast import ease_coast
 from tiler.core.nodes.base import In, Node, Out
-from tiler.core.prep_tools import info, open_path, parts_gdf, polys_only, read_union, step, warn
+from tiler.core.prep_tools import as_list, info, open_path, parts_gdf, polys_only, read_union, step, warn
 from tiler.core.settings import Setting
 
 
 def file_names(paths):
     return " and ".join(os.path.basename(p) for p in paths)
-
-
-def as_list(setting):
-    """A setting that is one path or a list of them."""
-    return [setting] if isinstance(setting, str) and setting else list(setting or [])
 
 
 def km2(geoms):
@@ -88,6 +83,7 @@ def tell(made, s, note=""):
 
 class UnmappedLand(Node):
     type, label, menu = "unmapped_land", "Unmapped Land", "Map"
+    purpose = "neighbouring land"
     about = "Neighbouring land inside the outermost border: what lies around the region, or your own source. Connect it to a layer to draw that layer there."
     inputs = (In("land", "mask"),)
     outputs = (Out("mask", "mask", "unmapped_land.gpkg"),)

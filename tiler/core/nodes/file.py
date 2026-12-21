@@ -7,6 +7,7 @@ import rasterio
 
 from tiler.core.nodes.base import Node, Out
 from tiler.core.nodes.grid import fits
+from tiler.core.nodes.joints import MountingHoles
 from tiler.core.prep_tools import info, is_raster, open_path
 from tiler.core.settings import Setting
 
@@ -26,7 +27,13 @@ class File(Node):
         Setting("kind", "Kind", "choice", "What the file is used as", default="mask", choices=tuple(KINDS), texts=tuple(KINDS.values())),
         Setting("path", "File", "mask", "Vector file; heights: raster in metres", default=""),
         Setting("layer", "Layer", "text", "Empty = first layer", default=""),
+        # what the nodes after it have to know about such a file, called as in the node that would make it
+        Setting("clearance_mm", "Side clearance", "number", "Pocket oversize, all around, in tiles and layout sheets", "mm", "none (exact fit)", only=("kind", "connectors")),
+        *(s._replace(only=("kind", "holes")) for s in MountingHoles.settings if s.key in ("diameter_mm", "sheet_diameter_mm")),
+        Setting("setback_mm", "Setback", "number", "How far the outline lies inside the outermost border. Mounting holes that get it keep clear of its edge", "mm", "none",
+                only=("kind", "sheet")),
     )
+    for_others = ("clearance_mm", "diameter_mm", "sheet_diameter_mm", "setback_mm")
 
     def set_up(self, raw):
         self.outputs = (_out(raw["kind"] if raw.get("kind") in KINDS else "mask"),)
@@ -46,6 +53,16 @@ class File(Node):
 
     def sources(self, ctx):
         return [ctx.path(ctx.s.path)]
+
+    def uses(self, ctx):
+        """Heights and masks are cited, by what the nodes after it take them for; a grid, holes and the like are no data."""
+        if ctx.s.kind == "heights":
+            return [("terrain heights", None, self.sources(ctx))]
+        if ctx.s.kind != "mask":
+            return []
+        g = ctx.graph
+        beyond = any(g.source_of(i, x.name) == ctx.id for i in g.ids for x in g.kind(i).inputs if x.name == "unmapped")
+        return [("neighbouring land" if beyond else "land and coastline", None, self.sources(ctx))]
 
     def fits(self, ctx, path):
         return fits(ctx, path)

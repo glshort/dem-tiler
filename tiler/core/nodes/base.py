@@ -49,6 +49,10 @@ class Node:
     editable = False               # its result is meant to be edited by hand: such a file is kept when the node is out of date
     passes_on = False              # muted: a filter hands on its first input; anything else is left out
     read_in_params = ()            # inputs of which only the part in params() counts, not the whole file
+    hands_on = False               # its result only names the files of its inputs: the nodes after it read those, too
+    whole_graph = False            # about the map as a whole: runs after all that goes into its tiles, without noodles
+    purpose = ""                   # what its sources are used for, for the citations
+    pages = False                  # its result is a text to read, not a map
     for_others = ()                # settings only the nodes after it read (a layer's filament): they don't put its own result out of date
 
     @property
@@ -103,6 +107,15 @@ class Node:
         """Files and folders its finished result names, to be downloaded with it (dataset nodes)."""
         return []
 
+    def uses(self, ctx):
+        """[(what for, a data node's plan or None, files)] of the sources behind its result, to be cited; read once the nodes before it have run."""
+        if not self.purpose:
+            return []
+        plans = [ctx.inputs[i.name] for i in self.inputs if i.type.startswith("dataset.") and i.name in ctx.inputs]
+        if not plans:
+            return [(self.purpose, None, self.sources(ctx))]
+        return [(self.purpose, p, [ctx.path(f) for f in prep_tools.as_list(json.loads(Path(p).read_text(encoding="utf-8")).get("files") or [])]) for p in plans]
+
     def listing(self, ctx):
         """Entries in the form of a SOURCES.md for the sources it knows itself; read without anything having run."""
         return ""
@@ -112,7 +125,12 @@ class Node:
         return {}
 
     def run(self, ctx):
+        """Make the results. Returns what went wrong if they count all the same (some tiles failed, the others are fine); nothing otherwise."""
         raise NotImplementedError
+
+    def left_to_do(self, ctx):
+        """What a finished run left out, in words, though nothing has changed since: "3 of 12 tiles built"; "" = nothing."""
+        return ""
 
     def preview(self, ctx):
         """What to draw: [(kind, path)]. Kind mask, outline, lines, connectors, holes or raster: the file itself; grid: tiles that fit the plate or
@@ -153,6 +171,7 @@ class Ctx:
         self.interim = Path(interim or self.project / "interim")
         self.folder = self.interim / node_id
         self.inputs, self._frame, self._made, self._crs, self.graph = inputs or {}, frame, None, None, graph
+        self.wish = {}                                     # what this one run is about: {"tiles": names or None, "workers": tiles side by side, "again": also those up to date}
         self.record = prep_tools.Record(self.folder / "node.json")
         self.only = {}                                     # {folder of tiles: the files in it that are this node's}, set by sources() or brings()
 
@@ -187,6 +206,12 @@ class Ctx:
     def path(self, setting):
         """A path as written in a setting: relative to the project folder."""
         return str((self.project / setting).resolve())
+
+    def of(self, name, key, default=None):
+        """A setting of the node an input comes from, so it is set there and nowhere else, e.g. the clearance of the connectors; default: without
+        such a node."""
+        source = self.graph.source_of(self.id, name) if self.graph else None
+        return self.graph.settings(source).get(key, default) if source else default
 
     def json(self, name):
         """What the file of an input holds."""

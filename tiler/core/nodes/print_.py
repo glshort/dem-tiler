@@ -2,7 +2,7 @@
 from types import SimpleNamespace
 
 from tiler.core.common import check_print_settings, file_bytes_id
-from tiler.core.config import SLICERS, template_file, template_printer
+from tiler.core.config import SLICERS, defaults, template_file, template_printer
 from tiler.core.layout import parse_template_settings, read_template_raw, template_bed_size, tower_box
 from tiler.core.nodes.base import Node, Out
 from tiler.core.prep_tools import info
@@ -10,7 +10,7 @@ from tiler.core.printers import BY_NAME
 from tiler.core.settings import Setting
 
 ALONG = {"long": "longer side", "width": "width (east-west)", "height": "height (north-south)"}
-TOWER = {"PRIME_TOWER_AUTOPLACE": True, "PRIME_TOWER_DEPTH_MM": 45.0, "PRIME_TOWER_GAP_MM": 5.0}     # as in configs/defaults.toml; settings of the tiles node later
+TOWER = {k: defaults()[k] for k in ("PRIME_TOWER_AUTOPLACE", "PRIME_TOWER_DEPTH_MM", "PRIME_TOWER_GAP_MM")}
 
 
 class Print(Node):
@@ -25,6 +25,7 @@ class Print(Node):
                 only=("slicer", "bambu")),
         Setting("nozzle_mm", "Nozzle", "number", "Sets feature sizes", "mm", default=0.4, maximum=5, minimum=0.05),
         Setting("cell_nozzle_ratio", "Mesh cell", "number", "Share of the nozzle", "× nozzle", default=0.67, maximum=4, minimum=0.1),
+        Setting("rounded_edge", "Rounded outer edge", "toggle", "Extends slightly past the outermost border and grid; tiles need that much room on the plate", default=False),
         Setting("template", "Slicer template", "template", "Bambu Studio project; empty = built-in for the target printer, none = none", default="",
                 only=("slicer", "bambu")),
         Setting("bed_w_mm", "Bed width", "number", "Printable area, x", "mm", "not set", only=("slicer", "prusa")),
@@ -73,6 +74,7 @@ class Print(Node):
             "size_mm": s.size_mm, "axis": s.axis, "nozzle_mm": s.nozzle_mm, "cell_nozzle_ratio": s.cell_nozzle_ratio,
             "mesh_cell_mm": round(s.nozzle_mm * s.cell_nozzle_ratio, 4), "slicer": s.slicer, "printer": s.printer if s.slicer == "bambu" else None,
             "bed_mm": list(template_bed_size(settings, bed["BED_W_MM"], bed["BED_D_MM"])), "tile_zone_mm": [bed["DUAL_W_MM"], bed["DUAL_D_MM"]],
-            "tile_zone_from_left_mm": bed["DUAL_X_MM"] or None, "template": s.template or None, "prime_tower_mm": tower and list(tower)})
+            "tile_zone_from_left_mm": bed["DUAL_X_MM"] or None, "template": s.template or None, "prime_tower_mm": tower and list(tower),
+            "rounded_edge": s.rounded_edge})
         info(f"Print: {s.size_mm:g} mm along the {ALONG[s.axis]}; {s.nozzle_mm:g} mm nozzle; "
              + (s.printer if s.slicer == "bambu" else f"{SLICERS[s.slicer]}, bed {s.bed_w_mm:g} x {s.bed_d_mm:g} mm"))

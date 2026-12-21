@@ -94,6 +94,8 @@ class BuildProcess(PrepProcess):
     def _got(self, event):
         if event["event"] == "worker":
             self._workers.append(event["pid"])
+        elif event["event"] == "workers_gone":             # their numbers may go to other programs
+            self._workers.clear()
         else:
             super()._got(event)
 

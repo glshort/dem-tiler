@@ -365,6 +365,6 @@ def test_what_is_missing_is_said(tmp_path):
 
 def test_every_node_has_what_the_editor_shows():
     for cls in REGISTRY.values():
-        assert all(w[0].isupper() for w in cls.label.split()) and cls.label and cls.about and cls.menu in MENUS, cls
+        assert all(w[0].isupper() or w == "&" for w in cls.label.split()) and cls.label and cls.about and cls.menu in MENUS, cls
         assert len({s.key for s in cls.settings}) == len(cls.settings) and set(cls.for_others) <= {s.key for s in cls.settings}
         assert all(s.label for s in cls.settings), cls

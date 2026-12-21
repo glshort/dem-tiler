@@ -6,7 +6,7 @@ from typing import NamedTuple
 class Setting(NamedTuple):
     key: str
     label: str
-    kind: str                      # vector, vectors (one or a list), raster, rasters (a list), mask / masks (vectors or rasters), edits, text, layers, filters (a text or a list, one per file), number, size (mm or mm2 on the print; "" = from the nozzle, see print_sizes.py), whole, classes, toggle (true / false), choice (one of `choices`), texts (a list), places (a list of codes), crs, template, or one of CHOICES or RADIOS in ui/stages.py
+    kind: str                      # vector, vectors (one or a list), raster, rasters (a list), mask / masks (vectors or rasters), edits, text, layers, filters (a text or a list, one per file), number, size (mm or mm2 on the print; "" = from the nozzle, see print_sizes.py), whole, slot (of a filament), classes, toggle (true / false), choice (one of `choices`), texts (a list), places (a list of codes), crs, template, or one of CHOICES or RADIOS in ui/stages.py
     help: str = ""
     unit: str = ""
     zero: str = ""                 # what 0 means, shown instead of it
@@ -27,9 +27,9 @@ def problem(setting, value):
     if value == s.default and type(value) is type(s.default):
         return ""
     number = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
-    if s.kind in ("number", "whole", "size"):
-        if not number or s.kind == "whole" and value != int(value):
-            return f"{s.label} must be a {'whole ' if s.kind == 'whole' else ''}number"
+    if s.kind in ("number", "whole", "slot", "size"):
+        if not number or s.kind in ("whole", "slot") and value != int(value):
+            return f"{s.label} must be a {'whole ' if s.kind in ('whole', 'slot') else ''}number"
         if not s.minimum <= value <= s.maximum:
             return f"{s.label} must be from {s.minimum:g} to {s.maximum:g}"
     elif s.kind == "toggle":

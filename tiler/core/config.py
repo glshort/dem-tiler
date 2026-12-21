@@ -2,6 +2,7 @@
 
 Config is read-only and is passed to every function (and sent to every worker process) that needs a setting: cfg.BASE_MM etc.
 Attribute names are the keys of the TOML file. configs/defaults.toml explains what each one does."""
+from functools import lru_cache
 from pathlib import Path
 from typing import NamedTuple
 try:
@@ -70,6 +71,7 @@ PATH_KEYS = (                    # relative paths are resolved against the confi
     "UNMAPPED_PATH", "ALL_VEG_PATH", "FOREST_PATH", "CROPS_PATH", "BOWTIES_PATH",
 )
 
+DEFAULTS = Path(__file__).resolve().parents[2] / "configs" / "defaults.toml"
 _ASSETS = Path(__file__).resolve().parents[2] / "assets"
 TEMPLATES = {                      # Bambu Studio projects that come with the tiler, made by hand for the H2D
     "BAMBU_TEMPLATE_3MF": _ASSETS / "bambu_template.3mf", "TEMPLATES_BAMBU_TEMPLATE_3MF": _ASSETS / "bambu_layout_template.3mf",
@@ -163,6 +165,19 @@ def read_toml(path):
         if flat[key] and key not in TEMPLATES:
             flat[key] = str(path.parent / flat[key])
     return {k: (tuple(v) if isinstance(v, list) else v) for k, v in flat.items()}
+
+
+@lru_cache(maxsize=1)
+def _defaults():
+    with open(DEFAULTS, "rb") as fh:
+        raw = tomllib.load(fh)
+    given = {k: tuple(v) if isinstance(v, list) else v for table in raw.values() for k, v in table.items()}
+    return {k: None if (v := given.get(k)) == "" else v for k in (*REQUIRED_KEYS, *OPTIONAL_KEYS)}
+
+
+def defaults():
+    """{key: value} of configs/defaults.toml, for every key there is; None where it leaves one open. What a graph's tiles start from."""
+    return dict(_defaults())
 
 
 def _fill_defaults(v):

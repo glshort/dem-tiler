@@ -167,6 +167,10 @@ class Border(Node):
         outline, _ = Outline.load(ctx)
         return outline.at(None) + ([outline.neighbours] if sea_strip_mm(ctx.s) and outline.neighbours else [])
 
+    def uses(self, ctx):
+        outline, _ = Outline.load(ctx)
+        return [("neighbouring countries (where the sea stops)", None, [outline.neighbours])] if sea_strip_mm(ctx.s) and outline.neighbours else []
+
     def listing(self, ctx):
         if not sea_strip_mm(ctx.s) or not ctx.graph:
             return ""

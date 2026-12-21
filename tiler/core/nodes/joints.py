@@ -6,6 +6,7 @@ import geopandas as gpd
 import shapely
 from shapely.geometry import Polygon
 
+from tiler.core.config import defaults
 from tiler.core.layout import EDGE_TOL_MM, Bowtie, bowtie_pockets, grid_clip_box, load_bowties, load_outline, place_bowties
 from tiler.core.mount_holes import place_holes
 from tiler.core.nodes.base import In, Node, Out
@@ -60,7 +61,7 @@ class Connectors(Node):
         Setting("waist_mm", "Waist width", "number", "At the seam; must be < end width", "mm", default=15.0),
         Setting("length_mm", "Length", "number", "Across the seam, half per tile", "mm", default=20.0),
         Setting("wall_mm", "Min. wall", "number", "Pocket to map edge", "mm", "none", 3.0),
-        Setting("clearance_mm", "Side clearance", "number", "Pocket oversize, all around", "mm", "none (exact fit)"),
+        Setting("clearance_mm", "Side clearance", "number", "Pocket oversize, all around, in tiles and layout sheets", "mm", "none (exact fit)"),
         Setting("smaller", "Smaller sizes", "classes", "Tried in turn on short edges, as fractions of the full size. Empty = none", default=[0.5, 0.25]),
         Setting("two_from_widths", "Two from", "number", "Edges longer than this get two", "× end width", "never", 5.0),
         Setting("two_inset", "Inset of two", "number", "From the ends of the edge, as a fraction of its length", default=0.25, maximum=0.49, minimum=0.01),
@@ -130,17 +131,18 @@ def tell_holes(made):
 class MountingHoles(Node):
     type, label, menu = "mounting_holes", "Mounting Holes", "Tiles"
     about = "Screw holes in the back of every tile: in its corners, and where it sticks out far. Hand edits are kept."
-    inputs = (In("grid", "grid"), In("connectors", "connectors", required=False))
+    inputs = (In("grid", "grid"), In("connectors", "connectors", required=False), In("sheet", "sheet", required=False))
     outputs = (Out("holes", "holes", "mounting_holes.gpkg"),)
+    read_in_params = ("sheet",)
     needs_frame = True
     editable = True
     settings = (
         Setting("edge_mm", "Edge distance", "number", "Reduced on narrow or small tiles", "mm", default=30.0),
         Setting("overhang_mm", "Max. overhang", "number", "Beyond the holes. Lower = more holes", "mm", default=40.0),
-        Setting("diameter_mm", "Max. hole diameter", "number", "Room kept for a hole in tile or layout sheet, the wider of the two", "mm", default=5.6),
+        Setting("diameter_mm", "Hole diameter", "number", "In the tiles", "mm", default=defaults()["MOUNT_HOLE_DIAMETER_MM"], maximum=50, minimum=0.5),
+        Setting("sheet_diameter_mm", "Layout hole diameter", "number", "In the layout sheets, cut through", "mm",
+                default=defaults()["TEMPLATES_MOUNT_HOLE_DIAMETER_MM"], maximum=50, minimum=0.5),
         Setting("connector_wall_mm", "Connector wall", "number", "Hole to connector pocket", "mm", "none", 3.0),
-        Setting("clearance_mm", "Connector clearance", "number", "Pocket oversize, all around", "mm", "none (exact fit)"),
-        Setting("setback_mm", "Layout setback", "number", "Holes also kept clear of the layout sheet's edge this far in, if there is room", "mm", "none", 5.0),
     )
 
     def problems(self, ctx):
@@ -149,9 +151,14 @@ class MountingHoles(Node):
     def preview(self, ctx):
         return with_grid(self, ctx)
 
+    def params(self, ctx):
+        return {"clearance_mm": ctx.of("connectors", "clearance_mm", 0.0), "setback_mm": ctx.of("sheet", "setback_mm", 0.0)}
+
     def run(self, ctx):
-        connectors = ctx.inputs.get("connectors")
-        cfg = plate_settings(ctx.project, ctx.frame, BOWTIES_PATH=connectors, DOVETAIL_CLEARANCE_MM=ctx.s.clearance_mm)
-        made = make_holes(cfg, ctx.inputs["grid"], ctx.frame.path, bool(connectors), ctx.s)
+        connectors, s = ctx.inputs.get("connectors"), ctx.s
+        cfg = plate_settings(ctx.project, ctx.frame, BOWTIES_PATH=connectors, DOVETAIL_CLEARANCE_MM=ctx.of("connectors", "clearance_mm", 0.0))
+        made = make_holes(cfg, ctx.inputs["grid"], ctx.frame.path, bool(connectors), SimpleNamespace(
+            edge_mm=s.edge_mm, overhang_mm=s.overhang_mm, connector_wall_mm=s.connector_wall_mm, diameter_mm=max(s.diameter_mm, s.sheet_diameter_mm),
+            setback_mm=ctx.of("sheet", "setback_mm", 0.0)))
         ctx.write_table("mounting_holes.gpkg", made.table)
         tell_holes(made)

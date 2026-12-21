@@ -8,6 +8,7 @@ import json
 import multiprocessing
 import multiprocessing.connection
 import os
+import signal
 import sys
 import threading
 import time
@@ -73,12 +74,13 @@ class Job:
         """What is missing of the files the result names. Raises Download or ByHand, like signature()."""
         need_files(self.ctx.base, self.graph.label(self.id), self.kind.brings(self.ctx))
 
-    def run(self, force=False, overwrite=False, bring=True):
+    def run(self, force=False, overwrite=False, bring=True, wish=None):
         """Make the result, if it isn't up to date. force: also if it is; overwrite: also over one edited by hand; bring=False: without
-        downloading the files it names."""
+        downloading the files it names; wish: see Ctx."""
         label, kind = self.graph.label(self.id), self.kind
         sig = self.signature()
-        if force or not self.is_current(sig) or not all(p.exists() for p in self.outs):       # the last: not kept on disk, needed again
+        self.ctx.wish = {**(wish or {}), "again": force}
+        if force or (wish or {}).get("tiles") or not self.is_current(sig) or kind.left_to_do(self.ctx) or not all(p.exists() for p in self.outs):       # the last: not kept on disk, needed again
             if self.edited() and not overwrite:
                 if kind.editable:
                     info(f"{label}: out of date, but edited by hand: kept as it is")
@@ -86,8 +88,10 @@ class Job:
                 raise SystemExit(f"{label}: its result was edited by hand, and would be replaced. Copy it elsewhere if you need it, then run with "
                                  f"--overwrite-edits-of {self.id}")
             self.ctx.folder.mkdir(parents=True, exist_ok=True)
-            kind.run(self.ctx)
+            wrong = kind.run(self.ctx)
             self.record.done(sig, self.outs)
+            if wrong:
+                raise SystemExit(wrong)
         if bring:
             self.to_bring()
 
@@ -129,6 +133,8 @@ def look(graph, node_id, stale=()):
         if job.is_current(sig):
             job.to_bring()
             state, text = "current", "up to date" + (", not kept on disk" if job.dropped else "")
+            if left := job.kind.left_to_do(job.ctx):
+                state, text = "outdated", left
             first = [graph.label(d) for d in deps if d in stale]
             text += f" for now ({' and '.join(first)} first)" if first else ""
         else:
@@ -172,6 +178,28 @@ def status(graph):
                 stale.add(i)
             out.append({"node": i, "type": graph.raw(i).get("type"), "label": graph.label(i), "after": graph.deps(i)} | seen)
     return out
+
+
+def tiles_status(graph, node_id):
+    """How each tile of a node that builds them stands, and what vertical exaggeration would suit the map; changes nothing."""
+    kind, tiles, problem, heights = graph.kind(node_id), [], "", None
+    try:
+        with known_content():
+            if wrong := graph.problems(node_id):
+                raise SystemExit("; ".join(wrong))
+            if first := next((d for d in graph.deps(node_id) if not all(p.exists() for p in Job(graph, d).outs)), None):
+                raise SystemExit(f"waiting for {graph.label(first)}")
+            tiles, problem, heights = kind.tiles(graph.ctx(node_id))
+    except SystemExit as e:
+        problem = str(e)
+    prep_tools.event(event="tiles", node=node_id, tiles=tiles, problem=problem, heights=heights)
+    if not prep_tools.EVENTS:
+        for t in tiles:
+            info(f"{t['tag']}: {t['text']}")
+        if heights:
+            info(f"suggested vertical exaggeration: {heights['text']}")
+        if problem:
+            raise SystemExit(problem)
 
 
 # ---------------------------------------------------------------- a run
@@ -304,13 +332,13 @@ def _end_with_parent():
     os._exit(1)
 
 
-def _child(connection, folder, text, node_id, force, overwrite, bring, events, downloads_at_once):
+def _child(connection, folder, text, node_id, force, overwrite, bring, events, downloads_at_once, wish):
     threading.Thread(target=_end_with_parent, daemon=True).start()
     sys.stdout = sys.stderr = _Pipe(connection)
     prep_tools.EVENTS, prep_tools.DOWNLOAD, prep_tools.DOWNLOADS_AT_ONCE = events, True, downloads_at_once
     error = ""
     try:
-        Job(Graph(folder, text), node_id).run(force, overwrite, bring)
+        Job(Graph(folder, text), node_id).run(force, overwrite, bring, wish)
     except SystemExit as e:
         error = str(e) or "failed"
     except BaseException as e:
@@ -324,19 +352,24 @@ def _child(connection, folder, text, node_id, force, overwrite, bring, events, d
 
 class Processes:
     """start() for a Run: every node in a process of its own, whose lines are passed on with the node's id. They work on the graph as it was when
-    the run started: the file may be changed meanwhile. find: ids of nodes that only find their files, and don't download them."""
+    the run started: the file may be changed meanwhile. find: ids of nodes that only find their files, and don't download them. tiles: {id of a
+    node that builds tiles: names of the only ones to build}; workers: tiles built side by side."""
 
-    def __init__(self, graph, force=(), overwrite=(), find=(), downloads_at_once=fetch.AT_ONCE, events=False):
+    def __init__(self, graph, force=(), overwrite=(), find=(), downloads_at_once=fetch.AT_ONCE, events=False, tiles=None,
+                 workers=None):
         self.folder, self.text, self.force = str(graph.folder), graph.text, set(graph.ids if force is True else force or ())
         self.overwrite, self.find, self.downloads_at_once, self.events = overwrite, find, downloads_at_once, events
         self.alive, self.lock, self.stopped = {}, threading.Lock(), False          # alive: {node id: its process}
         self.cancelled = set()
+        self.tiles, self.workers = tiles or {}, workers
+        self.helpers = {}                                  # {node id: the processes it started itself}
 
     def __call__(self, node_id):
         spawn = multiprocessing.get_context("spawn")
         reader, writer = spawn.Pipe(duplex=False)
         process = spawn.Process(target=_child, args=(writer, self.folder, self.text, node_id, node_id in self.force, node_id in self.overwrite,
-                                                      node_id not in self.find, self.events, self.downloads_at_once))
+                                                      node_id not in self.find, self.events, self.downloads_at_once,
+                                                      {"tiles": self.tiles.get(node_id), "workers": self.workers}))
         with self.lock:
             if self.stopped or node_id in self.cancelled:
                 return STOPPED
@@ -359,23 +392,43 @@ class Processes:
         process.join()
         with self.lock:
             self.alive.pop(node_id, None)
+            if error is None:
+                self._end_helpers(node_id)
+            self.helpers.pop(node_id, None)                # all gone by now, and their numbers may go to other programs
         if error is None and node_id in self.cancelled:
             return STOPPED
         return f"ended without a word (exit code {process.exitcode})" if error is None else error
 
     def pass_on(self, node_id, line):
         if line.startswith("\x1e"):
-            prep_tools.event(**(json.loads(line[1:]) | {"node": node_id}))
+            said = json.loads(line[1:])
+            if said["event"] == "worker":
+                with self.lock:
+                    self.helpers.setdefault(node_id, []).append(said["pid"])
+            elif said["event"] == "workers_gone":
+                with self.lock:
+                    self.helpers.pop(node_id, None)
+            else:
+                prep_tools.event(**(said | {"node": node_id}))
         elif self.events:
             prep_tools.event(event="text", node=node_id, text=line)
         elif line.strip():
             print(f"[{node_id}] {line}", flush=True)
 
+    def _end_helpers(self, node_id):
+        """The workers of a build end by themselves when their node does, but that can take a while, and they hold the files they read."""
+        for pid in self.helpers.pop(node_id, ()):
+            try:
+                os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
+            except OSError:
+                pass                                       # gone already, as after every build that wasn't stopped
+
     def stop(self):
         with self.lock:
             self.stopped = True
-            for process in self.alive.values():
+            for node_id, process in self.alive.items():
                 process.kill()
+                self._end_helpers(node_id)
 
     def cancel(self, node_id):
         """End one node, or don't start it."""
@@ -383,6 +436,7 @@ class Processes:
             self.cancelled.add(node_id)
             if node_id in self.alive:
                 self.alive[node_id].kill()
+                self._end_helpers(node_id)
 
 
 # ---------------------------------------------------------------- command line
@@ -421,6 +475,9 @@ def main():
     ap.add_argument("--status", action="store_true", help="only say which nodes are up to date; changes nothing")
     ap.add_argument("--force", action="store_true", help="run the nodes even if nothing changed; with --to: all that goes into it, too")
     ap.add_argument("--again", action="store_true", help="with --to: run that node even if nothing changed, the others only if needed")
+    ap.add_argument("--tiles", nargs="*", metavar="TILE", help="with --to, for a node that builds tiles: only these (3 or tile_03; bowties, layout). With --status: say "
+                    "how each of its tiles stands")
+    ap.add_argument("--workers", type=int, metavar="N", help="tiles built side by side (default: as in configs/defaults.toml)")
     ap.add_argument("--find-only", action="store_true", help="with --to, for a node that finds files: don't download them")
     ap.add_argument("--overwrite-edits-of", nargs="+", default=[], metavar="NODE", help="replace the results of these nodes even if they were edited by hand")
     ap.add_argument("--at-once", type=int, default=AT_ONCE, metavar="N", help=f"nodes side by side (default {AT_ONCE})")
@@ -430,22 +487,29 @@ def main():
     a = ap.parse_args()
     if a.at_once < 1 or a.downloads_at_once < 1:
         ap.error("--at-once and --downloads-at-once must be at least 1")
-    if (a.again or a.find_only) and not a.to:
-        ap.error("--again and --find-only need --to")
+    if (a.again or a.find_only or a.tiles is not None) and not a.to:
+        ap.error("--again, --find-only and --tiles need --to")
+    if a.workers is not None and a.workers < 1:
+        ap.error("--workers must be at least 1")
     folder = Path(a.folder).resolve()
     graph = Graph.load(folder.parent if folder.is_file() else folder)
     if unknown := [i for i in [*a.overwrite_edits_of, *([a.to] if a.to else [])] if i not in graph.ids]:
         raise GraphError(f"there is no node {unknown[0]!r}; there are: {', '.join(graph.ids)}")
     prep_tools.EVENTS = a.events
     if a.status:
+        if a.tiles is not None:
+            return tiles_status(graph, a.to)
         found = status(graph)
         prep_tools.event(event="status", nodes=found)
         for s in found if not a.events else ():
             info(f"{s['node']}: {s['text']}")
         return
+    if a.tiles is not None and (not a.tiles or not any(o.type == "tiles" for o in graph.kind(a.to).outputs)):
+        raise GraphError(f"{a.to} builds no tiles" if a.tiles else "--tiles: which ones?")
     force = a.force or ({a.to} if a.again else ())
-    t0, processes = time.time(), Processes(graph, force, a.overwrite_edits_of, [a.to] if a.find_only else (), a.downloads_at_once, a.events)
-    run = Run(graph, a.to, processes, a.at_once, force, say=info if not a.events else lambda text: None, stop=processes.stop)
+    t0, processes = time.time(), Processes(graph, force, a.overwrite_edits_of, [a.to] if a.find_only else (), a.downloads_at_once, a.events,
+                                      {a.to: a.tiles} if a.tiles else {}, a.workers)
+    run = Run(graph, a.to, processes, a.at_once, force if force is True or not a.tiles else {*force, a.to}, say=info if not a.events else lambda text: None, stop=processes.stop)
     if a.listen:
         def cancel(node_id):
             run.cancel(node_id)                            # first: its process may end at once

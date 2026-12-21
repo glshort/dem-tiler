@@ -252,6 +252,7 @@ def build(C, files, border, masks, res, scale, how, nodata, out, mosaic_path, db
 
 class Dem(Node):
     type, label, menu = "dem", "DEM", "Terrain"
+    purpose = "terrain heights"
     about = "Height rasters on one grid; sea 0 m; land holes filled."
     inputs = (In("data", "dataset.heights"), In("land", "mask", many=True))
     outputs = (Out("heights", "heights", "dem.tif"),)

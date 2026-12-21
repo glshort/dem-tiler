@@ -8,7 +8,7 @@ import math
 from pathlib import Path
 
 from tiler.core import fetch, sources
-from tiler.core.config import SLICERS
+from tiler.core.config import _PROJECT_LAYERS, SLICERS
 
 REPOSITORY = "https://github.com/glshort/dem-tiler"
 
@@ -23,6 +23,7 @@ BUILT_BY = {"UNMAPPED_SOURCE": "UNMAPPED_PATH", "FOREST_SOURCE": "FOREST_PATH", 
 
 # The paints of a tile (project.toml key, layer it paints or "" = always, slot used when the key is not set, what it shows, the same in a word or two;
 # "" = not worth naming in a caption)
+# (its layer in a graph is found by its place among the outlines, PaintLayer.cut)
 PAINTS = (("BAMBU_SEA_FILAMENT", "", "", "the sea and the solid base under the map", "sea"),
           ("LAND_BASE_FILAMENT", "", "", "land with none of the covers below: bare rock and soil, built-up areas, and the land's steep sides", "bare land"),
           ("CROPS_FILAMENT", "CROPS_PATH", "", "cropland and pasture", "farmland"),
@@ -83,9 +84,28 @@ def _entry(name, info, purpose, path=""):
 def data_sources(C, dem_plan=None, cover_plan=None, plan_dates=None, water_plan=None):
     """[dict] one per dataset the map uses, with what it is used for and its citation details, in the order of PURPOSES.
     C: the prep config; the plans: the dicts of the collect stages, when the map uses them; plan_dates: {"dem" / "cover" / "water": date the plan was made}."""
-    project = C["_PROJECT"]
+    uses, dates = [], plan_dates or {}
+    for key, purpose in PURPOSES:
+        if key == "DEM":
+            uses.append((purpose, dem_plan, dates.get("dem"), []) if C.get("DEM_FROM_PLAN") else (purpose, None, None, C.get("DEM_SOURCES") or []))
+            continue
+        value = C.get(key)
+        if value is None:                                   # the stage is not used: perhaps the tiler paints a file of your own
+            own = C["BUILD"].get(BUILT_BY.get(key, ""))
+            uses.append((purpose, None, None, [str((Path(C["BUILD_CONFIG"]).parent / own).resolve())] if own else []))
+        elif value == "" and key in ("FOREST_SOURCE", "ALL_VEG_SOURCE", "CROPS_SOURCE"):
+            uses.append((purpose, cover_plan, dates.get("cover"), []))
+        elif value == "" and key == "WATER_SOURCE" and C.get("WATER_PROVIDER") is not None:
+            uses.append((purpose, water_plan, dates.get("water"), []))
+        else:
+            uses.append((purpose, None, None, value if isinstance(value, list) else [value] if value else []))
+    return credits_of(C["_PROJECT"], fetch.read(C["_PROJECT"]) or [], uses)
+
+
+def credits_of(project, datasets, uses):
+    """[dict] one per dataset with what it is used for. datasets: those the project lists (fetch.Dataset); uses: [(purpose, the plan its sources are
+    in or None, date of that plan, paths of its sources)]."""
     shared = sources.shared_folder(project)
-    datasets = fetch.read(project) or []
     out = {}
 
     def add(key, entry):
@@ -105,28 +125,9 @@ def data_sources(C, dem_plan=None, cover_plan=None, plan_dates=None, water_plan=
             e["datum"] = s.get("datum", "")
             add("plan:" + s.get("folder", label), e)
 
-    for key, purpose in PURPOSES:
-        if key == "DEM":
-            if C.get("DEM_FROM_PLAN"):
-                if dem_plan:
-                    from_plan(dem_plan, purpose, (plan_dates or {}).get("dem"))
-                continue
-            paths = C.get("DEM_SOURCES") or []
-        else:
-            value = C.get(key)
-            if value is None:                               # the stage is not used: perhaps the tiler paints a file of your own
-                own = C["BUILD"].get(BUILT_BY.get(key, ""))
-                paths = [str((Path(C["BUILD_CONFIG"]).parent / own).resolve())] if own else []
-            elif value == "" and key in ("FOREST_SOURCE", "ALL_VEG_SOURCE", "CROPS_SOURCE"):
-                if cover_plan:
-                    from_plan(cover_plan, purpose, (plan_dates or {}).get("cover"))
-                continue
-            elif value == "" and key == "WATER_SOURCE" and C.get("WATER_PROVIDER") is not None:
-                if water_plan:
-                    from_plan(water_plan, purpose, (plan_dates or {}).get("water"))
-                continue
-            else:
-                paths = value if isinstance(value, list) else [value] if value else []
+    for purpose, plan, when, paths in uses:
+        if plan:
+            from_plan(plan, purpose, when)
         for p in paths:
             rel = _relative(p, shared)
             ds = rel and _dataset_of(rel, datasets)
@@ -165,11 +166,11 @@ def _sentences(*parts):
 
 # ---------------------------------------------------------------- the facts
 def facts(C, cfg, tiles=None, heights=None, template=None, dem_plan=None, cover_plan=None, plan_dates=None, size_mm=None, ground_m=None,
-          water_plan=None):
+          water_plan=None, credits=None):
     """Everything the text needs, as a dict.
     C: the prep config; cfg: the tiler's config (load_config of project.toml); tiles: number of tiles (None = no grid yet);
     heights: (lowest, highest) land in metres, or None; template: the slicer template's settings (parse_template_settings), or {};
-    size_mm: (width, height) of the whole map on the print; ground_m: the same on the ground, in metres (east-west, north-south)."""
+    size_mm: (width, height) of the whole map on the print; ground_m: the same on the ground, in metres (east-west, north-south); credits: the data sources (credits_of), None = worked out from C."""
     template = template or {}
     colours, kinds = template.get("filament_colour") or [], template.get("filament_settings_id") or []
     region = C.get("REGION") or Path(C["_PROJECT"]).name
@@ -180,10 +181,14 @@ def facts(C, cfg, tiles=None, heights=None, template=None, dem_plan=None, cover_
     mm_per_m = 1000.0 / cfg.SCALE
 
     paints, short = {}, {}
-    for key, layer, same_as, shows, word in PAINTS:
-        if layer and not getattr(cfg, layer, None):
-            continue                                        # the layer isn't painted
-        slot = getattr(cfg, key, None) or (getattr(cfg, same_as, None) if same_as else None)
+    rows = [(getattr(cfg, key, None) or (getattr(cfg, same_as, None) if same_as else None), key, shows, word) for key, layer, same_as, shows, word in PAINTS
+            if not layer or getattr(cfg, layer, None)]      # else the layer isn't painted
+    if cfg.PAINT_ORDERED:                                   # a graph's own layers: known ones in the words above, with their name if it was changed
+        words = {cut: next((s, w) for k, _, _, s, w in PAINTS if k == filament) for _, _, filament, _, _, cut in _PROJECT_LAYERS}
+        for la in cfg.PAINT:
+            shows, word = words.get(la.cut, (la.name.lower(), la.name.lower()))
+            rows.append((la.filament, la.key, shows, word))
+    for slot, key, shows, word in rows:
         if not isinstance(slot, int):
             continue
         if key == "BAMBU_SEA_FILAMENT" and not C.get("HAS_SEA", True):
@@ -209,7 +214,9 @@ def facts(C, cfg, tiles=None, heights=None, template=None, dem_plan=None, cover_
         "layer_mm": getattr(cfg, "LAYER_HEIGHT_ABOVE_SEA_MM", None), "colours": colour_rows,
         "dem_kind": (dem_plan or {}).get("kind", "") if C.get("DEM_FROM_PLAN") else "",
         "cover": cover_plan and {"label": cover_plan["sources"][0].get("label", ""), "year": cover_plan.get("year")} if cover_plan and cover_plan.get("sources") else None,
-        "sources": data_sources(C, dem_plan, cover_plan, plan_dates, water_plan),
+        "sources": credits if credits is not None else data_sources(C, dem_plan, cover_plan, plan_dates, water_plan),
+        "order": ["bare land", *(la.name.lower() if la.name.istitle() else la.name[:1].lower() + la.name[1:] for la in cfg.PAINT), *(["neighbouring land"] if cfg.UNMAPPED_PATH else [])],
+        "slicer": SLICERS[getattr(cfg, "SLICER", None) or "bambu"],
         "connectors": bool(getattr(cfg, "BOWTIES_PATH", None)), "holes": bool(getattr(cfg, "MOUNT_POINTS_PATH", None)),
         "rounded_edge": bool(getattr(cfg, "BULLNOSE_ENABLED", False)), "marks": bool(getattr(cfg, "MARKS_ENABLED", False)),
     }
@@ -262,7 +269,7 @@ def markdown(f):
 
     add(f"# {f['region']}: citations and info")
     add("")
-    add(f"_Made by the Citations & Info stage on {f['date']}. Boilerplate to reword before use; the numbers and credits are what matter._")
+    add(f"_Made by Citations & Info on {f['date']}. Boilerplate to reword before use; the numbers and credits are what matter._")
     add("")
     add("## At a glance")
     add("")
@@ -298,7 +305,7 @@ def markdown(f):
             colour += f", {c['filament']}"
         add(f"| {c['slot']} | {colour} | {'; '.join(c['shows'])} |")
     add("")
-    add("Painted in this order, later over earlier: bare land, cropland, other vegetation, forest, lakes and rivers, glaciers, neighbouring land. "
+    add(f"Painted in this order, later over earlier: {', '.join(f['order'])}. "
         "Colours follow the land's surface; the sea is flat.")
     add("")
 
@@ -328,7 +335,7 @@ def markdown(f):
         + (", with screw holes in the back for mounting" if f["holes"] else "")
         + (", and with a rounded outer edge" if f["rounded_edge"] else "") + ". "
         "Each tile is one solid model with its colours painted on, printed in several filaments in one go"
-        + (f" (printer: {f['printer']})" if f["printer"] else "") + f". Made with DEM tiler ({REPOSITORY}) and Bambu Studio.")
+        + (f" (printer: {f['printer']})" if f["printer"] else "") + f". Made with DEM tiler ({REPOSITORY}) and {f['slicer']}.")
     add("")
 
     add("## Data and citations")
@@ -342,7 +349,7 @@ def markdown(f):
             add(f"   {'. '.join(d.rstrip('.') for d in details)}.")
         add("")
     if not f["sources"]:
-        add("No data sources found yet: run the other stages first.")
+        add("No data sources found yet.")
         add("")
     if any(e.get("own") for e in f["sources"]):
         add("Some files have no source recorded; their citations are missing above.")

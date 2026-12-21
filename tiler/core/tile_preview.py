@@ -1,6 +1,7 @@
 """What a tile will look like, worked out from the tiler's inputs in seconds, without building it.
 
     python -m tiler.core.tile_preview <project>/project.toml --tile 3 --out tile_03.npz
+    python -m tiler.core.tile_preview <node project> --node build_tiles --tile 3 --out tile_03.npz
 
 Only what lies near the tile is read. Heights, coast and the order of the colours follow the tiler's own rules; colour borders are as fine as the
 pixels. The file holds heights in metres and what each pixel is, not its colour: the app adds filament colours and vertical exaggeration when it
@@ -461,14 +462,19 @@ def load(path):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Work out what a tile will look like, without building it.")
-    ap.add_argument("config", help="project TOML file")
+    ap.add_argument("config", help="project TOML file, or the folder of a node project")
+    ap.add_argument("--node", help="node project: the Build Tiles node")
     ap.add_argument("--tile", required=True, help="its name in the grid, or the name of its file (3 or tile_03), or layout, or bowties")
     ap.add_argument("--out", required=True, help="file to write (.npz)")
     ap.add_argument("--with", dest="settings", default="{}", help="settings to use instead of those in the file, as JSON: {\"BULLNOSE_ENABLED\": true}")
     ap.add_argument("--events", action="store_true", help="accepted like in the other commands; there is nothing to tell")
     a = ap.parse_args(argv)
     utf8_output()
-    cfg = load_config(Path(a.config).resolve(), **json.loads(a.settings))
+    if a.node:
+        from tiler.core.nodes.tiles import graph_config                # here: the nodes use this module
+        cfg = graph_config(Path(a.config).resolve(), a.node)
+    else:
+        cfg = load_config(Path(a.config).resolve(), **json.loads(a.settings))
     save(read_layout(cfg) if a.tile == LAYOUT else read_keys(cfg) if a.tile == KEYS else read_tile(cfg, a.tile), a.out)
 
 
