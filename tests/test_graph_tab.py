@@ -589,3 +589,12 @@ def test_previews_of_layers_and_tiles(window):
     tab.look_again()
     settle(tab)
     assert "Tile 7 doesn't fit: " in tab.map.caption.text() and "edited by hand" in shown(tab)["grid"][1].lower()
+
+
+def test_stopping_a_run_puts_out_the_glow(tab):
+    i = next(iter(tab.canvas.nodes))
+    tab._heard({"event": "node", "node": i, "state": "running"})
+    until(lambda: tab.canvas.nodes[i].glow == 1.0, "the glow")
+    tab.stop_clicked()
+    until(lambda: tab.canvas.nodes[i].glow == 0.0, "the glow to go")
+    assert not tab.canvas._lit

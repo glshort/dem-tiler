@@ -493,6 +493,11 @@ class Canvas(QGraphicsView):
         if ran:
             self.ping(node_id)
 
+    def dark(self):
+        """The run is over: every glow fades."""
+        for i in list(self._lit):
+            self.light(i, False)
+
     def _tween(self, seconds, step, end, tag=None):
         """tag: the node whose glow it is, so that another fade can take its place."""
         step(0.0)

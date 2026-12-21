@@ -691,8 +691,7 @@ class GraphTab(QWidget):
 
     def _run_ended(self, ok):
         self._run_.deleteLater()
-        for i in self._doing:                                       # ended without a word about them (stopped, crashed)
-            self.canvas.finished(i, ran=False)
+        self.canvas.dark()                                          # those it ended without a word about (stopped, crashed)
         self._run_, self._queue, self._doing = None, [], {}
         self._say("Done.\n\n" if ok else "Done, with errors (see log).\n\n" if self.trouble else "Done. Some nodes did not run.\n\n")
         self.check()
@@ -722,5 +721,6 @@ class GraphTab(QWidget):
         if self._run_:
             self._run_.stop()
             self._run_.deleteLater()
+        self.canvas.dark()
         self._run_, self._todo, self._queue, self._doing = None, None, [], {}
         self._show_running()
