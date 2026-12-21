@@ -7,10 +7,10 @@ from PySide6.QtWidgets import QApplication, QFrame, QGraphicsItem, QGraphicsScen
 from tiler.core.graph import split
 from tiler.core.nodes.base import MENUS, REGISTRY
 
-WIDTH, HEAD, ROW, FOOT = 176.0, 36.0, 21.0, 22.0       # of a box; the head has the name and, below it, the caption
+GRID = 24
+WIDTH, HEAD, ROW, FOOT = 8 * GRID, 36.0, 21.0, 22.0    # of a box; the head has the name and, below it, the caption
 TITLE = 22.0                                           # the name's line in the head
 REACH = 11.0                                           # how near to a socket or a noodle counts as on it, on screen
-GRID = 24
 FAINT = 0.22                                           # noodles that have nothing to do with the picked nodes
 COLOURS = {"outline": "#d9a441", "print": "#b58be0", "frame": "#4f9fe0", "mask": "#6dbb6d", "heights": "#c98a5e", "dataset.heights": "#45b8b0",
            "dataset.cover": "#45b8b0", "dataset.water": "#45b8b0", "layer": "#8fb04a", "grid": "#d07ba6", "connectors": "#a0a0a0", "holes": "#a0a0a0",

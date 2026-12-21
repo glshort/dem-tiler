@@ -82,7 +82,7 @@ def tell(made, s, note=""):
 
 
 class UnmappedLand(Node):
-    type, label, menu = "unmapped_land", "Unmapped Land", "Map"
+    type, label, menu = "unmapped_land", "Unmapped Land Mask", "Map"
     purpose = "neighbouring land"
     about = "Neighbouring land inside the outermost border: what lies around the region, or your own source. Connect it to a layer to draw that layer there."
     inputs = (In("land", "mask"),)

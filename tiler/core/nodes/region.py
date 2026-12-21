@@ -105,7 +105,7 @@ class Region(Node):
                 only=("template", FILE)),
         Setting("box", "Only within", "classes", "West, south, east, north in degrees; empty = all", default=[],
                 only=("template", FILE)),
-        Setting("neighbours", "Neighbours", "vector", "Neighbouring land, for Unmapped Land and to keep the border's sea strip off it. Optional", default="",
+        Setting("neighbours", "Neighbours", "vector", "Neighbouring land, for Unmapped Land Mask and to keep the border's sea strip off it. Optional", default="",
                 only=("template", FILE)),
         Setting("neighbours_where", "Neighbours filter", "text", "SQL WHERE excluding the map's own country; empty = all", default="",
                 only=("template", FILE)),
