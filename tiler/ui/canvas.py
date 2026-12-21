@@ -28,6 +28,10 @@ def theme(widget):
     return DARK if widget.palette().color(QPalette.ColorRole.Window).lightness() < 128 else LIGHT
 
 
+def on_grid(at):
+    return QPointF(round(at.x() / GRID) * GRID, round(at.y() / GRID) * GRID)
+
+
 def arrange(graph):
     """{id: (x, y)} for the nodes that have no place yet: in columns, each right of what goes into it."""
     column, taken, out = {}, {}, {}
@@ -39,9 +43,9 @@ def arrange(graph):
     for i in graph.ids:
         if graph.position(i) is None:
             k = column[i]
-            y = max(taken.get(k, [-150.0])) + 150.0
+            y = max(taken.get(k, [-144.0])) + 144.0
             taken.setdefault(k, []).append(y)
-            out[i] = (k * 260.0, y)
+            out[i] = (k * 264.0, y)
     return out
 
 
@@ -241,7 +245,7 @@ class AddMenu(QFrame):
 
 
 class Canvas(QGraphicsView):
-    """Left: pick and move nodes, pull noodles, move the canvas (Shift: pick several). Wheel: zoom."""
+    """Left: pick and move nodes, pull noodles, move the canvas (Shift or Ctrl: pick several; Ctrl while moving nodes: the other way about snapping). Wheel: zoom."""
     selected = Signal()                                    # what is picked changed
     moved = Signal(dict)                                   # {id: (x, y)}
     connect_ = Signal(str, str, str, object)               # link, node, input; the noodle it was pulled off (link, node, input) or None
@@ -266,7 +270,8 @@ class Canvas(QGraphicsView):
         self.picked, self.fitted = [], True                # ids
         self._doing, self._from, self._start = None, None, QPointF()       # move, pan, band, noodle
         self._noodle, self._pulled, self._off, self._places = None, None, None, {}
-        self._band = None
+        self.snap = True                                   # nodes go onto the grid
+        self._band, self._toggle, self._at = None, None, None              # the node pressed on with Ctrl; where nodes on the move are, None = not moved yet
         self.bubble = QLabel(self)
         self.bubble.setStyleSheet("background: #5a2626; color: #ffffff; border: 1px solid #d03a3a; border-radius: 4px; padding: 4px 8px;")
         self.bubble.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
@@ -433,11 +438,15 @@ class Canvas(QGraphicsView):
             if end := self.socket_at(at):
                 self._pull(end, at)
             elif node := self.node_at(at):
-                if several:
+                ids = None
+                if event.modifiers() & Qt.KeyboardModifier.ControlModifier and not event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+                    self._toggle = node.id                                  # a click picks it too or lets it go; it may become a move
+                    ids = self.picked if node.id in self.picked else [node.id]
+                elif several:
                     self.pick([i for i in self.picked if i != node.id] if node.id in self.picked else [*self.picked, node.id])
                 elif node.id not in self.picked:
                     self.pick([node.id])
-                self._doing, self._places = "move", {i: self.nodes[i].pos() for i in self.picked}
+                self._doing, self._places = "move", {i: self.nodes[i].pos() for i in (self.picked if ids is None else ids)}
             elif noodle := min((n for n in self.noodles if n.near(at, self._reach() / 2)), key=lambda n: n.far(at), default=None):
                 self.pick([], noodle)
             elif several:
@@ -486,9 +495,9 @@ class Canvas(QGraphicsView):
             self._shift(-d.x(), -d.y())
         elif self._doing == "move":
             if (event.position() - self._start).manhattanLength() >= 4 or any(self.nodes[i].pos() != p for i, p in self._places.items()):
-                for i, p in self._places.items():
-                    self.nodes[i].setPos(p + at - self._from)
-                self._lay_noodles()
+                if self._toggle and self._toggle not in self.picked:
+                    self.pick([self._toggle])
+                self._move(at, self.snap != bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier))
         elif self._doing == "band":
             self._band.setRect(QRectF(self._from, at).normalized())
         elif self._doing == "noodle":
@@ -502,15 +511,25 @@ class Canvas(QGraphicsView):
         else:
             self.viewport().setCursor(Qt.CursorShape.CrossCursor if self.socket_at(at) else Qt.CursorShape.ArrowCursor)
 
+    def _move(self, at, snap):
+        """The nodes on the move, with the mouse at this place. snap: the corner of each on the nearest dot."""
+        self._at = at
+        for i, p in self._places.items():
+            to = p + at - self._from
+            self.nodes[i].setPos(on_grid(to) if snap else to)
+        self._lay_noodles()
+
     def mouseReleaseEvent(self, event):
         at = self.mapToScene(event.position().toPoint())
-        doing, off, pulled = self._doing, self._off, self._pulled
+        doing, off, pulled, toggle = self._doing, self._off, self._pulled, self._toggle
         clicked = (event.position() - self._start).manhattanLength() < 4
         places, band = self._places, self._band.rect() if self._band else None
         moved = {i: (self.nodes[i].pos().x(), self.nodes[i].pos().y()) for i, p in places.items() if self.nodes[i].pos() != p} if doing == "move" else {}
         self._stop_doing(back=False)
         if doing == "move" and moved:
             self.moved.emit(moved)
+        elif doing == "move" and clicked and toggle:
+            self.pick([i for i in self.picked if i != toggle] if toggle in self.picked else [*self.picked, toggle])
         elif doing == "move" and clicked and not event.modifiers() and len(self.picked) > 1 and (node := self.node_at(at)):
             self.pick([node.id])
         elif doing == "pan" and clicked and event.button() == Qt.MouseButton.LeftButton:
@@ -554,7 +573,7 @@ class Canvas(QGraphicsView):
                 n.update()
             for n in self.noodles:
                 n.show()
-        self._doing = self._noodle = self._band = self._pulled = self._off = None
+        self._doing = self._noodle = self._band = self._pulled = self._off = self._toggle = self._at = None
         self._places = {}
 
     def _shift(self, x, y):
@@ -601,6 +620,8 @@ class Canvas(QGraphicsView):
         noodle = next((n for n in self.noodles if n.picked), None)
         if event.key() == Qt.Key.Key_Escape:
             self._stop_doing()
+        elif event.key() == Qt.Key.Key_Control and self._doing == "move" and self._at is not None:
+            self._move(self._at, not self.snap)                                      # at once, not only when the mouse moves on
         elif event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and noodle:
             self.disconnect_.emit(noodle.link, noodle.node_id, noodle.name)
         elif event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and self.picked:
@@ -621,7 +642,9 @@ class Canvas(QGraphicsView):
     def ask_add(self, place, at, fits=None, end=None):
         """The Add menu at a place on screen; the node goes to `at` on the canvas, connected to `end` if there is one."""
         self.adding = menu = AddMenu(self, fits)
-        menu.chosen.connect(lambda kind: self.add.emit(kind, (at.x() - (WIDTH if end and not end[2] else 0), at.y() - HEAD / 2), end))
+        corner = QPointF(at.x() - (WIDTH if end and not end[2] else 0), at.y() - HEAD / 2)
+        corner = on_grid(corner) if self.snap else corner
+        menu.chosen.connect(lambda kind: self.add.emit(kind, (corner.x(), corner.y()), end))
         menu.adjustSize()
         screen = (self.screen() or QApplication.primaryScreen()).availableGeometry()
         menu.move(min(place.x(), screen.right() - menu.width()), min(place.y(), screen.bottom() - menu.height()))

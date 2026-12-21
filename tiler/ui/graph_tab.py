@@ -8,7 +8,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QEvent, QProcess, Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QPlainTextEdit,
+from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QPlainTextEdit,
                                QPushButton, QScrollArea, QSplitter, QVBoxLayout, QWidget)
 
 from tiler.core.graph import FILE, Graph, GraphError, basics
@@ -90,6 +90,9 @@ class NewGraphDialog(QDialog):
         self.ok.setEnabled(bool(name) and not problem)
 
 
+SNAP_KEY = "snap_to_grid"
+
+
 class GraphTab(QWidget):
     ran = Signal()                                                  # a run ended, or was stopped
 
@@ -120,6 +123,13 @@ class GraphTab(QWidget):
             bar.addWidget(button)
             if gap:
                 bar.addSpacing(12)
+        self.snap = QCheckBox("Snap to grid")
+        self.snap.setToolTip("Ctrl while dragging: the opposite")
+        self.snap.toggled.connect(self._set_snap)
+        self.snap.setChecked(window.settings.value(SNAP_KEY, True, type=bool))
+        self._set_snap(self.snap.isChecked())
+        bar.addSpacing(12)
+        bar.addWidget(self.snap)
         self.note = QLabel()
         bar.addSpacing(8)
         bar.addWidget(self.note, 1)
@@ -252,6 +262,10 @@ class GraphTab(QWidget):
                 g.disconnect(*pulled)
             g.connect(link, node, name)
         self.change(act)
+
+    def _set_snap(self, on):
+        self.canvas.snap = on
+        self.window_.settings.setValue(SNAP_KEY, on)
 
     def _add_from_button(self):
         button = self.buttons["add"]

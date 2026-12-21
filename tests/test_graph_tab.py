@@ -8,7 +8,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")               # before Qt 
 import geopandas as gpd
 import pytest
 from PySide6.QtCore import QEvent, QPointF, QSettings, Qt
-from PySide6.QtGui import QColor, QMouseEvent, QPalette
+from PySide6.QtGui import QColor, QKeyEvent, QMouseEvent, QPalette
 from PySide6.QtWidgets import QApplication
 from shapely.geometry import box
 
@@ -201,7 +201,6 @@ def test_noodles(tab):
 
 
 def key(k, modifiers=NONE):
-    from PySide6.QtGui import QKeyEvent
     return QKeyEvent(QEvent.Type.KeyPress, k, modifiers)
 
 
@@ -215,7 +214,7 @@ def test_adding_and_removing(tab):
     c.adding.search.setText("land")
     c.adding.search.returnPressed.emit()
     assert on_disk(tab).links("land_mask_2") == {"outline": ["region"]} and c.picked == ["land_mask_2"] and tab.panel.id == "land_mask_2"
-    assert on_disk(tab).position("land_mask_2")[0] == pytest.approx(at.x(), abs=2)
+    assert on_disk(tab).position("land_mask_2")[0] == pytest.approx(at.x(), abs=14)
 
     c.event(key(Qt.Key.Key_Tab))
     assert {t for t, _ in c.adding.types} == set(REGISTRY)
@@ -232,6 +231,7 @@ def test_adding_and_removing(tab):
 
 def test_moving_puts_nothing_out_of_date(tab):
     c = tab.canvas
+    tab.snap.click()
     at = lambda: on_disk(tab).position("print")
     before = at()
     near = lambda x, y: pytest.approx((before[0] + x, before[1] + y), abs=2.5)          # whole pixels of a zoomed canvas
@@ -252,6 +252,46 @@ def test_moving_puts_nothing_out_of_date(tab):
     assert c.picked == []
 
 
+def test_moving_onto_the_grid(tab):
+    """The box in the bar, on at first; Ctrl while dragging is the opposite. A click with Ctrl still picks one more, or lets it go."""
+    assert all(v % 24 == 0 for i in tab.graph.ids for v in on_disk(tab).position(i))            # as a new project has them
+    assert tab.snap.isChecked() and tab.canvas.snap
+    tab.snap.click()
+    assert not tab.canvas.snap and tab.window_.settings.value("snap_to_grid", True, type=bool) is False
+    c, ctrl = tab.canvas, Qt.KeyboardModifier.ControlModifier
+
+    def on_dots(*ids):
+        return [all(v % 24 == 0 for v in on_disk(tab).position(i)) for i in ids]
+    drag(c, title(c, "print"), title(c, "print") + QPointF(53, 31))
+    assert on_dots("print") == [False]
+    c.pick(["region"])
+    drag(c, title(c, "print"), title(c, "print") + QPointF(50, 30), modifiers=ctrl)              # not picked: it alone moves
+    assert c.picked == ["print"] and on_dots("print") == [True] and on_disk(tab).position("region") == (0, 0)
+    click(c, title(c, "dem"), modifiers=ctrl)
+    assert c.picked == ["print", "dem"]
+    drag(c, title(c, "dem"), title(c, "dem") + QPointF(70, 45), modifiers=ctrl)                  # picked: stays so, and all of them move
+    assert c.picked == ["print", "dem"] and on_dots("print", "dem") == [True, True]
+    click(c, title(c, "dem"), modifiers=ctrl)
+    assert c.picked == ["print"]
+
+    at = title(c, "land_mask")                                                                  # an ordinary drag, Ctrl pressed on the way
+    mouse(c, "Press", at)
+    mouse(c, "Move", at + QPointF(37, 53))
+    node = c.nodes["land_mask"]
+    assert node.pos().x() % 24 and c.picked == ["land_mask"]
+    QApplication.sendEvent(c, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Control, ctrl))
+    assert not node.pos().x() % 24 and not node.pos().y() % 24
+    mouse(c, "Move", at + QPointF(80, 90), modifiers=ctrl)
+    mouse(c, "Release", at + QPointF(80, 90), modifiers=ctrl)
+    assert on_dots("land_mask") == [True] and c.picked == ["land_mask"]
+
+    tab.snap.click()
+    drag(c, title(c, "print"), title(c, "print") + QPointF(53, 31), modifiers=ctrl)
+    assert on_dots("print") == [False]
+    drag(c, title(c, "print"), title(c, "print") + QPointF(53, 31))
+    assert on_dots("print") == [True]
+
+
 def test_an_unknown_node_and_a_muted_one(window, tmp_path):
     folder = window.projects_folder / "Odd"
     folder.mkdir(parents=True)
@@ -267,7 +307,7 @@ def test_an_unknown_node_and_a_muted_one(window, tmp_path):
     assert shown(tab)["magic"][0] == "problem" and tab.canvas.nodes["magic"].label == "from_the_future"
     click(tab.canvas, title(tab.canvas, "magic"))
     assert tab.panel.id == "magic" and not tab.panel.fields
-    drag(tab.canvas, title(tab.canvas, "dem"), title(tab.canvas, "dem") + QPointF(10, 10))
+    drag(tab.canvas, title(tab.canvas, "dem"), title(tab.canvas, "dem") + QPointF(40, 40))
     assert all(on_disk(tab).position(i) for i in tab.graph.ids) and on_disk(tab).raw("magic")["strength"] == 3
     path = folder / "graph.toml"                                                       # only by hand: the editor has no button for it
     path.write_text(path.read_text().replace('type = "land_mask"', 'type = "land_mask"\nmuted = true'))

@@ -449,13 +449,13 @@ class Graph:
 
 def basics(folder, size_mm=300.0):
     """What a new project starts with: from a region to its terrain, wired. Nothing in it is about one place; the map ends at the land's own outline."""
-    g = Graph(folder)
+    g = Graph(folder)                                               # places: on the dots of the canvas, 24 apart
     g.add("region", at=(0, 0), template="us_states")
-    g.add("print", at=(0, 150), size_mm=size_mm)
-    g.add("border", at=(260, 40), margin_mm=0)
-    g.add("land_mask", at=(260, 220))
-    g.add("heights_data", at=(520, 110))
-    g.add("dem", at=(780, 200))
+    g.add("print", at=(0, 144), size_mm=size_mm)
+    g.add("border", at=(264, 48), margin_mm=0)
+    g.add("land_mask", at=(264, 216))
+    g.add("heights_data", at=(528, 120))
+    g.add("dem", at=(792, 192))
     for link, node_id, name in (("region", "border", "outline"), ("print", "border", "print"), ("region", "land_mask", "outline"),
                                 ("land_mask", "heights_data", "land"), ("heights_data", "dem", "data"), ("land_mask", "dem", "land")):
         g.connect(link, node_id, name)
