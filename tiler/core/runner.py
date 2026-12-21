@@ -21,6 +21,7 @@ from tiler.core.graph import Graph, GraphError, split
 from tiler.core.prep_tools import ByHand, Download, content_id, info, need_files
 
 AT_ONCE = 3                        # nodes side by side
+STOPPED = "stopped"                # why a node didn't finish, when it was told to stop
 
 
 # ---------------------------------------------------------------- one node
@@ -176,7 +177,8 @@ def status(graph):
 # ---------------------------------------------------------------- a run
 class Run:
     """All nodes (or `to` and what goes into it), as far as they aren't up to date. start(id): runs one node and returns what went wrong, ""
-    if nothing; it is called in a thread. force: ids that run even if they are up to date, True = all. stop(): ends those that are running. A node that can't run is left out with all that depends on it; the others still run."""
+    if nothing; it is called in a thread. force: ids that run even if they are up to date, True = all. stop(): ends those that are running. A node that can't run is left out with all that depends on it; the others still run. cancel(id), from any thread: the same for one node,
+    whose process its caller ends."""
 
     def __init__(self, graph, to=None, start=None, at_once=AT_ONCE, force=(), say=info, event=prep_tools.event, stop=lambda: None):
         if to is not None and to not in graph.ids:
@@ -189,6 +191,11 @@ class Run:
         self.again = set()                                 # up to date, but the file is needed and wasn't kept
         self.made, self.left = [], {}                      # ids that ran; {id: why not} of those that couldn't
         self.stop = stop
+        self.cancelled = set()                             # ids that are to stop, or not to start
+
+    def cancel(self, i):
+        if i in self.wanted:
+            self.cancelled.add(i)
 
     def run(self):
         """{id: why} of the nodes that didn't run or failed."""
@@ -199,6 +206,9 @@ class Run:
         with known_content() as known, ThreadPoolExecutor(self.at_once) as pool:
             try:
                 while True:
+                    for i in [i for i in self.todo if i in self.cancelled and i not in running.values()]:
+                        self.todo.remove(i)
+                        self._leave(i, STOPPED, STOPPED)
                     for i in list(self.todo) if len(running) < self.at_once else ():
                         if len(running) < self.at_once and self._has_to_run(i, running.values()):
                             self.event(event="node", node=i, state="running", text="")
@@ -208,8 +218,8 @@ class Run:
                         if self.todo:                      # nodes put on the list again for the ones after them
                             continue
                         return self.left
-                    done = ()
-                    while not done:                        # in short waits: Ctrl+C gets through on Windows, too
+                    done, known_of = (), len(self.cancelled)
+                    while not done and len(self.cancelled) == known_of:        # in short waits: Ctrl+C gets through on Windows, too
                         done, _ = wait(running, timeout=0.3, return_when=FIRST_COMPLETED)
                     for future in done:
                         i = running.pop(future)
@@ -217,7 +227,7 @@ class Run:
                         self.again.discard(i)
                         known.forget(self.graph.interim / i)
                         if error := future.result():
-                            self._leave(i, error, "error")
+                            self._leave(i, error, STOPPED if error == STOPPED else "error")
                         else:
                             self.made.append(i)
                             self.event(event="node", node=i, state="current", text="up to date")
@@ -319,7 +329,8 @@ class Processes:
     def __init__(self, graph, force=(), overwrite=(), find=(), downloads_at_once=fetch.AT_ONCE, events=False):
         self.folder, self.text, self.force = str(graph.folder), graph.text, set(graph.ids if force is True else force or ())
         self.overwrite, self.find, self.downloads_at_once, self.events = overwrite, find, downloads_at_once, events
-        self.alive, self.lock, self.stopped = set(), threading.Lock(), False
+        self.alive, self.lock, self.stopped = {}, threading.Lock(), False          # alive: {node id: its process}
+        self.cancelled = set()
 
     def __call__(self, node_id):
         spawn = multiprocessing.get_context("spawn")
@@ -327,14 +338,17 @@ class Processes:
         process = spawn.Process(target=_child, args=(writer, self.folder, self.text, node_id, node_id in self.force, node_id in self.overwrite,
                                                       node_id not in self.find, self.events, self.downloads_at_once))
         with self.lock:
-            if self.stopped:
-                return "stopped"
+            if self.stopped or node_id in self.cancelled:
+                return STOPPED
             process.start()
-            self.alive.add(process)
+            self.alive[node_id] = process
         writer.close()                                     # the child's end: without this, its death would go unnoticed
         error = None
         try:
             while True:
+                # the process, too: one killed while it starts leaves its end of the pipe open on Windows, and recv() would wait for ever
+                if reader not in multiprocessing.connection.wait([reader, process.sentinel]) and not reader.poll():
+                    break
                 got = reader.recv()
                 if isinstance(got, dict):
                     error = got["error"]
@@ -344,7 +358,9 @@ class Processes:
             pass
         process.join()
         with self.lock:
-            self.alive.discard(process)
+            self.alive.pop(node_id, None)
+        if error is None and node_id in self.cancelled:
+            return STOPPED
         return f"ended without a word (exit code {process.exitcode})" if error is None else error
 
     def pass_on(self, node_id, line):
@@ -358,11 +374,45 @@ class Processes:
     def stop(self):
         with self.lock:
             self.stopped = True
-            for process in self.alive:
+            for process in self.alive.values():
                 process.kill()
+
+    def cancel(self, node_id):
+        """End one node, or don't start it."""
+        with self.lock:
+            self.cancelled.add(node_id)
+            if node_id in self.alive:
+                self.alive[node_id].kill()
 
 
 # ---------------------------------------------------------------- command line
+def own_stdin():
+    """stdin under a number of its own; the usual one is empty from now on. On Windows a new process hangs at its start for as long as
+    another one waits for something from the stdin it gets, and every node is a new process."""
+    mine, nothing = os.dup(0), os.open(os.devnull, os.O_RDONLY)
+    os.dup2(nothing, 0)
+    os.close(nothing)
+    return mine
+
+
+def listen(source, cancel):
+    """Calls cancel(id) for every line "stop <id>" from source, until it ends. os.read, not a file: a thread that waits in one of those would
+    crash Python at its end."""
+    rest = b""
+    while True:
+        try:
+            got = os.read(source, 4096)
+        except OSError:
+            return
+        if not got:
+            return
+        *lines, rest = (rest + got).split(b"\n")
+        for line in lines:
+            word, _, node_id = line.decode("utf-8", "replace").strip().partition(" ")
+            if word == "stop" and node_id:
+                cancel(node_id)
+
+
 def main():
     utf8_output()
     ap = argparse.ArgumentParser(prog="python -m tiler.core.graph", description="Run the nodes of a graph.toml that aren't up to date.")
@@ -376,6 +426,7 @@ def main():
     ap.add_argument("--at-once", type=int, default=AT_ONCE, metavar="N", help=f"nodes side by side (default {AT_ONCE})")
     ap.add_argument("--downloads-at-once", type=int, default=fetch.AT_ONCE, metavar="N", help=f"files side by side (default {fetch.AT_ONCE})")
     ap.add_argument("--events", action="store_true", help="write status, progress and messages in a form the app can read")
+    ap.add_argument("--listen", action="store_true", help="read lines \"stop NODE\" from stdin: that node stops, and what needs it is left out")
     a = ap.parse_args()
     if a.at_once < 1 or a.downloads_at_once < 1:
         ap.error("--at-once and --downloads-at-once must be at least 1")
@@ -395,6 +446,11 @@ def main():
     force = a.force or ({a.to} if a.again else ())
     t0, processes = time.time(), Processes(graph, force, a.overwrite_edits_of, [a.to] if a.find_only else (), a.downloads_at_once, a.events)
     run = Run(graph, a.to, processes, a.at_once, force, say=info if not a.events else lambda text: None, stop=processes.stop)
+    if a.listen:
+        def cancel(node_id):
+            run.cancel(node_id)                            # first: its process may end at once
+            processes.cancel(node_id)
+        threading.Thread(target=listen, args=(own_stdin(), cancel), daemon=True).start()
     try:
         left = run.run()
     except KeyboardInterrupt:

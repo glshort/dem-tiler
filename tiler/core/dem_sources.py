@@ -101,7 +101,6 @@ _GDAL_TYPES = {"uint8": "Byte", "int8": "Int8", "int16": "Int16", "uint16": "UIn
 def _folder_layers(folder, bounds, crs, nodata, info, unpack, heights, only):
     name, groups, off_map, left_out = os.path.basename(os.path.normpath(folder)), {}, 0, []
     files = files_in(folder, unpack, only)
-    others = len(files_in(folder)) - len(files_in(folder, only=only)) if only is not None else 0
     for path in files:
         if heights and Path(path).stem.lower().endswith(NOT_HEIGHTS):
             left_out.append(path)
@@ -129,8 +128,7 @@ def _folder_layers(folder, bounds, crs, nodata, info, unpack, heights, only):
     used = sum(map(len, groups.values()))
     info(f"  {name}: {used:,} of {len(files):,} rasters are on the map" + (f", {off_map:,} are not" if off_map else "")
          + (f"; left out {len(left_out):,} that hold no {'heights' if heights else 'classes'} ({', '.join(os.path.basename(p) for p in left_out[:3])}{', ...' if len(left_out) > 3 else ''})"
-            if left_out else "")
-         + (f"; {others:,} more in this folder aren't in this project's SOURCES.md and not used" if others else ""))
+            if left_out else ""))
     layers = []
     for tiles in sorted(groups.values(), key=lambda g: g[0]["metres"]):        # the finest first; within a group a later name (often a date) wins
         if len(tiles) == 1:

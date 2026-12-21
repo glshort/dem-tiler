@@ -6,7 +6,7 @@ when the run started, so the graph can be changed meanwhile."""
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QProcess, Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QPlainTextEdit,
                                QPushButton, QScrollArea, QSplitter, QVBoxLayout, QWidget)
@@ -30,6 +30,7 @@ STEPS = 200                                            # to undo
 
 class GraphProcess(PrepProcess):
     module = "tiler.core.graph"
+    mode = QProcess.OpenModeFlag.ReadWrite                          # written to: a node to stop
 
 
 class GraphProject:
@@ -111,7 +112,7 @@ class GraphTab(QWidget):
         for name, text, tip, action, gap in (
                 ("add", "Add node", "Tab, or right-click on the canvas", self._add_from_button, True),
                 ("all", "Run all", "Everything out of date", self.run, False), ("to", "Run to here", "Selected node and what it needs", self.run_picked, False),
-                ("stop", "Stop", "Finished nodes are kept", self.stop_clicked, True), ("undo", "Undo", "Ctrl+Z", self.undo, False),
+                ("stop", "Stop all", "Finished nodes are kept", self.stop_clicked, True), ("undo", "Undo", "Ctrl+Z", self.undo, False),
                 ("redo", "Redo", "Ctrl+Y", self.redo, True), ("fit", "Zoom to fit", "F", self.canvas.fit, False)):
             button = self.buttons[name] = QPushButton(text)
             button.setToolTip(tip)
@@ -137,7 +138,7 @@ class GraphTab(QWidget):
         self.log = QPlainTextEdit(readOnly=True, maximumBlockCount=10_000)
         self.log.setPlaceholderText("Log")
         left, right, split_ = QSplitter(Qt.Orientation.Vertical), QSplitter(Qt.Orientation.Vertical), QSplitter(Qt.Orientation.Horizontal)
-        for splitter, parts, sizes in ((left, (self.canvas, self.map), (500, 400)), (right, (self.side, self.log), (600, 250)), (split_, (left, right), (720, 420))):
+        for splitter, parts, sizes in ((left, (self.side, self.log), (600, 250)), (right, (self.canvas, self.map), (500, 400)), (split_, (left, right), (708, 432))):
             for i, part in enumerate(parts):
                 splitter.addWidget(part)
                 splitter.setStretchFactor(i, sizes[i])
@@ -154,7 +155,6 @@ class GraphTab(QWidget):
         c.disconnect_.connect(lambda link, node, name: self.change(lambda g: g.disconnect(link, node, name)))
         c.add.connect(self.add)
         c.remove.connect(self.remove)
-        c.mute.connect(self.mute)
         c.menu.connect(self._node_menu)
         self._show_running()
 
@@ -282,10 +282,6 @@ class GraphTab(QWidget):
                 g.remove(i)
         self.change(act)
 
-    def mute(self, ids):
-        on = not all(self.graph.muted(i) for i in ids)
-        self.change(lambda g: [g.set(i, "muted", on) for i in ids])
-
     def _set(self, node, key, value):
         self.change(lambda g: g.set(node, key, value), together=(node, key), check=key != "label", panel=False)
 
@@ -302,7 +298,7 @@ class GraphTab(QWidget):
         if one:
             run = menu.addAction("Rerun" if state == "current" else "Run to here", self.run_picked)
             run.setEnabled(not self.running and state not in ("problem", "off"))
-        menu.addAction("Unmute" if all(self.graph.muted(i) for i in ids) else "Mute", lambda: self.mute(ids))
+            menu.addAction("Stop", lambda: self.stop_node(node)).setEnabled(state in ("running", "queued"))
         menu.addAction("Delete", lambda: self.remove(ids))
         menu.popup(place)
 
@@ -324,7 +320,7 @@ class GraphTab(QWidget):
             p.changed.connect(lambda key, value, i=p.id: self._set(i, key, value))
             p.run.connect(lambda find: self.run_picked(find))
             p.open_.connect(self._open)
-            p.mute.connect(lambda i=p.id: self.mute([i]))
+            p.stop.connect(lambda i=p.id: self.stop_node(i))
             p.order.connect(lambda name, links, i=p.id: self._order(i, name, links))
             p.dropped.connect(self._take)
             self.side.setWidget(p)
@@ -548,7 +544,7 @@ class GraphTab(QWidget):
             self._say("Nothing to run.\n" if any(self.status[i]["state"] != "current" for i in wanted) else "All up to date.\n")
             return self._show_running()
         tab = self.window_.app_tab
-        args = ["--at-once", str(tab.stages.value()), "--downloads-at-once", str(tab.downloads.value())]
+        args = ["--listen", "--at-once", str(tab.stages.value()), "--downloads-at-once", str(tab.downloads.value())]
         args += ["--to", to] if to is not None else []
         args += (["--again"] if again else []) + (["--find-only"] if find else []) + (["--overwrite-edits-of", *replace] if replace else [])
         self._queue, self._doing, self._labels = queue, {}, {i: g.label(i) for i in g.ids}
@@ -575,6 +571,7 @@ class GraphTab(QWidget):
                 if i in self.graph.ids:
                     state, text, share = self._state(i)
                     self.canvas.say(i, state, text, share)
+                    self.map.say(i, text)
                     self._show_panel_state()
             return
         if event["state"] == "running":
@@ -587,6 +584,9 @@ class GraphTab(QWidget):
                 if event["state"] == "error":
                     self.trouble[i] = {"text": event["text"]}
                     self._say(f"{label}: Error: {event['text']}\n")
+                elif event["state"] == "stopped":
+                    self.status[i] = {**self.status.get(i, {}), "state": "outdated", "text": "stopped", "edited": False}
+                    self._say(f"{label}: Stopped.\n")
                 elif event["state"] == "current":
                     self.status[i] = {**self.status.get(i, {}), "state": "current", "text": event["text"], "edited": False, "by_hand": []}
                 else:
@@ -600,6 +600,11 @@ class GraphTab(QWidget):
         self.check()
         self._show_states()
         self.ran.emit()
+
+    def stop_node(self, i):
+        """Only this one, running or queued: what needs it is left out, the rest of the run goes on."""
+        if self.running and (i in self._doing or i in self._queue):
+            self._run_.tell(f"stop {i}")
 
     def stop_clicked(self):
         was = self.running

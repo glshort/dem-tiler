@@ -248,7 +248,6 @@ class Canvas(QGraphicsView):
     disconnect_ = Signal(str, str, str)
     add = Signal(str, object, object)                      # type, place, (node, socket, is it an output) to connect it to, or None
     remove = Signal(list)
-    mute = Signal(list)
     menu = Signal(str, QPoint)                             # right click on a node; place on screen
 
     def __init__(self):
@@ -606,8 +605,6 @@ class Canvas(QGraphicsView):
             self.disconnect_.emit(noodle.link, noodle.node_id, noodle.name)
         elif event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and self.picked:
             self.remove.emit(list(self.picked))
-        elif event.key() == Qt.Key.Key_M and self.picked:
-            self.mute.emit(list(self.picked))
         elif event.key() in (Qt.Key.Key_F, Qt.Key.Key_Home):
             self.fit()
         else:

@@ -252,7 +252,7 @@ def test_moving_puts_nothing_out_of_date(tab):
     assert c.picked == []
 
 
-def test_muting_and_an_unknown_node(window, tmp_path):
+def test_an_unknown_node_and_a_muted_one(window, tmp_path):
     folder = window.projects_folder / "Odd"
     folder.mkdir(parents=True)
     g = basics(folder)
@@ -269,10 +269,10 @@ def test_muting_and_an_unknown_node(window, tmp_path):
     assert tab.panel.id == "magic" and not tab.panel.fields
     drag(tab.canvas, title(tab.canvas, "dem"), title(tab.canvas, "dem") + QPointF(10, 10))
     assert all(on_disk(tab).position(i) for i in tab.graph.ids) and on_disk(tab).raw("magic")["strength"] == 3
-    tab.canvas.pick(["land_mask"])
-    tab.canvas.keyPressEvent(key(Qt.Key.Key_M))
-    assert on_disk(tab).muted("land_mask") and shown(tab)["land_mask"] == ("off", "Muted") and "Land mask is muted" in shown(tab)["dem"][1]
-    assert tab.panel.buttons["mute"].text() == "Unmute"
+    path = folder / "graph.toml"                                                       # only by hand: the editor has no button for it
+    path.write_text(path.read_text().replace('type = "land_mask"', 'type = "land_mask"\nmuted = true'))
+    tab.look_again()
+    assert shown(tab)["land_mask"] == ("off", "Muted") and "Land mask is muted" in shown(tab)["dem"][1]
 
 
 def test_changed_in_a_text_editor(tab):
@@ -407,6 +407,31 @@ def test_errors_stopping_and_changing_during_a_run(window):
     tab.run_picked()
     settle(tab)
     assert shown(tab)["border"] == ("current", "Up to date")
+
+
+def test_one_node_stopped_and_progress(window):
+    folder = window.projects_folder / "Made up"
+    make_project(folder)
+    synthetic_graph(folder, margin_mm=4.0)
+    window.open_project(folder)
+    tab = window.graph_tab
+    settle(tab)
+    tab.canvas.pick(["border"])
+    assert not tab.panel.buttons["stop"].isEnabled()
+    tab.run()
+    until(lambda: "border" in tab._doing, "the border")
+    for done in (30, 60):                                                              # shown everywhere, without picking it again
+        tab._heard({"event": "progress", "node": "border", "label": "Downloading", "done": done, "total": 100})
+        words = f"Running: Downloading, {done}%"
+        assert words in tab.map.caption.text() and tab.panel.state.text() == words and shown(tab)["border"] == ("running", words)
+    assert tab.panel.buttons["stop"].isEnabled()
+    tab.panel.buttons["stop"].click()
+    settle(tab)
+    assert shown(tab)["border"] == ("new", "Not run yet") and shown(tab)["region"][0] == "current", tab.log.toPlainText()
+    assert "Border: Stopped." in tab.log.toPlainText() and "Error" not in tab.log.toPlainText() and not tab.panel.buttons["stop"].isEnabled()
+    tab.run()
+    settle(tab)
+    assert {s for s, _ in shown(tab).values()} == {"current"}, tab.log.toPlainText()
 
 
 def test_find_only(window, tmp_path, server, monkeypatch):  # noqa: F811

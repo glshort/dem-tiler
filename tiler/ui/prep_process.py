@@ -12,6 +12,7 @@ from tiler.ui.project import ROOT
 
 class PrepProcess(QObject):
     module = "tiler.core.prep_inputs"
+    mode = QProcess.OpenModeFlag.ReadOnly
     text = Signal(str)             # output as it comes, also half lines ("Reading ..." now, " done (3s)" later)
     event = Signal(dict)           # what --events adds, see event() in prep_inputs.py
     ended = Signal(bool)           # True if it ran to the end without an error; not sent after stop()
@@ -31,7 +32,12 @@ class PrepProcess(QObject):
         p.errorOccurred.connect(self._error)
 
     def start(self):
-        self._process.start(QProcess.OpenModeFlag.ReadOnly)
+        self._process.start(self.mode)
+
+    def tell(self, line):
+        """A line for its stdin."""
+        if self.running:
+            self._process.write(f"{line}\n".encode("utf-8"))
 
     @property
     def running(self):

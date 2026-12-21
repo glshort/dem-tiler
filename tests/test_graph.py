@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 
 import geopandas as gpd
@@ -19,7 +20,7 @@ from tiler.core import archive, dem_catalog, fetch, prep_tools
 from tiler.core.dem_catalog import copernicus
 from tiler.core.graph import Graph, GraphError, basics
 from tiler.core.nodes.base import REGISTRY, In, Node, Out
-from tiler.core.runner import Job, Run, status
+from tiler.core.runner import STOPPED, Job, Processes, Run, status
 from tiler.core.settings import Setting
 
 IOWA = """# my map
@@ -480,6 +481,40 @@ def test_events_and_stopping(tmp_path):
     assert "2 up to date" in out and "edited" not in out, out
     r = subprocess.run([sys.executable, "-m", "tiler.core.graph", str(tmp_path), "--to", "nobody"], cwd=ROOT, capture_output=True, text=True)
     assert r.returncode == 1 and "there is no node 'nobody'; there are: region, print" in r.stderr
+
+
+def test_a_node_stopped_while_its_process_starts(tmp_path):
+    make_project(tmp_path)
+    processes = Processes(synthetic_graph(tmp_path, margin_mm=4.0))
+    ended = []
+    thread = threading.Thread(target=lambda: ended.append(processes("region")), daemon=True)
+    thread.start()
+    while not processes.alive and thread.is_alive():
+        time.sleep(0.001)
+    processes.cancel("region")
+    thread.join(20)
+    assert ended == [STOPPED] and processes("region") == STOPPED and not processes.alive
+
+
+def test_one_node_is_stopped(tmp_path):
+    """The rest of the run goes on, what needs it is left out, and the next run makes it."""
+    make_project(tmp_path)
+    synthetic_graph(tmp_path, margin_mm=4.0)
+    p = subprocess.Popen([sys.executable, "-m", "tiler.core.graph", str(tmp_path), "--events", "--listen", "--at-once", "1"], cwd=ROOT,
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8")
+    ends = {}
+    for line in p.stdout:
+        assert line.startswith("\x1e"), line
+        e = json.loads(line[1:])
+        if e["event"] == "node" and e["state"] != "running":
+            ends[e["node"]] = e["state"]
+        elif e["event"] == "node" and e["node"] == "region":                           # one running, one that waits for its turn
+            p.stdin.write("nonsense\nstop nobody\nstop region\nstop dem\n")
+            p.stdin.flush()
+    assert p.wait(30) == 1 and ends["region"] == ends["dem"] == "stopped" and ends["print"] == "current", ends
+    assert {ends[i] for i in ("border", "land", "heights")} == {"skipped"}, ends
+    p.stdin.close()
+    assert "Traceback" not in run("tiler.core.graph", tmp_path) and set(states(tmp_path).values()) == {"current"}
 
 
 # ---------------------------------------------------------------- what the editor needs

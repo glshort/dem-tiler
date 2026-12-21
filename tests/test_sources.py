@@ -106,7 +106,7 @@ def test_folders_shared_with_other_projects(tmp_path):
     again = run("tiler.core.prep_inputs", prep, "--status")
     assert "out of date" not in again, again
     out = run("tiler.core.prep_inputs", prep, "--force")
-    assert out.count("1 more in this folder aren't in this project's SOURCES.md") >= 2, out
+    assert "rasters are on the map" in out and "more in this folder" not in out, out
     assert np.array_equal(dem(tmp_path), before)
     (shared / files[0]).unlink()
     assert "waiting: file needed" in run("tiler.core.prep_inputs", prep, "--status")

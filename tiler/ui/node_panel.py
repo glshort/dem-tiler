@@ -168,7 +168,7 @@ class NodePanel(DropPage):
     changed = Signal(str, object)                                   # a setting, or label / keep, and its value
     run = Signal(bool)                                              # Run to here; True = only find
     open_ = Signal(str)                                             # a file of the node's folder
-    mute = Signal()
+    stop = Signal()
     order = Signal(str, list)                                       # input, its links in their new order
 
     def __init__(self, graph, node_id):
@@ -196,10 +196,10 @@ class NodePanel(DropPage):
         finds = kind is not None and any(o.type.startswith("dataset.") for o in kind.outputs)
         for name, text, tip, action, there in (
                 ("run", "Run to here", "This node and what it needs", lambda: self.run.emit(False), kind),
+                ("stop", "Stop", "This node only. What needs it won't run", self.stop.emit, kind),
                 ("find", "Find only", "List files and sizes, no download", lambda: self.run.emit(True), finds),
                 ("result", "Open result", "In QGIS, if installed", lambda: self.open_.emit(results[0]), results),
-                ("debug", "Open debug output", "What was dropped, filled or clipped", lambda: self.open_.emit(self.others[0]), self.others),
-                ("mute", "Unmute" if graph.muted(node_id) else "Mute", "Leave out of the map (M)", self.mute.emit, kind)):
+                ("debug", "Open debug output", "What was dropped, filled or clipped", lambda: self.open_.emit(self.others[0]), self.others)):
             if there:
                 button = self.buttons[name] = QPushButton(text)
                 button.setToolTip(tip)
@@ -288,7 +288,8 @@ class NodePanel(DropPage):
         self.state.setText(text)
         self.state.setStyleSheet(f"QLabel {{ border: 0px solid {colour}; border-left-width: 4px; padding: 5px 8px; }}")
         enabled = {"run": not busy and state not in ("problem", "off"), "find": not busy and state not in ("problem", "off", "current"),
-                   "result": any((folder / f).is_file() for f in self.results), "debug": any((folder / f).is_file() for f in self.others), "mute": True}
+                   "result": any((folder / f).is_file() for f in self.results), "debug": any((folder / f).is_file() for f in self.others),
+                   "stop": state in ("running", "queued")}
         for name, button in self.buttons.items():
             button.setEnabled(enabled[name])
         if "run" in self.buttons:

@@ -121,6 +121,12 @@ class NodeMap(QWidget):
                 self._pool.submit(self._read, want[key], p, self.crs)
         self._show_caption()
 
+    def say(self, node, note):
+        """What to know about a node, when only that has changed: progress."""
+        if node in self.notes:
+            self.notes[node] = (self.notes[node][0], note)
+            self._show_caption()
+
     def _there(self, p):
         """For a list of files: how many of them have come."""
         if p.kind != "tiles":
