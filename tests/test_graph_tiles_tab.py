@@ -29,6 +29,9 @@ def test_paint_tiles_and_page(window):  # noqa: F811
     tab = window.graph_tab
     settle(tab)
 
+    boxes = [n.mapRectToScene(n.boundingRect()) for n in tab.canvas.nodes.values()]
+    assert not any(a.adjusted(8, 8, -8, -8).intersects(b) for k, a in enumerate(boxes) for b in boxes[:k])        # none over another where no place is saved
+
     # ---- the paint: filament slots with the template's colours, layers with the top one first
     tab.canvas.pick(["paint"])
     settle(tab)

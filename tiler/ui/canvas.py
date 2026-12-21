@@ -33,19 +33,27 @@ def on_grid(at):
     return QPointF(round(at.x() / GRID) * GRID, round(at.y() / GRID) * GRID)
 
 
+def height_of(kind):
+    """Of its box, by the longer of its two rows of sockets."""
+    return HEAD + 3 + max(len(kind.inputs), len(kind.outputs), 1) * ROW + FOOT + 4 if kind else HEAD + ROW + FOOT + 7
+
+
 def arrange(graph):
     """{id: (x, y)} for the nodes that have no place yet: in columns, each right of what goes into it."""
-    column, taken, out = {}, {}, {}
+    column, taken, out = {}, {}, {}                         # taken: where the next box of a column can go, for each that is there
+
+    def below(i, y):                                        # on the grid of dots, at least the usual distance on
+        return y + max(144.0, -(-(height_of(graph.kind(i)) + 24) // 24) * 24)
     for i in graph.order():
         column[i] = 1 + max((column.get(d, -1) for d in graph.deps(i, muting=False)), default=-1)
     for i in graph.ids:
         if at := graph.position(i):
-            taken.setdefault(column[i], []).append(at[1])
+            taken.setdefault(column[i], []).append(below(i, at[1]))
     for i in graph.ids:
         if graph.position(i) is None:
             k = column[i]
-            y = max(taken.get(k, [-144.0])) + 144.0
-            taken.setdefault(k, []).append(y)
+            y = max(taken.get(k, [0.0]))
+            taken.setdefault(k, []).append(below(i, y))
             out[i] = (k * 264.0, y)
     return out
 
@@ -60,7 +68,7 @@ class NodeItem(QGraphicsItem):
         self.inputs, self.outputs = (kind.inputs, kind.outputs) if kind else ((), ())
         self.state, self.text, self.share = "", "", None
         self.picked, self.fits = False, None               # fits: names of the sockets a noodle on its way can go to; None = no noodle
-        self.h = HEAD + 3 + max(len(self.inputs), len(self.outputs), 1) * ROW + FOOT + 4
+        self.h = height_of(kind)
         self.setZValue(1)
         self.setOpacity(0.45 if self.muted else 1.0)
 
