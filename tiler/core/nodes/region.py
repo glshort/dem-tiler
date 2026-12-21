@@ -104,7 +104,7 @@ class Region(Node):
                 only=("template", FILE)),
         Setting("box", "Only within", "classes", "West, south, east, north in degrees; empty = all", default=[],
                 only=("template", FILE)),
-        Setting("neighbours", "Neighbours", "vector", "Neighbouring land, kept free of the border's sea strip. Optional", default="",
+        Setting("neighbours", "Neighbours", "vector", "Neighbouring land, for Unmapped Land and to keep the border's sea strip off it. Optional", default="",
                 only=("template", FILE)),
         Setting("neighbours_where", "Neighbours filter", "text", "SQL WHERE excluding the map's own country; empty = all", default="",
                 only=("template", FILE)),
@@ -164,6 +164,16 @@ class Region(Node):
     def neighbours_listing(self, ctx):
         """For the Border node, which reads the neighbours only for a strip of sea."""
         return us_states.COUNTRIES_ENTRY if ctx.s.template == US_STATES else ""
+
+    def around(self, ctx):
+        """[(file, filter, its entry in a SOURCES.md or None)]: the land around it, for Unmapped Land. None = can't say before its settings are right."""
+        s = ctx.s
+        if self.problems(ctx):
+            return None
+        if s.template == US_STATES:
+            root = shared_folder(ctx.project)
+            return [(str(root / path), where, entry) for path, where, entry in us_states.land_around(self.states(ctx))]
+        return [(ctx.path(s.neighbours), s.neighbours_where, None)] if s.neighbours else []
 
     def preview(self, ctx):
         return [("land", ctx.out("outline.json"))]

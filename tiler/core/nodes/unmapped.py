@@ -88,37 +88,63 @@ def tell(made, s, note=""):
 
 class UnmappedLand(Node):
     type, label, menu = "unmapped_land", "Unmapped Land", "Map"
-    about = "Neighbouring land inside the outermost border. Shared border follows the land mask. Connect it to a layer to draw that layer there."
+    about = "Neighbouring land inside the outermost border: what lies around the region, or your own source. Connect it to a layer to draw that layer there."
     inputs = (In("land", "mask"),)
     outputs = (Out("mask", "mask", "unmapped_land.gpkg"),)
     others = ("unmapped_land_debug.gpkg",)
     needs_frame = True
     settings = (
-        Setting("source", "Source", "vectors", "Neighbouring land; files are merged", default=""),
-        Setting("layer", "Layer", "layers", "Comma-separated; empty = first layer", default=""),
-        Setting("where", "Filter", "filters", "SQL WHERE: one for all files, or one per file separated by ; (empty = all)", default=""),
+        Setting("source", "Own source", "vectors", "Neighbouring land; files are merged. Empty = the states and countries around the region", default=""),
+        Setting("layer", "Layer", "layers", "Of your own source. Comma-separated; empty = first layer", default=""),
+        Setting("where", "Filter", "filters", "Of your own source. SQL WHERE: one for all files, or one per file separated by ; (empty = all)", default=""),
         Setting("min_island_km2", "Min. island", "number", "Smaller dropped", "km²", "keep all", 3.0),
         Setting("ease_ratio", "Coast step easing", "number", "Where coasts don't meet at the border, unmapped coast is bent to the mapped one over this "
                 "multiple of the step (≥ 2)", "× step", "off", 10.0),
         Setting("ease_max_m", "Max. step eased", "number", "Larger steps reported, not eased", "m", default=1000.0),
     )
 
+    def around(self, ctx):
+        """The land around the region of the map's border, as its Region node knows it: [(file, filter, entry)]; None = not known yet."""
+        graph = ctx.graph
+        border = next(iter(graph.frames()), None) if graph else None
+        region = border and graph.source_of(border, "outline")
+        if not region:
+            return None                                       # said at the border
+        node = graph.kind(region)
+        return node.around(graph.ctx(region)) if hasattr(node, "around") else []
+
     def problems(self, ctx):
         s, files = ctx.s, as_list(ctx.s.source)
-        out = [] if files else ["no source set yet"]
-        if isinstance(s.where, list) and len(s.where) != len(files):
+        out = []
+        if not files:
+            if self.around(ctx) == []:
+                out.append("no own source, and none known for the region")
+            if s.where or s.layer:
+                out.append("Layer and Filter need an own source")
+        elif isinstance(s.where, list) and len(s.where) != len(files):
             out.append(f"{len(s.where)} filters for {len(files)} files: one for all, or one per file")
         if 0 < s.ease_ratio < 2:
             out.append("Coast step easing must be 0 (off), or 2 or more")
         return out
 
     def sources(self, ctx):
-        return [ctx.path(f) for f in as_list(ctx.s.source)]
+        return [ctx.path(f) for f in as_list(ctx.s.source)] or [path for path, _, _ in self.around(ctx) or []]
+
+    def params(self, ctx):
+        return {} if as_list(ctx.s.source) else {"filters": [where for _, where, _ in self.around(ctx) or []]}
+
+    def listing(self, ctx):
+        return "" if as_list(ctx.s.source) else "\n\n".join(entry for _, _, entry in self.around(ctx) or [] if entry)
 
     def run(self, ctx):
         s, files = ctx.s, self.sources(ctx)
         info(f"Unmapped land from {file_names(files)}")
-        made = make(ctx.C, files, s.layer or None, s.where or None, ctx.inputs["land"], ctx.frame.shape, s, "Source and Filter")
+        where, hint = s.where or None, "Own source and Filter, and the border's Coast margin"
+        if not as_list(s.source):
+            where, hint = [w for _, w, _ in self.around(ctx)], "the border's Coast margin (0 = the map ends at its own land)"
+        made = make(ctx.C, files, s.layer or None, where, ctx.inputs["land"], ctx.frame.shape, s, hint)
         ctx.write_polygons("unmapped_land.gpkg", made.final)
         ctx.write_debug("unmapped_land_debug.gpkg", debug_layers(made, ctx.crs))
         tell(made, s)
+        if not made.final and not made.overlap.is_empty:      # nothing at all: said by make()
+            warn(f"no neighbouring land left besides the map's own: check {hint}")

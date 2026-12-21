@@ -253,6 +253,27 @@ def test_tiles_like_the_stages(tmp_path, lines):
     assert len(grid) > 3 and "tile_id" in grid
 
 
+def test_land_around_an_own_source(tmp_path):
+    """The Region node's neighbours are Unmapped Land's source, too: the same result as with them set there; without any land around, nodes after it go on."""
+    make_project(tmp_path, variant="veg")
+    g = with_layers(tmp_path, margin_mm=8.0)
+    add(g, "unmapped_land", "own", {"land": "land"}, source="neighbour.gpkg", where="name = 'neighbour'")
+    add(g, "unmapped_land", "auto", {"land": "land"})
+    g.save()
+    assert "none known for the region" in {s["node"]: s for s in status(g)}["auto"]["text"]
+    g.set("region", "neighbours", "neighbour.gpkg")
+    g.set("region", "neighbours_where", "name = 'neighbour'")
+    g.save()
+    run("tiler.core.graph", tmp_path)
+    same(tmp_path, ("own/unmapped_land.gpkg", "auto/unmapped_land.gpkg"))
+    g.set("border", "margin_mm", 0.0)
+    add(g, "cover_data", "cover", {"land": ["land", "auto"]}, files=["land_cover.tif"])
+    add(g, "forest", "trees", {"data": "cover", "land": ["land", "auto"]}, classes=[1])
+    g.save()
+    out = run("tiler.core.graph", tmp_path)
+    assert "Coast margin (0 = the map ends at its own land)" in out and {s["state"] for s in status(g)} == {"current"}, out
+
+
 def test_a_grid_edited_by_hand(tmp_path):
     """What fits, for the map; another printer puts the grid out of date; an edited one is kept, and what follows is made for it."""
     make_project(tmp_path)
@@ -335,7 +356,7 @@ def test_what_is_missing_is_said(tmp_path):
     g.save()
     gpd.GeoDataFrame(geometry=[LineString([(CENTRE[0] - 9_000, CENTRE[1]), (CENTRE[0] + 9_000, CENTRE[1])])], crs=CRS).to_file(tmp_path / "rivers.gpkg")
     seen = {s["node"]: (s["state"], s["text"]) for s in status(g)}
-    for node, why in (("beyond", "no source set yet"), ("ice", "no source set yet"), ("water", "input data is not connected"), ("keys", "input grid is not connected"),
+    for node, why in (("beyond", "none known for the region"), ("ice", "no source set yet"), ("water", "input data is not connected"), ("keys", "input grid is not connected"),
                       ("cover", "worldcover has no 1999")):
         assert seen[node][0] == "problem" and why in seen[node][1], (node, seen[node])
     run("tiler.core.graph", tmp_path, "--to", "rivers")                # lines alone make a layer

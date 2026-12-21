@@ -5,6 +5,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 import geopandas as gpd
 import numpy as np
@@ -459,6 +460,31 @@ def test_what_nodes_know_themselves_is_listed(tmp_path):
     assert [ds.path for ds in fetch.listed_datasets(tmp_path)][1:] == ["outlines/natural_earth/ne_10m_admin_0_countries_lakes.zip"]
     seen = {s["node"]: s for s in status(g)}
     assert seen["region"]["text"] == "not run yet, 1 file to download" and seen["magic"]["state"] == "problem" and seen["print"]["state"] == "new"
+
+
+def test_land_around_the_region(tmp_path):
+    """Unmapped Land without a source of its own: from the region, and listed; it follows the region's settings."""
+    g = write(tmp_path, IOWA)
+    g.add("unmapped_land", "beyond")
+    g.connect("land", "beyond", "land")
+
+    def seen():
+        g.save()
+        node = g.kind("beyond")
+        ctx = g.ctx("beyond")
+        return [Path(p).name for p in node.sources(ctx)], node.params(ctx), g.problems("beyond"), [Path(ds.path).name for ds in fetch.listed_datasets(tmp_path) or []]
+    states, world, canada = "cb_2023_us_state_500k.zip", "ne_10m_admin_0_countries_lakes.zip", "lpr_000b21a_e.zip"
+    assert seen() == ([states, world], {"filters": ["STUSPS NOT IN ('IA')", "ADM0_A3 NOT IN ('USA', 'CAN')"]}, [], [states, world])
+    g.set("region", "places", ["US-ME", "US-IA"])
+    files, params, wrong, listed = seen()
+    assert files == [states, canada, world] and "'IA', 'ME'" in params["filters"][0] and not wrong and set(listed) == {states, canada, world}
+    g.set("region", "places", [])
+    assert seen()[0] == [] and seen()[2] == []                                                  # the region says what is wrong
+    g.set("region", "places", ["US-IA"])
+    g.set("beyond", "where", "a = 1")
+    assert "need an own source" in seen()[2][0]
+    g.set("beyond", "source", "mine.gpkg")
+    assert seen() == (["mine.gpkg"], {}, [], [states])
 
 
 def test_events_and_stopping(tmp_path):
