@@ -128,7 +128,7 @@ def tell_holes(made):
 
 
 class MountingHoles(Node):
-    type, label, menu = "mounting_holes", "Mounting holes", "Tiles"
+    type, label, menu = "mounting_holes", "Mounting Holes", "Tiles"
     about = "Screw holes in the back of every tile: in its corners, and where it sticks out far. Hand edits are kept."
     inputs = (In("grid", "grid"), In("connectors", "connectors", required=False))
     outputs = (Out("holes", "holes", "mounting_holes.gpkg"),)

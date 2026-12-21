@@ -104,7 +104,7 @@ def fits(ctx, path):
 
 
 class TileGrid(Node):
-    type, label, menu = "tile_grid", "Tile grid", "Tiles"
+    type, label, menu = "tile_grid", "Tile Grid", "Tiles"
     about = "Fewest tiles that fit the plate, with room for the prime tower. A first version: hand edits are kept."
     outputs = (Out("grid", "grid", "tile_grid.gpkg"),)
     others = ("debug.gpkg",)
@@ -148,7 +148,7 @@ def tell_lost(lost):
 
 
 class LayoutBorder(Node):
-    type, label, menu = "layout_border", "Layout border", "Tiles"
+    type, label, menu = "layout_border", "Layout Border", "Tiles"
     about = "Outline of the layout sheets: the outermost border, moved inward so they stay hidden behind the tiles."
     outputs = (Out("sheet", "sheet", "layout_border.gpkg"),)
     needs_frame = True

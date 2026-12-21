@@ -87,7 +87,7 @@ def tell(made, s, note=""):
 
 
 class UnmappedLand(Node):
-    type, label, menu = "unmapped_land", "Unmapped land", "Map"
+    type, label, menu = "unmapped_land", "Unmapped Land", "Map"
     about = "Neighbouring land inside the outermost border. Shared border follows the land mask. Connect it to a layer to draw that layer there."
     inputs = (In("land", "mask"),)
     outputs = (Out("mask", "mask", "unmapped_land.gpkg"),)

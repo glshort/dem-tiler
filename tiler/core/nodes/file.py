@@ -10,7 +10,7 @@ from tiler.core.nodes.grid import fits
 from tiler.core.prep_tools import info, is_raster, open_path
 from tiler.core.settings import Setting
 
-KINDS = {"mask": "Mask", "grid": "Tile grid", "connectors": "Connectors", "holes": "Mounting holes", "sheet": "Layout border", "heights": "Heights"}
+KINDS = {"mask": "Mask", "grid": "Tile Grid", "connectors": "Connectors", "holes": "Mounting Holes", "sheet": "Layout Border", "heights": "Heights"}
 SHAPES = {"holes": ("Point", "MultiPoint")}            # anything else: polygons
 
 

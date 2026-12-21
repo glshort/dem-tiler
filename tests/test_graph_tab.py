@@ -211,7 +211,7 @@ def test_adding_and_removing(tab):
     at = QPointF(100, 330)
     assert not c.node_at(at)
     drag(c, socket(c, "region", "outline", True), at)                                  # into the empty: what fits, connected
-    assert [c.adding.list.item(k).text().strip() for k in range(c.adding.list.count())] == ["Map", "Border", "Land mask"]
+    assert [c.adding.list.item(k).text().strip() for k in range(c.adding.list.count())] == ["Map", "Border", "Land Mask"]
     c.adding.search.setText("land")
     c.adding.search.returnPressed.emit()
     assert on_disk(tab).links("land_mask_2") == {"outline": ["region"]} and c.picked == ["land_mask_2"] and tab.panel.id == "land_mask_2"
@@ -272,7 +272,7 @@ def test_an_unknown_node_and_a_muted_one(window, tmp_path):
     path = folder / "graph.toml"                                                       # only by hand: the editor has no button for it
     path.write_text(path.read_text().replace('type = "land_mask"', 'type = "land_mask"\nmuted = true'))
     tab.look_again()
-    assert shown(tab)["land_mask"] == ("off", "Muted") and "Land mask is muted" in shown(tab)["dem"][1]
+    assert shown(tab)["land_mask"] == ("off", "Muted") and "Land Mask is muted" in shown(tab)["dem"][1]
 
 
 def test_changed_in_a_text_editor(tab):

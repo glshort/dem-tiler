@@ -51,7 +51,7 @@ def tell(made, s, debug_name, note=""):
 
 
 class LandMask(Node):
-    type, label, menu = "land_mask", "Land mask", "Map"
+    type, label, menu = "land_mask", "Land Mask", "Map"
     about = "Land polygons, clipped to the outermost border."
     inputs = (In("outline", "outline"),)
     outputs = (Out("mask", "mask", "land_mask.gpkg"),)

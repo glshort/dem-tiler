@@ -278,7 +278,7 @@ class CoverLayer(Node):
 
 
 class AllVegetation(CoverLayer):
-    type, label, role = "all_vegetation", "All vegetation", "all_veg"
+    type, label, role = "all_vegetation", "All Vegetation", "all_veg"
     about = "Vegetation as smoothed patches. Without a Cropland node on the same data, cropland counts as vegetation."
     outputs = (Out("layer", "layer", "all_vegetation.gpkg"),)
     settings = CoverLayer.options("all_veg", 3, 2)

@@ -218,7 +218,7 @@ def _size(key, *text):
 
 
 class SurfaceWater(Node):
-    type, label, menu = "surface_water", "Surface water", "Layers"
+    type, label, menu = "surface_water", "Surface Water", "Layers"
     about = "Printable lakes and rivers, joined and widened. Polygons, rivers drawn as lines, or both."
     inputs = (In("data", "dataset.water", required=False), In("land", "mask", many=True))
     outputs = (Out("layer", "layer", "surface_water.gpkg"),)

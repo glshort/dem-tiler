@@ -276,7 +276,7 @@ def test_a_grid_edited_by_hand(tmp_path):
     g.set("print", "printer", "H2S")
     g.save()
     out = run("tiler.core.graph", tmp_path)
-    assert "Tile grid: out of date, but edited by hand: kept as it is" in out and "[keys] " in out and "[holes] " in out, out
+    assert "Tile Grid: out of date, but edited by hand: kept as it is" in out and "[keys] " in out and "[holes] " in out, out
     assert len(gpd.read_file(path)) == 2
     out = run("tiler.core.graph", tmp_path, "--to", "grid", "--overwrite-edits-of", "grid")
     assert "[grid]" in out and len(gpd.read_file(path)) == len(grid), out
@@ -344,6 +344,6 @@ def test_what_is_missing_is_said(tmp_path):
 
 def test_every_node_has_what_the_editor_shows():
     for cls in REGISTRY.values():
-        assert cls.label and cls.about and cls.menu in MENUS, cls
+        assert all(w[0].isupper() for w in cls.label.split()) and cls.label and cls.about and cls.menu in MENUS, cls
         assert len({s.key for s in cls.settings}) == len(cls.settings) and set(cls.for_others) <= {s.key for s in cls.settings}
         assert all(s.label for s in cls.settings), cls
