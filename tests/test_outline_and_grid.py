@@ -252,7 +252,7 @@ def test_mismatched_path_is_reported(tmp_path):
 
 def test_growing_in_pieces_gives_the_same_shape(monkeypatch, tmp_path):
     """Huge river systems are cut up before they are grown, and big sources are read in portions: both without a trace in the result."""
-    from tiler.core import prep_inputs as prep
+    from tiler.core import prep_inputs as prep, prep_tools
     river = shapely.LineString([(x, 3_000 * np.sin(x / 2_000)) for x in range(0, 60_000, 50)]).buffer(400)
     river = river.difference(Point(30_000, 3_000 * np.sin(15)).buffer(200))
     lake = Point(0, 20_000).buffer(3_000)
@@ -280,7 +280,7 @@ def test_growing_in_pieces_gives_the_same_shape(monkeypatch, tmp_path):
     gpd.GeoDataFrame({"kind": ["a", "b"] * 5}, geometry=[Point(i * 3_000, 0).buffer(100 * (i + 1)) for i in range(10)], crs=CRS).to_file(path, driver="GPKG")
     read = [prep.read_union(path, CRS, where="kind = 'b'", min_km2=0.5)]
     for n in (1, 2, 5, 7):
-        monkeypatch.setattr(prep, "READ_FEATURES", n)
+        monkeypatch.setattr(prep_tools, "READ_FEATURES", n)
         read.append(prep.read_union(path, CRS, where="kind = 'b'", min_km2=0.5))
     assert read[0][1] == 4 and all(n == 4 and g.equals_exact(read[0][0]) for g, n in read)
 

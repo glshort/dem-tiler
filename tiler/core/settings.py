@@ -1,0 +1,48 @@
+"""A setting of a node or a prep stage: one definition for the file, the checks and the side panel."""
+import math
+from typing import NamedTuple
+
+
+class Setting(NamedTuple):
+    key: str
+    label: str
+    kind: str                      # vector, vectors (one or a list), raster, rasters (a list), mask / masks (vectors or rasters), edits, text, layers, number, whole, classes, toggle (true / false), choice (one of `choices`), texts (a list), or one of CHOICES or RADIOS in ui/stages.py
+    help: str = ""
+    unit: str = ""
+    zero: str = ""                 # what 0 means, shown instead of it
+    default: float = 0.0           # what is used when the setting is not in the file
+    maximum: float = 1e6
+    section: str = ""              # prep stages: of project.toml, for a setting the tiler reads itself; empty = in prep.toml
+    choices: tuple = ()
+    minimum: float = 0.0
+
+
+def problem(setting, value):
+    """What is wrong with a node's setting, in words; "" if nothing. A value equal to the default is always fine (it may mean "not set")."""
+    s = setting
+    if value == s.default and type(value) is type(s.default):
+        return ""
+    number = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    if s.kind in ("number", "whole"):
+        if not number or s.kind == "whole" and value != int(value):
+            return f"{s.label} must be a {'whole ' if s.kind == 'whole' else ''}number"
+        if not s.minimum <= value <= s.maximum:
+            return f"{s.label} must be from {s.minimum:g} to {s.maximum:g}"
+    elif s.kind == "toggle":
+        if not isinstance(value, bool):
+            return f"{s.label} must be true or false"
+    elif s.kind == "choice":
+        if value not in s.choices:
+            return f"{s.label} must be one of {', '.join(map(str, s.choices))}"
+    elif s.kind == "classes":
+        if not isinstance(value, list) or not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in value):
+            return f"{s.label} must be a list of numbers"
+    elif s.kind in ("rasters", "texts"):
+        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+            return f"{s.label} must be a list of texts"
+    elif s.kind in ("masks", "vectors", "layers"):
+        if not isinstance(value, str) and not (isinstance(value, list) and all(isinstance(v, str) for v in value)):
+            return f"{s.label} must be a text, or a list of them"
+    elif not isinstance(value, str):
+        return f"{s.label} must be a text"
+    return ""

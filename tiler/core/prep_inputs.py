@@ -20,11 +20,7 @@ import hashlib
 import json
 import math
 import os
-import sys
-import threading
 import time
-import warnings
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Callable, NamedTuple
@@ -32,16 +28,11 @@ from typing import Callable, NamedTuple
 import numpy as np
 import geopandas as gpd
 import shapely
-from shapely.geometry import Polygon, MultiPolygon, GeometryCollection, box
+from shapely.geometry import Polygon, MultiPolygon, box
 import rasterio
-from affine import Affine
 from rasterio.enums import Resampling
-from rasterio.features import rasterize, shapes, sieve
-from rasterio.fill import fillnodata
+from rasterio.features import shapes, sieve
 from rasterio.transform import from_origin
-from rasterio.vrt import WarpedVRT
-from rasterio.warp import reproject, transform_bounds
-from rasterio.windows import Window, from_bounds
 from rasterio.crs import CRS as RioCRS
 try:
     import tomllib
@@ -50,7 +41,6 @@ except ModuleNotFoundError:        # Python < 3.11: pip install tomli
 
 from tiler.core.coast import ease_coast
 from tiler.core import relief
-from tiler.core.outline import CLEAR_SHARE, joined_outline, map_outline, with_sea
 from tiler.core.tile_grid import largest_tile_mm, make_grid
 from tiler.core.config import SLICERS, check_old_names, load_config as load_tiler_config, template_file, template_printer
 from tiler.core.layout import (EDGE_TOL_MM, Bowtie, bowtie_pockets, check_grid, exclude_tag, grid_clip_box, load_bowties, load_outline,
@@ -61,9 +51,18 @@ from tiler.core import dem_catalog
 from tiler.core import fetch
 from tiler.core import gpkg_extent
 from tiler.core import print_sizes
+from tiler.core.nodes import border as border_node, dem as dem_node, heights as heights_node, land as land_node
+from tiler.core.nodes.region import Outline
 from tiler.core import sources
 from tiler.core import water_catalog
-from tiler.core.dem_sources import dem_layers, files_in
+from tiler.core.dem_sources import dem_layers
+from tiler.core import prep_tools
+from tiler.core.prep_tools import (  # noqa: F401  (some only for those who import them from here)
+    event, info, detail, warn, _fmt_dur, step, chunk_progress, _file_stamp, stage_signature, content_id, _content_id, unpacked, unpack, listed,
+    raster_files, Download, ByHand, need_files, download, replace_file, polys_only, THREADS, in_threads, union_in_blocks, LINE_TYPES,
+    READ_FEATURES, read_union, _to_map, _portions, read_lines, is_raster, _packed_names, RASTER_CELLS_ACROSS, FIRST_LOOK, raster_box,
+    read_raster_union, dem_sources_metres, part_gpkg, write_layers, parts_gdf, CHUNK, SAMPLES, PerThread, _windows, _profile, _mask_to_gdf,
+    _read_cover, CELL, filled_in, open_path, read_sources)
 from tiler.core.common import parse_crs, crs_label, check_print_settings, print_scale, cell_size_m, map_extent_m, file_bytes_id, tile_id_column, tile_label, utf8_output
 
 _REQUIRED = {
@@ -297,114 +296,9 @@ def _check_cover_settings(C, pre):
 
 
 # ---------------------------------------------------------------- console
-VERBOSE = False
-EVENTS = False                     # --events: also write lines for the app to read, see event()
-
-
-def event(**what):
-    """One line for the app: \\x1e (the 'record separator' of JSON text sequences), then JSON. Always starts a line of its own."""
-    if EVENTS:
-        print("\x1e" + json.dumps(what), flush=True)
-
-
-def info(msg):
-    print(msg, flush=True)
-
-
-def detail(msg):
-    if VERBOSE:
-        print(msg, flush=True)
-
-
-def warn(msg):
-    print(f"WARNING: {msg}", flush=True)
-
-
-def _fmt_dur(s):
-    s = int(round(s))
-    return f"{s}s" if s < 60 else f"{s // 60}m{s % 60:02d}s" if s < 3600 else f"{s // 3600}h{s % 3600 // 60:02d}m"
-
-
-class step:
-    """with step("Reading land polygons"): ...  ->  'Reading land polygons ... done (3s)'"""
-    def __init__(self, text):
-        self.text = text
-
-    def __enter__(self):
-        self.t0 = time.time()
-        print(f"  {self.text} ...", end="", flush=True)
-        return self
-
-    def __exit__(self, exc_type, *_):
-        print(f" done ({_fmt_dur(time.time() - self.t0)})" if exc_type is None else " FAILED", flush=True)
-        return False
-
-
-def chunk_progress(i, n, label):
-    event(event="progress", label=label, done=i, total=n)
-    if sys.stdout.isatty():
-        print(f"\r  {label}: {i}/{n}", end="" if i < n else "\n", flush=True)
 
 
 # ---------------------------------------------------------------- stage bookkeeping
-def _file_stamp(p, exact=False):
-    """(name, size, mtime) of a file (no folder, so a project can be moved); a shapefile also counts its sidecar files (.dbf, .prj, ...),
-    an ERDAS .img the .ige that holds its pixels, a gpkg the changes still in its -wal.
-    Times are in whole seconds, because copying a project may round them; exact: as fine as the system keeps them."""
-    p = Path(p)
-    packed = sources.stamp(p)
-    if packed:                                            # the packed file holds the sidecars too
-        return [packed if exact else (*packed[:2], packed[2] // 10**9)]
-    if p.is_dir():                                        # a folder of tiles
-        return [s for f in files_in(p) for s in _file_stamp(f, exact)]
-    files = sorted(p.parent.glob(p.stem + ".*"), key=lambda f: f.name) if p.suffix.lower() == ".shp" else [p]
-    wal = Path(str(p) + "-wal")
-    if p.suffix.lower() == ".gpkg" and wal.exists() and wal.stat().st_size:
-        files.append(wal)
-    if p.suffix.lower() == ".img" and p.with_suffix(".ige").exists():
-        files.append(p.with_suffix(".ige"))
-    out = []
-    for f in files:
-        if not f.exists():
-            raise SystemExit(f"input not found: {f}")
-        st = f.stat()
-        out.append((f.name, st.st_size, st.st_mtime_ns if exact else int(st.st_mtime)))
-    return out
-
-
-def stage_signature(name, version, params, sources, made=()):
-    """Fingerprint of everything a stage depends on. sources: raw files (can be huge: name, size and time have to do); made: results of
-    earlier stages, compared by content, since a quick rerun can leave a different file with the same size and time."""
-    blob = json.dumps({"stage": name, "version": version, "params": params, "inputs": [s for p in sources for s in _file_stamp(p)],
-                       "made": [(Path(p).name, content_id(p)) for p in made]}, sort_keys=True, default=str)
-    return hashlib.sha256(blob.encode()).hexdigest()
-
-
-_KNOWN_CONTENT = None              # {path: fingerprint} while --status looks around: nothing changes then, and many stages read the same files
-
-
-def content_id(path):
-    """Fingerprint of what a file holds. For a gpkg only the shapes of its layers count (and the numbers of tiles): opening one in QGIS
-    changes the file itself."""
-    if _KNOWN_CONTENT is None:
-        return _content_id(path)
-    if str(path) not in _KNOWN_CONTENT:
-        _KNOWN_CONTENT[str(path)] = _content_id(path)
-    return _KNOWN_CONTENT[str(path)]
-
-
-def _content_id(path):
-    if Path(path).suffix.lower() != ".gpkg":
-        return file_bytes_id(path)
-    h = hashlib.sha256()
-    for layer in sorted(gpd.list_layers(path).name):
-        h.update(layer.encode())
-        gdf = gpd.read_file(path, layer=layer)
-        for wkb in sorted(shapely.to_wkb(g) for g in gdf.geometry if g is not None):
-            h.update(wkb)
-        if "tile_id" in gdf:
-            h.update(repr(sorted((str(i), shapely.to_wkb(g)) for i, g in zip(gdf.tile_id, gdf.geometry) if g is not None)).encode())
-    return h.hexdigest()
 
 
 class Plan(NamedTuple):
@@ -421,43 +315,9 @@ class Waiting(SystemExit):
         self.stage = stage
 
 
-def unpacked(C):
-    """Where packed sources outside the shared folder are unpacked; those in it go to its own (see sources.py)."""
-    return Path(C["INTERIM_FOLDER"]) / "unpacked"
-
-
-def unpack(C, packed):
-    return sources.unpack(packed, unpacked(C), info, sources.shared_folder(C["_PROJECT"]))
-
-
 def source_path(C, key, kinds=sources.VECTORS):
     """The path of a source to open, unpacked first if it is packed."""
     return sources.local(C[key], unpacked(C), kinds, info, sources.shared_folder(C["_PROJECT"]))
-
-
-def listed(C, folder):
-    """The files of a source folder that are this project's; None = all of them."""
-    return fetch.only_listed(C["_PROJECT"], folder)
-
-
-def raster_files(C, sources):
-    """The files of raster sources (files, folders of tiles), for the signature."""
-    return [f for p in sources for f in files_in(p, only=listed(C, p))]
-
-
-DOWNLOAD = False                   # set when stages run: a source on the project's list that isn't there yet is downloaded then (never by --status)
-DOWNLOADS_AT_ONCE = fetch.AT_ONCE
-
-
-class Download(SystemExit):
-    """Files a stage needs are on the project's list and can be downloaded: running the stage gets them."""
-
-
-class ByHand(SystemExit):
-    """Files a stage needs have to be got by hand (in a browser, with an account); `files`: their paths below the shared folder."""
-    def __init__(self, text, files):
-        super().__init__(text)
-        self.files = files
 
 
 def need_source(C, key, want=...):
@@ -468,80 +328,21 @@ def need_source(C, key, want=...):
     need_files(C, key, water_sources(C, key, want))
 
 
-def need_files(C, key, paths):
-    """need_source for these paths; key: what to call them in messages."""
-    gone = list({f.path: (ds, f) for p in paths for ds, f in fetch.wanted(C["_PROJECT"], p)}.values())
-    if not gone:
-        return
-    by_hand = [f for _, f in gone if f.by_hand]
-    if by_hand:
-        f = by_hand[0]
-        more = f" and {len(by_hand) - 1} more files" if len(by_hand) > 1 else ""
-        raise ByHand(f"waiting: file needed, {Path(f.path).name}{more} ({f.by_hand})", [f.path for f in by_hand])
-    if not DOWNLOAD:
-        raise Download(f"{len(gone)} file{'s' if len(gone) > 1 else ''} to download")
-    download(C, key, gone, paths)
-
-
-def download(C, key, pairs, paths):
-    """Get these (dataset, file) pairs into the shared sources folder, with progress for the app."""
-    root = sources.shared_folder(C["_PROJECT"])
-    tty = sys.stdout.isatty() and not EVENTS
-
-    def say(text):
-        print(("\r" if tty else "") + f"  {text}", flush=True)
-
-    def progress(**what):
-        if what["event"] != "progress":
-            return
-        if what["total"]:
-            event(event="progress", label="Downloading", done=what["done"], total=what["total"])
-        else:
-            event(event="progress", label=f"Downloading, {fetch.size_text(what['done'])}", done=0, total=0)
-        if tty:
-            print(f"\r  Downloading: {fetch.progress_text(what)}", end="", flush=True)
-
-    info(f"{key}: downloading {len(pairs)} file{'s' if len(pairs) > 1 else ''} into {root}")
-    errors = fetch.Fetch(C["_PROJECT"], root, fetch.only_these(pairs), say, progress, DOWNLOADS_AT_ONCE).run()
-    if tty:
-        print(flush=True)
-    if errors:
-        first = next(iter(errors.values()))
-        raise SystemExit(f"{key}: the download failed: {first}" + (f" (and {len(errors) - 1} more)" if len(errors) > 1 else ""))
-    left = [f for p in paths for f in fetch.not_there(C["_PROJECT"], p)]
-    if left:
-        raise SystemExit(f"{key}: {left[0]} is still not there after the download")
-
-
 def need_result(path, label, stage):
     if not Path(path).exists():
         raise Waiting(f"{label} needs {Path(path).name}: run the {stage} stage first", stage)
 
 
+def _record(C, name):
+    return prep_tools.Record(Path(C["INTERIM_FOLDER"]) / f"{name}.sig.json")
+
+
 def _stage_record(C, name):
-    try:
-        return json.loads((Path(C["INTERIM_FOLDER"]) / f"{name}.sig.json").read_text(encoding="utf-8"))
-    except Exception:
-        return {}
-
-
-def _write_record(C, name, rec):
-    path = Path(C["INTERIM_FOLDER"]) / f"{name}.sig.json"
-    tmp = path.with_name(path.name + ".part")
-    tmp.write_text(json.dumps(rec), encoding="utf-8")
-    os.replace(tmp, path)
+    return _record(C, name).read()
 
 
 def edited_by_hand(C, name, path):
-    """True if the result was changed since the stage wrote it. `unfinished` is there when the stage was stopped around that moment:
-    then the file can be the result before that run or the new one, and neither is an edit."""
-    rec, path = _stage_record(C, name), Path(path)
-    made, new = rec.get("results", {}).get(path.name), rec.get("unfinished", {}).get(path.name)
-    if not (made or new) or not path.exists():
-        return False
-    if made and made["stamp"] == [list(s[1:]) for s in _file_stamp(path, exact=True)]:
-        return False
-    return content_id(path) not in (made and made["content"], new)
+    return _record(C, name).edited(path)
 
 
 def is_current(C, name, plan):
@@ -577,187 +378,15 @@ def stage_is_current(C, name, label, plan, force):
     return False
 
 
-def replace_file(tmp, out):
-    """os.replace, with a readable message where the system doesn't allow it (Windows, while another program has the file open)."""
-    try:
-        os.replace(tmp, out)
-    except PermissionError:
-        raise SystemExit(f"{out} can't be replaced. It is probably open in another program, such as QGIS: close it there and run again.")
-
-
 def put_result(C, name, tmp, out):
-    """Move a finished result to its place. The stage's record says so first: if the run is stopped before stage_done, the stage runs
-    again, and the new file isn't taken for one edited by hand."""
-    rec = _stage_record(C, name)
-    rec.update(sig=None, unfinished={Path(out).name: content_id(tmp)})
-    _write_record(C, name, rec)
-    replace_file(tmp, out)
+    _record(C, name).put(tmp, out, replace_file)
 
 
 def stage_done(C, name, plan):
-    out = plan.out
-    content = _stage_record(C, name)["unfinished"][out.name]
-    _write_record(C, name, {"sig": plan.sig, "time": time.ctime(),
-                            "results": {out.name: {"stamp": [s[1:] for s in _file_stamp(out, exact=True)], "content": content}}})
+    _record(C, name).done(plan.sig, [plan.out])
 
 
 # ---------------------------------------------------------------- geometry helpers
-def polys_only(g):
-    """Polygon / MultiPolygon part of any geometry (empty Polygon if none)."""
-    if g is None or g.is_empty:
-        return Polygon()
-    if isinstance(g, (Polygon, MultiPolygon)):
-        return g
-    if isinstance(g, GeometryCollection):
-        parts = [q for p in g.geoms for q in shapely.get_parts(polys_only(p)) if not q.is_empty]
-        return MultiPolygon(parts) if parts else Polygon()
-    return Polygon()
-
-
-warnings.filterwarnings("ignore", category=rasterio.errors.NotGeoreferencedWarning)      # rasterio about its own helpers; it can't hush them in threads
-warnings.filterwarnings("ignore", message=r".*is referenced in gpkg_contents, but does not exist", category=RuntimeWarning)  # USGS NHD gpkgs (New York) list a CLIPPOLY table they don't have; harmless, once per read
-THREADS = min(8, os.cpu_count() or 1)                   # GDAL and GEOS let threads work side by side; more hardly helps, and other stages run too
-
-
-def in_threads(work, items, threads=THREADS):
-    """map(work, items), several at a time; the results in order."""
-    with ThreadPoolExecutor(threads) as pool:
-        yield from pool.map(work, items)
-
-
-def union_in_blocks(geoms):
-    """union_all for many polygons all over the map: neighbours first, block by block in threads, then the blocks."""
-    g = np.asarray(geoms, dtype=object)
-    g = g[~shapely.is_empty(g)]
-    if len(g) < 1000:
-        return shapely.union_all(g)
-    n, blocks = 2 * math.ceil(math.sqrt(THREADS)), []
-    x, y = shapely.get_coordinates(shapely.centroid(g)).T
-    for column in np.array_split(np.argsort(x, kind="stable"), n):
-        blocks += np.array_split(column[np.argsort(y[column], kind="stable")], n)
-    return shapely.union_all(list(in_threads(lambda b: shapely.union_all(g[b]), blocks)))
-
-
-LINE_TYPES = ("LineString", "MultiLineString", "LinearRing")
-READ_FEATURES = 50_000             # polygons held in memory at a time while reading
-
-
-def read_union(path, crs, layer=None, where=None, touching=None, min_km2=0.0, in_blocks=False, join_by=None, cut=False, layers=None):
-    """All polygons of a vector file (or a list of files), reprojected, repaired and dissolved into one geometry.
-    layer: one layer's name, or a list of names (their features all count); where: SQL filter on the attributes, or a list of them, one per file
-    ("" = all its features); touching: only features that intersect this geometry (in crs); min_km2: only features at least
-    this big; in_blocks: faster, but rings may start at another point, and the outermost border's smoothing depends on that (it moved by km).
-    join_by: attribute that says which polygons belong together (a river's name or number): min_km2 counts for all of them as one.
-    cut: features cut to the box around `touching` as they are read, so a province or a country is never dissolved whole (only where
-    nothing is judged by its whole size). layers: one `layer` per file instead (files of different kinds side by side).
-    Returns (geometry, number of features used)."""
-    kept, areas, names, lines = [], [], [], 0
-    paths = path if isinstance(path, list) else [path]
-    wheres = where if isinstance(where, list) else [where] * len(paths)
-    layers = layers if layers is not None else [layer] * len(paths)
-    for path, gdf in ((p, gdf) for p, w, one in zip(paths, wheres, layers) for gdf, _ in _portions(p, one, w)):        # in portions: of a million lakes only the big ones are needed
-        gdf = gdf[gdf.geometry.notna() & ~gdf.geometry.is_empty]
-        if gdf.crs is None:
-            raise SystemExit(f"{path} has no CRS; set one in QGIS (Layer Properties -> Source) and save again")
-        gdf = _to_map(gdf, crs, touching)
-        if touching is not None:
-            gdf = gdf[gdf.intersects(shapely.box(*touching.bounds))]
-            if cut and len(gdf):
-                # before repairing them: Nunavut whole takes 2.5 min to repair, its piece in Alaska's box a second
-                gdf = gdf.set_geometry(shapely.clip_by_rect(np.array(gdf.geometry.values), *touching.bounds))
-                gdf = gdf[~gdf.geometry.is_empty]
-        lines += int(gdf.geom_type.isin(LINE_TYPES).sum())
-        if join_by and join_by not in gdf.columns:
-            raise SystemExit(f"{os.path.basename(path)} has no attribute {join_by!r}; it has {', '.join(map(str, gdf.columns.drop(gdf.geometry.name)))}")
-        if min_km2 > 0 and join_by:
-            areas.append(gdf.area.to_numpy())
-            names += [None if v is None or v != v or v == "" else v for v in gdf[join_by].tolist()]
-        elif min_km2 > 0:
-            gdf = gdf[gdf.area >= min_km2 * 1e6]
-        kept.append(np.array(gdf.geometry.values))
-    geoms = np.concatenate(kept)
-    if areas:
-        area, total = np.concatenate(areas), {}
-        for name, a in zip(names, area):
-            total[name] = total.get(name, 0.0) + a
-        # without a name: each for itself
-        geoms = geoms[np.array([(a if name is None else total[name]) >= min_km2 * 1e6 for name, a in zip(names, area)], dtype=bool)]
-    if lines:
-        warn(f"{lines:,} lines in {os.path.basename(path)} are not used: only polygons count here"
-             + (" (rivers drawn as lines go into WATER_LINES_SOURCE)" if touching is not None else ""))
-    return polys_only((union_in_blocks if in_blocks else shapely.union_all)(shapely.make_valid(geoms))), len(geoms)
-
-
-def _to_map(gdf, crs, touching=None):
-    """Features reprojected to the map. Those that come out with infinite coordinates (other continents of a world file, in a UTM zone) are cut
-    to the box around `touching` in their own projection first, and reprojected again; without `touching` they are left out."""
-    out = gdf.to_crs(crs)
-    bad = ~np.isfinite(out.geometry.bounds.to_numpy()).all(axis=1)
-    if not bad.any():
-        return out
-    keep = out.geometry.values.copy()
-    if touching is not None:
-        window = gpd.GeoSeries([shapely.segmentize(shapely.box(*touching.bounds), max(touching.bounds[2] - touching.bounds[0],
-                                                                                     touching.bounds[3] - touching.bounds[1]) / 50)],
-                               crs=crs).to_crs(gdf.crs).iloc[0].envelope
-        again = gpd.GeoSeries(shapely.clip_by_rect(np.array(gdf.geometry.values[bad]), *window.bounds), crs=gdf.crs).to_crs(crs)
-        keep[bad] = again.values
-    out = out.set_geometry(keep)
-    return out[np.isfinite(out.geometry.bounds.to_numpy()).all(axis=1)]          # empty ones (bounds NaN) go too
-
-
-def _portions(path, layer, where):
-    """(features, number read) of a vector file, READ_FEATURES at a time. layer: a name, or a list of names whose features are all read."""
-    for one in (layer if isinstance(layer, list) else [layer]):
-        start = 0
-        while True:
-            gdf = gpd.read_file(path, skip_features=start, max_features=READ_FEATURES,
-                                **{k: v for k, v in (("layer", one), ("where", where)) if v})
-            n, start = len(gdf), start + READ_FEATURES
-            yield gdf, n
-            if n < READ_FEATURES:
-                break
-
-
-def read_lines(path, crs, layer=None, where=None, touching=None):
-    """All lines of a vector file, reprojected, as an array of single lines. layer, where, touching: as in read_union."""
-    kept = []
-    for gdf, n in _portions(path, layer, where):
-        if gdf.crs is None:
-            raise SystemExit(f"{path} has no CRS; set one in QGIS (Layer Properties -> Source) and save again")
-        gdf = gdf[gdf.geometry.notna() & ~gdf.geometry.is_empty & gdf.geom_type.isin(LINE_TYPES)].to_crs(crs)
-        if touching is not None:
-            gdf = gdf[gdf.intersects(shapely.box(*touching.bounds))]
-        kept.append(shapely.get_parts(shapely.force_2d(np.array(gdf.geometry.values, dtype=object))))
-    return np.concatenate(kept)
-
-
-def is_raster(path):
-    """A raster source rather than polygons: a raster file (also one inside a packed file), a packed file of rasters, or a folder of tiles."""
-    p = Path(path)
-    packed, inner = sources.split(p)
-    if packed is not None and inner:
-        p = Path(inner)
-    elif packed is not None:
-        names = _packed_names(packed)
-        return any(Path(n).suffix.lower() in sources.RASTERS for n in names) and not any(Path(n).suffix.lower() in sources.VECTORS for n in names)
-    if p.is_dir():
-        found = {f.suffix.lower() for f in p.rglob("*") if f.is_file()}
-        return bool(found & sources.RASTERS) and not found & sources.VECTORS
-    return p.suffix.lower() in sources.RASTERS
-
-
-def _packed_names(packed):
-    import tarfile
-    import zipfile
-    try:
-        if zipfile.is_zipfile(packed):
-            with zipfile.ZipFile(packed) as z:
-                return z.namelist()
-        with tarfile.open(packed) as t:
-            return t.getnames()
-    except (OSError, tarfile.TarError):
-        return []                                         # not there yet, or damaged: the stage says so when it opens it
 
 
 def raster_values(C, key):
@@ -768,82 +397,15 @@ def raster_values(C, key):
     return sorted(set(v))
 
 
-RASTER_CELLS_ACROSS = 2000         # the outermost border's first look at a raster: about this many cells along its longer side
-FIRST_LOOK = "Reading the land raster, a first look"
-
-
-def raster_box(C, paths):
-    """Bounding box (map CRS) of raster sources, from their files."""
-    boxes = []
-    for p in paths:
-        for f in files_in(p, lambda x: unpack(C, x), None if sources.split(p)[0] else listed(C, p)):
-            with rasterio.open(f) as src:
-                boxes.append(transform_bounds(src.crs, C["RIO_CRS"], *src.bounds, densify_pts=51))
-    if not boxes:
-        raise SystemExit(f"no rasters in {', '.join(map(str, paths))}")
-    b = np.array(boxes)
-    return b[:, 0].min(), b[:, 1].min(), b[:, 2].max(), b[:, 3].max()
-
-
 def mask_cell(C):
     """Cell a raster source is traced on in the stages after the border: half the DEM's, so its edge sits finer than the terrain's."""
     return C["DEM_RES_M"] / 2.0 if C["DEM_RES_M"] else None          # None: no border yet
 
 
-def read_raster_union(C, paths, values, cell, box, doing="Reading the raster"):
-    """Where raster sources hold one of `values`, as polygons: averaged onto a grid of `cell` m (never finer than the rasters' own cells)
-    over `box` (x0, y0, x1, y1 in the map's CRS), a cell counting when at least half of it does, traced along cell edges, then the steps
-    evened out by half a cell. paths: files, folders of tiles or packed files; where several overlap, a cell counts if it does in any.
-    Returns (geometry, number of polygons)."""
-    layers = dem_layers(paths, box, C["RIO_CRS"], -1.0, info, lambda f: unpack(C, f), heights=False, listed=lambda folder: listed(C, folder))
-    own = []
-    for layer in layers:
-        with rasterio.open(layer.path) as src:
-            own.append(dem_sources_metres(src))
-    if min(own) > cell * 1.05 and doing != FIRST_LOOK:
-        info(f"  {', '.join(l.label for l in layers)}: cells of {min(own):,.3g} m, coarser than the {cell:,.3g} m the print could show")
-    cell = max(cell, min(own))
-    x0, y0, x1, y1 = box
-    x0, y0 = math.floor(x0 / cell) * cell, math.floor(y0 / cell) * cell
-    W, H = max(1, math.ceil((x1 - x0) / cell)), max(1, math.ceil((y1 - y0) / cell))
-    transform = from_origin(x0, y0 + H * cell, cell, cell)
-    share, found = np.zeros((H, W), dtype=np.float32), set()
-    windows = list(_windows(W, H, 1024))
-    for layer in layers:
-        _read_cover(C, None, layer, cell, values, transform, windows, share, found, len(layers) > 1, doing)
-    if not found:
-        warn(f"none of the values {', '.join(f'{v:g}' for v in values)} is in {', '.join(l.label for l in layers)} on this map")
-    mask = share >= 0.5
-    del share
-    polys = [shapely.geometry.shape(g) for g, _ in shapes(mask.astype(np.uint8), mask=mask, transform=transform, connectivity=4)]
-    if not polys:
-        return Polygon(), 0
-    even = shapely.make_valid(shapely.simplify(np.asarray(polys, dtype=object), cell / 2, preserve_topology=True))
-    return polys_only(union_in_blocks(even)), len(polys)
-
-
-def dem_sources_metres(src):
-    """A raster's cell size in metres, roughly (as dem_sources counts it)."""
-    return max(src.res) * (111_320.0 if src.crs.is_geographic else src.crs.linear_units_factor[1])
-
-
 def read_source(C, key, cell, box, where=None, **vector):
-    """The polygons of a source setting (one file or a list), rasters and vector files alike: rasters with KEY_VALUES, traced on `cell` m over
-    `box`; vector files with read_union and `vector` (layer, touching, ...). Returns (geometry, number of features or polygons)."""
+    """The polygons of a source setting (one file or a list), rasters (with KEY_VALUES) and vector files alike: see read_sources."""
     files = water_sources(C, key)
-    rasters, vectors = [p for p in files if is_raster(p)], [p for p in files if not is_raster(p)]
-    found, n = [], 0
-    if rasters:
-        g, k = read_raster_union(C, rasters, raster_values(C, key), cell, box, f"Reading {', '.join(Path(p).name for p in rasters)}")
-        found.append(g)
-        n += k
-    if vectors:
-        shared = sources.shared_folder(C["_PROJECT"])
-        local = [sources.local(p, unpacked(C), info=info, shared=shared) for p in vectors]
-        g, k = read_union(local if len(local) > 1 else local[0], C["CRS"], where=where, **vector)
-        found.append(g)
-        n += k
-    return (found[0] if len(found) == 1 else polys_only(shapely.union_all(found))), n
+    return read_sources(C, files, raster_values(C, key) if any(is_raster(p) for p in files) else None, cell, box, where, **vector)
 
 
 def source_params(C, key, cell=None, want=...):
@@ -876,36 +438,8 @@ def connected(geoms):
     return np.array([top(i) for i in range(len(geoms))], dtype=int)
 
 
-def part_gpkg(path):
-    """Name to write a gpkg under until it is finished, without leftovers of a stopped run (SQLite would take over an old journal)."""
-    tmp = str(path) + ".part.gpkg"
-    for end in ("", "-journal", "-wal", "-shm"):
-        if os.path.exists(tmp + end):
-            os.remove(tmp + end)
-    return tmp
-
-
-def write_layers(path, layers, crs, put=replace_file):
-    """Write {layer name: GeoDataFrame} to one gpkg (replaced as a whole; empty layers are left out)."""
-    tmp = part_gpkg(path)
-    n = 0
-    for name, gdf in layers.items():
-        if len(gdf):
-            gdf.set_crs(crs, allow_override=True).to_file(tmp, layer=name, driver="GPKG")
-            n += 1
-    if n == 0:                         # nothing to show: still write a valid (empty) file
-        gpd.GeoDataFrame({"note": []}, geometry=[], crs=crs).to_file(tmp, layer="empty", driver="GPKG")
-    put(tmp, path)
-
-
 def write_result(C, name, plan, geoms):
     write_layers(plan.out, {plan.out.stem: parts_gdf(geoms, C["CRS"])}, C["CRS"], put=lambda tmp, out: put_result(C, name, tmp, out))
-
-
-def parts_gdf(geoms, crs, **cols):
-    geoms = [g for g in geoms if g is not None and not g.is_empty]
-    area = [g.area / 1e6 for g in geoms]
-    return gpd.GeoDataFrame({**{k: v for k, v in cols.items()}, "area_km2": area}, geometry=geoms, crs=crs)
 
 
 _BORDER = {}
@@ -1061,42 +595,10 @@ def sea_strip_mm(C):
     return (C["BORDER_SEA_MM"] or 0) if not C["BORDER_MARGIN_MM"] else 0
 
 
-def read_neighbours(C, land, reach):
-    """Land that isn't the map's, up to `reach` (m) around it: the rest of LAND_SOURCE, and BORDER_NEIGHBOURS."""
-    crs, area, found = C["CRS"], shapely.box(*land.bounds).buffer(reach, join_style="mitre"), []
-    if C["LAND_WHERE"]:
-        found.append(read_union(source_path(C, "LAND_SOURCE"), crs, C["LAND_SOURCE_LAYER"], f"NOT ({C['LAND_WHERE']})", touching=area)[0])
-    if sea_strip_mm(C) and C["BORDER_NEIGHBOURS"]:
-        path = source_path(C, "BORDER_NEIGHBOURS")
-        own = gpd.read_file(path, rows=1).crs
-        if own is None:
-            raise SystemExit(f"{path} has no CRS; set one in QGIS (Layer Properties -> Source) and save again")
-        # cut out in the file's own projection: a whole world doesn't survive being reprojected to a map of one state
-        window = gpd.GeoSeries([shapely.segmentize(area.buffer(reach), reach)], crs=crs).to_crs(own).iloc[0]
-        gdf = gpd.read_file(path, bbox=window.bounds, **({"where": C["BORDER_NEIGHBOURS_WHERE"]} if C["BORDER_NEIGHBOURS_WHERE"] else {}))
-        cut = shapely.intersection(shapely.make_valid(np.array(gdf.geometry.values, dtype=object)), shapely.box(*window.bounds))
-        found.append(polys_only(shapely.union_all(shapely.make_valid(gpd.GeoSeries(cut, crs=own).to_crs(crs).values))))
-    return polys_only(shapely.union_all(found)) if found else Polygon()
-
-
-def border_land_from_raster(C, scale_of):
-    """The land for the outermost border from a raster: a first look at the whole raster (RASTER_CELLS_ACROSS cells), which gives the scale;
-    then, where the border is the land's own outline, the land again on the cells the stages after it use."""
-    values, paths = raster_values(C, "LAND_SOURCE"), water_sources(C, "LAND_SOURCE", None)
-    with step("Reading the land raster, a first look"):
-        x0, y0, x1, y1 = raster_box(C, paths)
-        rough = max(x1 - x0, y1 - y0) / RASTER_CELLS_ACROSS
-        land, _ = read_raster_union(C, paths, values, rough, (x0, y0, x1, y1), FIRST_LOOK)
-    if land.is_empty or C["BORDER_MARGIN_MM"]:
-        return land                                       # a border off the coast is smooth on the scale of millimetres: the first look will do
-    cell = cell_size_m(scale_of(land), C["NOZZLE_MM"], C["CELL_NOZZLE_RATIO"]) / 2
-    if cell >= rough * 0.9:
-        return land
-    paths = water_sources(C, "LAND_SOURCE", cell)                   # with {cell} in it: the size the stages after use, downloaded now if need be
-    need_files(C, "LAND_SOURCE", paths)
-    with step("Reading the land raster"):
-        b = land.buffer(2 * rough).bounds
-        return read_raster_union(C, paths, values, cell, b, "Reading the land raster")[0]
+def land_outline(C):
+    """LAND_SOURCE and what goes with it, as the border node takes it."""
+    return Outline(files=[C["LAND_SOURCE"]], layer=C["LAND_SOURCE_LAYER"], where=C["LAND_WHERE"], box=C["LAND_BOX"], values=C["LAND_SOURCE_VALUES"],
+                   cells=C["LAND_SOURCE_CELLS"], neighbours=C["BORDER_NEIGHBOURS"], neighbours_where=C["BORDER_NEIGHBOURS_WHERE"])
 
 
 def plan_border(C, create=False):
@@ -1137,80 +639,19 @@ def stage_border(C, force):
     plan = plan_border(C, create=True)
     if stage_is_current(C, "outer_border", "Outermost border", plan, force):
         return
-    out, (dbg,), crs = plan.out, plan.others, C["CRS"]
-    info(f"Outermost border around the land in {Path(water_sources(C, 'LAND_SOURCE', None)[0]).name}")
-
-    def scale_of(g):
-        if C["FIXED_SCALE"]:
-            return C["FIXED_SCALE"]
-        x0, y0, x1, y1 = g.bounds
-        real = {"long": max(x1 - x0, y1 - y0), "width": x1 - x0, "height": y1 - y0}[C["PRINT_SIZE_AXIS"]]
-        return real * 1000.0 / (C["PRINT_SIZE_MM"] - 2 * C["BORDER_MARGIN_MM"])
-    if is_raster(water_sources(C, "LAND_SOURCE", None)[0]):
-        land = border_land_from_raster(C, scale_of)
-    else:
-        with step("Reading and dissolving the land polygons"):
-            land, _ = read_union(source_path(C, "LAND_SOURCE"), crs, C["LAND_SOURCE_LAYER"], C["LAND_WHERE"])
-    land = land_box(C, land)
-    if land.is_empty:
-        raise SystemExit(f"there are no polygons in {C['LAND_SOURCE']}" + (" that match LAND_WHERE" if C["LAND_WHERE"] else "")
-                         + (" within LAND_BOX" if C["LAND_BOX"] else "")
-                         + (" with LAND_SOURCE_VALUES" if is_raster(water_sources(C, "LAND_SOURCE", None)[0]) else ""))
-    with step("Drawing the outline"):
-        scale = scale_of(land)
-        if C["BORDER_MARGIN_MM"] == 0:                     # the land's own outline (a state, a country without a coast): all of it, as it is
-            line, report = land, {"straight": [], "dropped": []}
-            sea = sea_strip_mm(C)
-            others = None
-            # again with a strip of sea (the same print size then covers more), or when small far-off land is left out (it then covers less, and
-            # what is small has to be judged again: the NW Hawaiian Islands at first make Kauai look too small)
-            for _ in range(5):
-                line, mm = land, scale / 1000.0
-                join, smallest = (C["BORDER_JOIN_ISLANDS_MM"] or 0) * mm, (C["BORDER_MIN_PART_MM2"] or 0) * mm ** 2
-                if others is None:                        # land of the neighbours, not water to bridge
-                    others = read_neighbours(C, land, 4 * sea * mm) if join or sea else Polygon()
-                if join or smallest:
-                    line, report["dropped"] = joined_outline(land, others, join, 0 if sea else smallest)
-                if sea:
-                    line, report["dropped"] = with_sea(line, land, others, sea * mm, smallest)
-                elif not smallest:
-                    break
-                before, scale = scale, scale_of(line)
-                if abs(scale / before - 1) < 0.001:
-                    break
-        for _ in range(3 if C["BORDER_MARGIN_MM"] else 0):                                # again when far-off land is left out: the same print size then covers less
-            mm = scale / 1000.0
-            line, report = map_outline(land, C["BORDER_MARGIN_MM"] * mm, C["BORDER_CLOSE_GAPS_MM"] * mm, C["BORDER_SMOOTH_MM"] * mm,
-                                       C["BORDER_SMOOTH_PASSES"], C["BORDER_STRAIGHT_MIN_MM"] * mm, 0.25 * mm, C["BORDER_MIN_PART_PERCENT"] / 100.0)
-            before, scale = scale, scale_of(MultiPolygon([p for p in shapely.get_parts(land) if p.intersects(line)]))
-            if abs(scale / before - 1) < 0.001:
-                break
-        line, added, removed = apply_edits(C, "BORDER_EDITS", line)
-    parts = [p for p in shapely.get_parts(line) if not p.is_empty]
+    out, (dbg,), crs, outline = plan.out, plan.others, C["CRS"], land_outline(C)
+    info(f"Outermost border around the land in {outline.name}")
+    sizes = SimpleNamespace(**{k[len("BORDER_"):].lower(): C[k] or 0 for k in (*_OPTIONAL_STAGES["outer_border"], "BORDER_JOIN_ISLANDS_MM", "BORDER_MIN_PART_MM2",
+                                                                              "BORDER_SEA_MM")})
+    page = SimpleNamespace(size_mm=C["PRINT_SIZE_MM"], axis=C["PRINT_SIZE_AXIS"], nozzle_mm=C["NOZZLE_MM"], cell_nozzle_ratio=C["CELL_NOZZLE_RATIO"],
+                           scale=C["FIXED_SCALE"])
+    drawn = border_node.draw(C, outline, sizes, page)
+    line, added, removed = apply_edits(C, "BORDER_EDITS", drawn.line)
     with step(f"Writing {out.name}"):
-        write_result(C, "outer_border", plan, parts)
-        straight = gpd.GeoDataFrame({"length_km": [g.length / 1000 for g in report["straight"]]}, geometry=report["straight"], crs=crs)
-        write_layers(dbg, {"left_out": parts_gdf(report["dropped"], crs), "straight_edges": straight, "edits_added": parts_gdf(shapely.get_parts(added), crs),
+        write_result(C, "outer_border", plan, border_node.parts(line))
+        write_layers(dbg, {**border_node.debug_layers(drawn, crs), "edits_added": parts_gdf(shapely.get_parts(added), crs),
                            "edits_removed": parts_gdf(shapely.get_parts(removed), crs)}, crs)
-    info(f"  {len(parts)} outline{'s' if len(parts) != 1 else ''}, {line.area / 1e6:,.0f} km2, "
-         + (f"about {C['BORDER_MARGIN_MM'] * scale / 1e6:,.0f} km off the coast" if C["BORDER_MARGIN_MM"] else "the land's own outline" + (f" and {sea_strip_mm(C) * scale / 1e6:,.0f} km of sea along its coasts" if sea_strip_mm(C) else ""))
-         + edits_note(added, removed))
-    if C["BORDER_MARGIN_MM"] and report.get("smooth_share", 1.0) != 1.0:
-        share = report["smooth_share"]
-        info("  smoothing " + (f"cut to {share * C['BORDER_SMOOTH_MM']:g} mm" if share else "left out" if share == 0 else "and rounding left out")
-             + f": more would bring the border within {CLEAR_SHARE * C['BORDER_MARGIN_MM']:g} mm of the land (BORDER_MARGIN_MM is {C['BORDER_MARGIN_MM']:g})")
-    for g in report["straight"]:
-        x0, y0, x1, y1 = g.bounds
-        info(f"  follows a straight land border for {g.length / 1000:,.0f} km, around {(x0 + x1) / 2:.0f}, {(y0 + y1) / 2:.0f}")
-    if report["dropped"] and not C["BORDER_MARGIN_MM"]:
-        info(f"  left out {len(report['dropped'])} pieces smaller than {C['BORDER_MIN_PART_MM2']:g} mm2 on the print (left_out layer in {dbg.name}; to keep one, "
-             "draw around it in the hand edits)")
-    elif report["dropped"]:
-        info(f"  left out {len(report['dropped'])} far-off pieces with less than {C['BORDER_MIN_PART_PERCENT']:g}% of the land each (left_out layer in "
-             f"{dbg.name}; to keep one, draw around it in the hand edits)")
-    crossed = sum(p.area for p in shapely.get_parts(land) if p.intersects(line) and not p.within(line))
-    if crossed and C["BORDER_MARGIN_MM"]:
-        warn("the outline crosses land: raise BORDER_MARGIN_MM or lower BORDER_SMOOTH_MM")
+    border_node.tell(drawn, line, sizes, dbg.name, edits_note(added, removed))
     stage_done(C, "outer_border", plan)
 
 
@@ -1221,19 +662,6 @@ LAND_VERSION = "land-mask-v2"
 def _land_where(C):
     """LAND_WHERE and LAND_BOX, in a signature only when set, so projects without them stay up to date."""
     return {k: C[k] for k in ("LAND_WHERE", "LAND_BOX") if C[k]}
-
-
-def land_box(C, land):
-    """The land cut to LAND_BOX ([west, south, east, north] in degrees; west below -180 or east above 180 across the date line), if set: far-off
-    parts of a country (French Guiana, the Canaries) left out, or one part picked out of a bigger feature (Guadeloupe out of France)."""
-    if not C["LAND_BOX"]:
-        return land
-    box = C["LAND_BOX"]
-    if len(box) != 4 or not box[0] < box[2] or not box[1] < box[3]:
-        raise SystemExit("config: LAND_BOX must be [west, south, east, north] in degrees")
-    ring = shapely.segmentize(shapely.box(*box), 0.1)                # edges follow the curves they become in the map's projection
-    cut = gpd.GeoSeries([ring], crs=4326).to_crs(C["CRS"]).iloc[0]
-    return polys_only(shapely.intersection(land, shapely.make_valid(cut)))
 
 
 def plan_land_mask(C, create=False):
@@ -1252,54 +680,18 @@ def stage_land_mask(C, force):
     plan = plan_land_mask(C, create=True)
     if stage_is_current(C, "land_mask", "Land mask", plan, force):
         return
-    out, (dbg,) = plan.out, plan.others
-    info(f"Land mask from {Path(water_sources(C, 'LAND_SOURCE')[0]).name}")
-    crs = C["CRS"]
-    aoi = outer_border(C).buffer(C["LAND_CLIP_PAD_KM"] * 1000.0, join_style=2)
-    with step("Reading and dissolving the land polygons"):
-        land, n_src = read_source(C, "LAND_SOURCE", mask_cell(C), aoi.bounds, C["LAND_WHERE"], layer=C["LAND_SOURCE_LAYER"])
-        land = land_box(C, land)
-    with step("Clipping to the outermost border"):
-        clipped = [p for p in shapely.get_parts(polys_only(shapely.difference(land, aoi))) if not p.is_empty]
-        land = polys_only(shapely.intersection(land, aoi))
-    parts = [p for p in shapely.get_parts(land) if not p.is_empty]
-
-    min_island = C["LAND_MIN_ISLAND_KM2"] * 1e6
-    kept = [p for p in parts if p.area >= min_island]
-    dropped = [p for p in parts if p.area < min_island]
-
-    min_hole = C["LAND_FILL_HOLES_KM2"] * 1e6
-    filled = []
-    if min_hole > 0:
-        new = []
-        for p in kept:
-            keep_rings = []
-            for r in p.interiors:
-                h = Polygon(r)
-                if h.area >= min_hole:
-                    keep_rings.append(r)
-                else:
-                    filled.append(h)
-            new.append(Polygon(p.exterior, keep_rings))
-        kept = new
-
-    edited, added, removed = apply_edits(C, "LAND_EDITS", MultiPolygon(kept))
+    out, (dbg,), crs, outline = plan.out, plan.others, C["CRS"], land_outline(C)
+    info(f"Land mask from {outline.name}")
+    sizes = SimpleNamespace(min_island_km2=C["LAND_MIN_ISLAND_KM2"], fill_holes_km2=C["LAND_FILL_HOLES_KM2"], clip_pad_km=C["LAND_CLIP_PAD_KM"])
+    made = land_node.make(C, outline, outer_border(C), mask_cell(C), sizes)
+    edited, added, removed = apply_edits(C, "LAND_EDITS", MultiPolygon(made.kept))
     if not (added.is_empty and removed.is_empty):
-        kept = [p for p in shapely.get_parts(edited) if not p.is_empty]
-
+        made.kept = [p for p in shapely.get_parts(edited) if not p.is_empty]
     with step(f"Writing {out.name}"):
-        write_result(C, "land_mask", plan, kept)
-        write_layers(dbg, {"clipped_away": parts_gdf(clipped, crs), "dropped_islands": parts_gdf(dropped, crs),
-                           "filled_holes": parts_gdf(filled, crs), "edits_added": parts_gdf(shapely.get_parts(added), crs),
+        write_result(C, "land_mask", plan, made.kept)
+        write_layers(dbg, {**land_node.debug_layers(made, crs), "edits_added": parts_gdf(shapely.get_parts(added), crs),
                            "edits_removed": parts_gdf(shapely.get_parts(removed), crs)}, crs)
-    total = sum(p.area for p in kept) / 1e6
-    info(f"  {n_src:,} source features -> {len(kept):,} polygons, {total:,.0f} km2 of land"
-         + (f"; dropped {len(dropped):,} islands < {C['LAND_MIN_ISLAND_KM2']:g} km2" if dropped else "")
-         + (f"; filled {len(filled):,} holes < {C['LAND_FILL_HOLES_KM2']:g} km2" if filled else "")
-         + edits_note(added, removed))
-    if clipped:
-        info(f"  left out {len(clipped):,} pieces of land ({sum(p.area for p in clipped) / 1e6:,.0f} km2) more than "
-             f"{C['LAND_CLIP_PAD_KM']:g} km outside the outermost border (clipped_away layer in {dbg.name})")
+    land_node.tell(made, sizes, dbg.name, edits_note(added, removed))
     stage_done(C, "land_mask", plan)
 
 
@@ -1406,22 +798,13 @@ def dem_plan_path(C):
     return Path(C["INTERIM_FOLDER"]) / fetch.DEM_PLAN
 
 
-def dem_kind(C):
-    """(bare ground or surface, why)."""
-    if C["DEM_KIND"] != "automatic":
-        return C["DEM_KIND"], "DEM_KIND"
-    kind = dem_catalog.automatic_kind(C["SCALE"])
-    return kind, (f"automatic: {dem_catalog.CANOPY_M:g} m of trees would be {dem_catalog.CANOPY_M * dem_catalog.DEFAULT_EXAG * 1000.0 / C['SCALE']:.2f} mm "
-                  f"on the print at x {dem_catalog.DEFAULT_EXAG:g}")
-
-
 def plan_collect(C, create=False):
     need_border(C, "Collect source DEMs")
     masks = dem_masks(C)
     for p, stage in zip(masks, ("land_mask", "unmapped")):
         need_result(p, "Collect source DEMs", stage)
     own, made = border_input(C)
-    kind, _ = dem_kind(C)
+    kind, _ = heights_node.kind_of(C["DEM_KIND"], C["SCALE"])
     target = C["DEM_RES_M"] / dem_catalog.FINER
     params = {"DEM_KIND": C["DEM_KIND"], "kind": kind, "target_m": round(target, 3), "margin_m": round(C["DEM_RES_M"] * dem_catalog.MARGIN_CELLS, 3),
               "catalogue": dem_catalog.VERSION, "CRS_WKT": C["CRS_WKT"]}
@@ -1436,31 +819,12 @@ def stage_collect(C, force):
         return
     plan = plan_collect(C, create=True)
     if not stage_is_current(C, "dem_collect", "Collect source DEMs", plan, force):
-        kind, why = dem_kind(C)
-        target, margin = C["DEM_RES_M"] / dem_catalog.FINER, C["DEM_RES_M"] * dem_catalog.MARGIN_CELLS
-        info(f"Collect source DEMs: {kind} ({why}), cells of {target:g} m or less (half the DEM's {C['DEM_RES_M']:g} m)")
-        with step("Reading the land"):
-            parts = [g for p in dem_masks(C) for g in gpd.read_file(p).to_crs(C["CRS"]).geometry.values if g is not None]
-            within = outer_border(C).buffer(margin)
-
-        def points(spacing):
-            lon, lat = dem_catalog.area_points(parts, C["CRS"], spacing, margin, within)
-            if not len(lon):
-                raise SystemExit("Collect source DEMs: there is no land inside the outermost border")
-            return lon, lat
-        found = dem_catalog.plan(points, target, kind, info)
-        for w in found["warnings"]:
-            warn(w)
-        if not found["tiles"]:
-            raise SystemExit("Collect source DEMs: no source has heights for this map")
+        found = heights_node.find(C, dem_masks(C), outer_border(C), C["DEM_RES_M"], C["SCALE"], C["DEM_KIND"], "Collect source DEMs")
         tmp = plan.out.with_name(plan.out.name + ".part")
         dem_catalog.write_plan(tmp, found)
         put_result(C, "dem_collect", tmp, plan.out)
         stage_done(C, "dem_collect", plan)
-        for s in found["sources"]:
-            tiles = [t for t in found["tiles"] if t["source"] == s["name"]]
-            size = sum(t["size"] or 0 for t in tiles)
-            info(f"  {s['label']} ({s['cell_m']:g} m, {s['kind']}): {len(tiles):,} tiles, {fetch.size_text(size)}")
+        heights_node.tell(found)
     need_files(C, "Collect source DEMs", plan_folders(C))
 
 
@@ -1476,57 +840,6 @@ def plan_folders(C):
 
 # ---------------------------------------------------------------- stage 3: DEM
 DEM_VERSION = "dem-v4"
-CHUNK = 2048                       # cells per side of a processing window
-SAMPLES = 8                        # land cover far finer than the cell (twice this many source cells across it or more): points per side of a cell
-
-
-def dem_grid(C):
-    """(transform, width, height) of the output grid: cell edges on multiples of DEM_RES_M, covering the outermost border."""
-    res = float(C["DEM_RES_M"])
-    x0, y0, x1, y1 = outer_border(C).bounds
-    x0, y0 = math.floor(x0 / res) * res, math.floor(y0 / res) * res
-    x1, y1 = math.ceil(x1 / res) * res, math.ceil(y1 / res) * res
-    return from_origin(x0, y1, res, res), int(round((x1 - x0) / res)), int(round((y1 - y0) / res))
-
-
-class PerThread:
-    """Open files for in_threads: GDAL wants a handle for each thread. Closed at the end of the with block."""
-
-    def __init__(self, opener):
-        self.opener, self.mine, self.all = opener, threading.local(), []
-
-    def get(self):
-        if not hasattr(self.mine, "files"):
-            self.mine.files = self.opener()
-            self.all.append(self.mine.files)
-        return self.mine.files
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_):
-        for f in self.all:
-            f.close()
-
-
-def _windows(width, height, size=CHUNK):
-    for r in range(0, height, size):
-        for c in range(0, width, size):
-            yield Window(c, r, min(size, width - c), min(size, height - r))
-
-
-def _profile(transform, width, height, nodata, crs, dtype="float32"):
-    return dict(driver="GTiff", dtype=dtype, count=1, width=width, height=height, crs=crs, transform=transform,
-                nodata=nodata, tiled=True, blockxsize=512, blockysize=512, compress="deflate",
-                predictor=3 if dtype == "float32" else 2, BIGTIFF="IF_SAFER")
-
-
-def _mask_to_gdf(mask, transform, crs):
-    """True cells of a bool array -> dissolved polygons (one feature per connected area, with area_km2)."""
-    if not mask.any():
-        return parts_gdf([], crs)
-    geoms = [shapely.geometry.shape(g) for g, v in shapes(mask.astype(np.uint8), mask=mask, transform=transform, connectivity=8) if v]
-    return parts_gdf(list(shapely.get_parts(shapely.union_all(geoms))), crs)
 
 
 def dem_masks(C):
@@ -1595,231 +908,21 @@ def plan_dem(C, create=False):
         need_result(p, "DEM", stage)
     params = {k: C[k] for k in ("DEM_RES_M", "DEM_RESAMPLING", "DEM_FILL_MAX_DIST_KM", "DEM_FILL_SMOOTHING", "CRS_WKT", "NODATA")}
     if len(dem_sources(C)) > 1:                           # only then: one source gives the same result as before seams were blended
-        params["seams"] = (SEAM_CELLS, SEAM_MIN_SAMPLES)
+        params["seams"] = (dem_node.SEAM_CELLS, dem_node.SEAM_MIN_SAMPLES)
     folder = Path(C["INTERIM_FOLDER"])
     return Plan(stage_signature("dem", DEM_VERSION, params,       # the sources in priority order: that order matters too
                                 raster_files(C, dem_sources(C)) + own, masks + made),
                 folder / "dem.tif", [folder / "dem_mosaic.tif", folder / "dem_debug.gpkg"])
 
 
-SEAM_CELLS = 8                     # where one source gives way to the next, the two are blended over this many cells
-SEAM_MIN_SAMPLES = 100             # cells where both have data, at least, for a shift
-
-
-class _Nothing:
-    def __enter__(self):
-        return None
-
-    def __exit__(self, *_):
-        return False
-
-
-def source_shifts(pairs, n, names):
-    """Metres to add to each source so that it meets the first one: their vertical datums differ (NAVD88, EGM2008, ...). A source is compared
-    with the earlier one it shares the most cells with, which is itself shifted already. pairs: {(earlier, later): [arrays of earlier - later]}."""
-    shift = [0.0] * n
-    for k in range(1, n):
-        best = max(((j, np.concatenate(d)) for (j, o), d in pairs.items() if o == k and j < k), key=lambda jd: len(jd[1]), default=None)
-        if best is None or len(best[1]) < SEAM_MIN_SAMPLES:
-            info(f"  {names[k]}: shares too few cells with the sources before it to be compared; used as it is")
-            continue
-        j, d = best
-        shift[k] = shift[j] + float(np.median(d))
-        info(f"  {names[k]}: {shift[k]:+.1f} m to meet {names[0]} (median difference over {len(d):,} cells where "
-             f"{'both' if j == 0 else 'it and ' + names[j]} have data)")
-    return np.array(shift)
-
-
-def _dilate(m):
-    """Cells next to a True cell, the diagonals too, become True."""
-    out = m.copy()
-    out[1:, :] |= m[:-1, :]
-    out[:-1, :] |= m[1:, :]
-    grown = out.copy()
-    grown[:, 1:] |= out[:, :-1]
-    grown[:, :-1] |= out[:, 1:]
-    return grown
-
-
-def blend_seams(tmp, extra, out, owner_of, shift, transform, W, H, nd, rcrs):
-    """Shift every cell by its source's shift; then, near where a source gives way to a later one, fade from the later one's values (shifted
-    too) to its own over SEAM_CELLS cells, so there is no step."""
-    b = SEAM_CELLS
-    windows = list(_windows(W, H))
-    with rasterio.open(tmp) as src, rasterio.open(extra) as aux, rasterio.open(out, "w", **_profile(transform, W, H, float(nd), rcrs)) as dst:
-        for i, win in enumerate(windows, 1):
-            r0, c0 = max(0, win.row_off - b), max(0, win.col_off - b)
-            r1, c1 = min(H, win.row_off + win.height + b), min(W, win.col_off + win.width + b)
-            big = Window(c0, r0, c1 - c0, r1 - r0)
-            z = src.read(1, window=big)
-            won, under, below = aux.read(window=big)
-            ow, ob = owner_of[won.astype(np.uint8)], owner_of[below.astype(np.uint8)]
-            has, low = z != nd, under != nd
-            z[has] += shift[ow[has]]
-            under[low] += shift[ob[low]]
-            for j in np.unique(ow[has]):
-                lower = ow > j                             # cells where a later source won
-                if not lower.any():
-                    continue
-                dist = np.full(z.shape, b, np.int16)
-                grown = lower
-                for step in range(1, b):
-                    grown = _dilate(grown)
-                    dist[grown & (dist == b)] = step
-                near = (ow == j) & (dist < b) & low & (ob > j)
-                w = dist[near].astype(np.float32) / b
-                z[near] = w * z[near] + (1 - w) * under[near]
-            ir, ic = win.row_off - r0, win.col_off - c0
-            dst.write(z[ir:ir + win.height, ic:ic + win.width], 1, window=win)
-            chunk_progress(i, len(windows), "Blending the seams")
-
-
 def stage_dem(C, force):
     plan = plan_dem(C, create=True)
     if stage_is_current(C, "dem", "DEM", plan, force):
         return
-    out, (mosaic_path, dbg), masks = plan.out, plan.others, dem_masks(C)
-    crs, nd = C["CRS"], np.float32(C["NODATA"])
-    rcrs = C["RIO_CRS"]
-    transform, W, H = dem_grid(C)
-    res = float(C["DEM_RES_M"])
-    info(f"DEM: {W:,} x {H:,} cells at {res:g} m ({res * 1000.0 / C['SCALE']:.3f} mm on the print, {C['RES_FROM']}) "
-         f"from {len(dem_sources(C))} source(s)")
-
-    owners = []
-    layers = dem_layers(dem_sources(C), outer_border(C).bounds, rcrs, float(nd), info, lambda f: unpack(C, f),
-                        listed=lambda folder: listed(C, folder), owners=owners)
-    seams = len(set(owners)) > 1                          # several sources: each is shifted to meet the first, and blended in at the seams
-    owner_of = np.full(256, -1, np.int16)                 # source by layer number; 255 = no layer
-    owner_of[:len(owners)] = owners
-    pairs = {}                                            # {(owner that won, owner below): [samples of their difference]}
-    # ---- 1) mosaic: every source warped onto the grid; the first source with data wins per cell
-    windows = list(_windows(W, H))
-    counts = [0] * len(layers)
-    for name, p, _ in layers:
-        with rasterio.open(p) as s:
-            if s.crs is None:
-                raise SystemExit(f"{p} has no CRS")
-            if s.crs.is_projected and s.crs.linear_units in ("metre", "meter") and max(s.res) > res * 1.05:
-                warn(f"{name} has {max(s.res):g} m cells, coarser than the {res:g} m output: the print will be "
-                     f"no sharper than the source there")
-            detail(f"    {name}: EPSG {s.crs.to_epsg()}, {s.res[0]:g} m cells, nodata {s.nodata}")
-
-    opened = []
-
-    def warped(path):
-        s = rasterio.open(path)
-        opened.append(s)
-        return WarpedVRT(s, crs=rcrs, transform=transform, width=W, height=H,
-                         resampling=C["_RESAMPLING"], src_nodata=s.nodata if s.nodata is not None else nd, nodata=nd, dtype="float32",
-                         tolerance=0.001)                 # cells; GDAL's default (0.125) moves the terrain by metres, differently per window
-
-    readers = [PerThread(lambda p=p: warped(p)) for _, p, _ in layers]
-
-    def read(win):
-        """Heights, cells per layer and, with seams: the winning layer, and the value and layer of the next source below it."""
-        shape = (win.height, win.width)
-        z, used = np.full(shape, nd, dtype=np.float32), [0] * len(readers)
-        won, under, below, found = np.full(shape, 255, np.uint8), np.full(shape, nd, np.float32), np.full(shape, 255, np.uint8), {}
-        for k, r in enumerate(readers):
-            hole = (z == nd)
-            if not hole.any() and not seams:
-                break
-            a = r.get().read(1, window=win).astype(np.float32)
-            ok = (a != nd) & np.isfinite(a)
-            take = hole & ok
-            if seams:
-                both = ok & ~hole & (owner_of[won] != owners[k])
-                for j in np.unique(owner_of[won][both]):
-                    d = (z - a)[both & (owner_of[won] == j)]
-                    found.setdefault((int(j), owners[k]), []).append(d[np.linspace(0, len(d) - 1, min(len(d), 5000)).astype(int)])
-                new = both & (below == 255)
-                under[new], below[new] = a[new], k
-                won[take] = k
-            z[take] = a[take]
-            used[k] = int(take.sum())
-        return z, used, (won, under, below, found)
-
-    tmp = str(mosaic_path) + ".part.tif"
-    extra = str(mosaic_path) + ".seams.part.tif"           # winning layer, value below, its layer
-    try:
-        with rasterio.open(tmp, "w", **_profile(transform, W, H, float(nd), rcrs)) as dst, \
-                (rasterio.open(extra, "w", **{**_profile(transform, W, H, float(nd), rcrs), "count": 3}) if seams else _Nothing()) as aux:
-            for i, (win, (z, used, (won, under, below, found))) in enumerate(zip(windows, in_threads(read, windows)), 1):
-                counts = [a + b for a, b in zip(counts, used)]
-                dst.write(z, 1, window=win)
-                if seams:
-                    aux.write(np.stack([won.astype(np.float32), under, below.astype(np.float32)]), window=win)
-                    for key, d in found.items():
-                        pairs.setdefault(key, []).extend(d)
-                chunk_progress(i, len(windows), "Mosaicking")
-    finally:
-        for f in [v for r in readers for v in r.all] + opened:
-            f.close()
-    for (name, _, _), n in zip(layers, counts):
-        info(f"  {name}: {n:,} cells ({n * res * res / 1e6:,.0f} km2)")
-    if seams:
-        shift = source_shifts(pairs, max(owners) + 1, [str(Path(s).name) for s in dem_sources(C)])
-        blended = str(mosaic_path) + ".blended.part.tif"
-        blend_seams(tmp, extra, blended, owner_of, shift, transform, W, H, nd, rcrs)
-        os.remove(tmp)
-        os.remove(extra)
-        replace_file(blended, mosaic_path)
-    else:
-        replace_file(tmp, mosaic_path)
-
-    # ---- 2) clip to the outermost border, set everything that is not land to 0 m, then fill the holes that are left (all on land)
-    def cells_in(geoms):
-        """Cells with their centre inside, like the tiler. The same rule for the border and the masks: where land runs up to the
-        border, a looser border would leave a rim of 0 m cells that drags the filled terrain down."""
-        shps = [(g, 1) for g in geoms if not g.is_empty]
-        if not shps:
-            return np.zeros((H, W), dtype=bool)
-        return rasterize(shps, out_shape=(H, W), transform=transform, fill=0, dtype="uint8").astype(bool)
-
-    with step("Rasterizing the outermost border and the land masks"):
-        border = cells_in(shapely.get_parts(outer_border(C)))
-        land = cells_in([g for p in masks for g in shapely.get_parts(gpd.read_file(p).to_crs(crs).geometry.values)])
-    dist_px = max(1, int(math.ceil(C["DEM_FILL_MAX_DIST_KM"] * 1000.0 / res)))
-    halo = dist_px + int(C["DEM_FILL_SMOOTHING"]) + 2     # a filled cell only depends on cells this close: chunks match at their seams
-    filled_all = np.zeros((H, W), dtype=bool)
-    empty_all = np.zeros((H, W), dtype=bool)
-    tmp = str(out) + ".part.tif"
-    with rasterio.open(mosaic_path) as src, rasterio.open(tmp, "w", **_profile(transform, W, H, float(nd), rcrs)) as dst:
-        for i, win in enumerate(windows, 1):
-            r0, c0 = max(0, win.row_off - halo), max(0, win.col_off - halo)
-            r1, c1 = min(H, win.row_off + win.height + halo), min(W, win.col_off + win.width + halo)
-            big = src.read(1, window=Window(c0, r0, c1 - c0, r1 - r0))
-            in_border, on_land = border[r0:r1, c0:c1], land[r0:r1, c0:c1]
-            big[~in_border] = nd
-            big[in_border & ~on_land] = 0.0
-            ir, ic = win.row_off - r0, win.col_off - c0
-            inner = (slice(ir, ir + win.height), slice(ic, ic + win.width))
-            whole = (slice(win.row_off, win.row_off + win.height), slice(win.col_off, win.col_off + win.width))
-            z = big[inner].copy()
-            hole = (z == nd) & in_border[inner]
-            if hole.any():
-                valid = big != nd
-                if valid.any():
-                    f = fillnodata(big.copy(), mask=valid.astype(np.uint8), max_search_distance=dist_px,
-                                   smoothing_iterations=int(C["DEM_FILL_SMOOTHING"]))[inner]
-                    got = hole & (f != nd)
-                    z[got] = f[got]
-                    filled_all[whole] = got
-                empty_all[whole] = (z == nd) & in_border[inner]
-            dst.write(z, 1, window=win)
-            chunk_progress(i, len(windows), "Clipping and filling")
-    put_result(C, "dem", tmp, out)
-    n_f, n_e = int(filled_all.sum()), int(empty_all.sum())
-    info(f"  filled {n_f:,} empty cells ({n_f * res * res / 1e6:,.0f} km2) on land")
-
-    with step(f"Writing {dbg.name}"):
-        write_layers(dbg, {"filled": _mask_to_gdf(filled_all, transform, crs),
-                           "still_empty": _mask_to_gdf(empty_all, transform, crs)}, crs)
-    if n_e:
-        warn(f"{n_e:,} cells ({n_e * res * res / 1e6:,.0f} km2) of land are still empty: farther than "
-             f"DEM_FILL_MAX_DIST_KM from any data (see the still_empty layer in {dbg.name}); add a source that covers them "
-             f"or raise DEM_FILL_MAX_DIST_KM")
+    out, (mosaic_path, dbg) = plan.out, plan.others
+    how = SimpleNamespace(resampling=C["DEM_RESAMPLING"], fill_max_dist_km=C["DEM_FILL_MAX_DIST_KM"], fill_smoothing=C["DEM_FILL_SMOOTHING"])
+    dem_node.build(C, dem_sources(C), outer_border(C), dem_masks(C), float(C["DEM_RES_M"]), C["SCALE"], how, C["NODATA"], out, mosaic_path, dbg,
+              lambda tmp, path: put_result(C, "dem", tmp, path), C["RES_FROM"])
     stage_done(C, "dem", plan)
     if found := relief.suggest(out, C["SCALE"], bool(C["BUILD"].get("HEIGHTS_FROM_LOWEST_LAND")),
                                  C["BUILD"].get("HEIGHT_CURVE") or 1.0):
@@ -2159,68 +1262,6 @@ def cover_raster(C, pre, path, force):
     return out, transform
 
 
-def _read_cover(C, pre, layer, res, classes, transform, windows, out, found, several, doing="Reading land cover"):
-    """The share of the wanted classes of one group of tiles, into `out` (the higher where it has some already).
-    pre: the section's prefix, for the warning about coarse cells; None = no warning."""
-    src_path, keep = layer.path, layer.memory               # noqa: F841 (keeps the virtual raster alive)
-    files = PerThread(lambda: rasterio.open(src_path))
-    with rasterio.open(src_path) as src:
-        if src.crs is None:
-            raise SystemExit(f"{src_path} has no CRS")
-        if pre and src.crs.is_projected and src.crs.linear_units in ("metre", "meter") and max(src.res) > res * 1.05:
-            warn(f"{layer.label} has {max(src.res):g} m cells, coarser than {pre}_RES_M = {res:g}")
-        cell_m = (max(src.res) if src.crs.linear_units in ("metre", "meter") else None) if src.crs.is_projected else src.res[1] * 111_320
-        sampled = cell_m is not None and cell_m * 2 * SAMPLES <= res
-        cells = (1024 * res / max(src.res)) ** 2 if src.crs.is_projected else 1e8           # of the source in a window, about 10 bytes each
-    threads = THREADS if sampled else max(1, min(THREADS, int(2e9 / (10 * cells))))
-
-    def sample(win):
-        """Far finer source (10 m land cover in degrees near the pole: a window would be billions of cells): SAMPLES x SAMPLES
-        points per cell, nearest, through GDAL's warper, which reads the source in pieces of its own. No overviews: those of
-        WorldCover are by majority, which shrinks the rarer classes."""
-        src = files.get()
-        t = rasterio.windows.transform(win, transform) @ Affine.scale(1 / SAMPLES)
-        a = np.zeros((win.height * SAMPLES, win.width * SAMPLES), dtype=src.dtypes[0])
-        reproject(rasterio.band(src, 1), a, dst_transform=t, dst_crs=C["RIO_CRS"], resampling=Resampling.nearest,
-                  src_nodata=src.nodata, dst_nodata=src.nodata, init_dest_nodata=src.nodata is not None, num_threads=1)
-        hit = np.isin(a, classes)
-        if not hit.any():
-            return None, ()
-        part = hit.reshape(win.height, SAMPLES, win.width, SAMPLES).sum(axis=(1, 3), dtype=np.uint16).astype(np.float32) / SAMPLES ** 2
-        return part, [c for c in classes if (a == c).any()]
-
-    def read(win):
-        if sampled:
-            return sample(win)
-        src = files.get()
-        t = rasterio.windows.transform(win, transform)
-        b = rasterio.windows.bounds(win, transform)
-        sw = from_bounds(*transform_bounds(C["RIO_CRS"], src.crs, *b, densify_pts=51), src.transform)
-        m = 4 + math.ceil(res / max(src.res)) if src.crs.is_projected else 64      # source cells read around the window
-        c0, r0 = max(0, math.floor(sw.col_off) - m), max(0, math.floor(sw.row_off) - m)
-        c1 = min(src.width, math.ceil(sw.col_off + sw.width) + m)
-        r1 = min(src.height, math.ceil(sw.row_off + sw.height) + m)
-        if c1 <= c0 or r1 <= r0:
-            return None, ()                               # outside the source: no vegetation
-        sw = Window(c0, r0, c1 - c0, r1 - r0)
-        a = src.read(1, window=sw)
-        hit = np.isin(a, classes)
-        if not hit.any():
-            return None, ()
-        part = np.zeros((win.height, win.width), dtype=np.float32)
-        reproject(hit.astype(np.float32), part, src_transform=src.window_transform(sw), src_crs=src.crs, dst_transform=t,
-                  dst_crs=C["RIO_CRS"], resampling=Resampling.average, tolerance=0.001)
-        return part, np.unique(a[hit]).tolist()
-
-    with files:
-        for i, (win, (part, there)) in enumerate(zip(windows, in_threads(read, windows, threads)), 1):
-            chunk_progress(i, len(windows), doing + (f", {layer.label}" if several else ""))
-            found.update(there)
-            if part is not None:
-                rows, cols = slice(win.row_off, win.row_off + win.height), slice(win.col_off, win.col_off + win.width)
-                out[rows, cols] = np.maximum(out[rows, cols], part)
-
-
 def _cover_params(C, pre):
     return {k: C[f"{pre}_{k}"] for k in _COVER_KEYS[1:]} | {k[len(pre) + 1:]: v for k, v in _extra_sizes(C, pre.lower()).items()}
 
@@ -2447,22 +1488,12 @@ def water_sources(C, key="WATER_SOURCE", want=...):
     return [at_cell(C, key, p, want) for p in paths]
 
 
-CELL = "{cell}"                    # in a source path: the raster comes in several cell sizes (KEY_CELLS), one folder or file each
 
 
 def at_cell(C, key, path, want=...):
-    """A source path with {cell} in it, filled in with the coarsest of KEY_CELLS no coarser than `want` (m), or the finest there is.
-    want: ... = the cell the stages after the border trace masks on (mask_cell); None = the coarsest (the border's first look, or no border yet).
-    So a map only ever downloads the one size it needs."""
-    if CELL not in str(path):
-        return path
-    cells = C.get(f"{key}_CELLS")
-    if not isinstance(cells, list) or not cells or not all(isinstance(c, (int, float)) and not isinstance(c, bool) and c > 0 for c in cells):
-        raise SystemExit(f"config: {key} has {CELL} in it: set {key}_CELLS to the cell sizes it comes in, in m, e.g. [90, 30, 15]")
-    cells = sorted(set(cells), reverse=True)
-    want = mask_cell(C) if want is ... else want
-    pick = cells[0] if want is None else next((c for c in cells if c <= want * 1.001), cells[-1])
-    return str(path).replace(CELL, f"{pick:g}")
+    """A source path with {cell} filled in from KEY_CELLS (filled_in). want: ... = the cell the stages after the border trace masks on (mask_cell);
+    None = the coarsest (the border's first look, or no border yet)."""
+    return filled_in(path, C.get(f"{key}_CELLS"), mask_cell(C) if want is ... else want, key) if CELL in str(path) else path
 
 
 def plan_water(C, create=False):
@@ -2976,9 +2007,8 @@ def stage_status(C):
     text:   the same in words
     sig:    fingerprint of what the stage depends on; None if it can't be told yet
     after:  the stages whose results it reads (its `after`, and the unmapped land when a layer is drawn there too)."""
-    global _KNOWN_CONTENT
     out, stale = [], set()                                # stale: stages whose result may still change
-    _KNOWN_CONTENT = {}
+    prep_tools._KNOWN_CONTENT = {}
     try:
         for s in STAGES:
             edited, sig, after, by_hand = False, None, [x.label for x in STAGES if x.name in stale and x.name in stage_reads(C, s)], []
@@ -3018,12 +2048,11 @@ def stage_status(C):
             out.append({"stage": s.name, "state": state, "edited": edited, "text": text, "sig": sig, "by_hand": by_hand,
                         "after": list(stage_reads(C, s))})
     finally:
-        _KNOWN_CONTENT = None
+        prep_tools._KNOWN_CONTENT = None
     return out
 
 
 def main():
-    global VERBOSE, EVENTS, DOWNLOAD, DOWNLOADS_AT_ONCE
     utf8_output()
     ap = argparse.ArgumentParser(description="Rebuild the tiler's input layers from the raw source data.")
     ap.add_argument("config", help="the prep.toml of a project")
@@ -3040,12 +2069,12 @@ def main():
     a = ap.parse_args()
     if a.downloads_at_once < 1:
         ap.error("--downloads-at-once must be at least 1")
-    EVENTS, DOWNLOAD, DOWNLOADS_AT_ONCE = a.events, not a.status, a.downloads_at_once
+    prep_tools.EVENTS, prep_tools.DOWNLOAD, prep_tools.DOWNLOADS_AT_ONCE = a.events, not a.status, a.downloads_at_once
     changes = json.loads(a.settings)
     if changes and not a.status:
         raise SystemExit("--with only goes with --status: the stages use the settings in the files")
     C = load_config(Path(a.config).resolve(), **changes)
-    VERBOSE = C["VERBOSE"]
+    prep_tools.VERBOSE = C["VERBOSE"]
     names = [s.name for s in STAGES]
 
     def stages(text):
@@ -3059,19 +2088,19 @@ def main():
     if a.status:
         status = stage_status(C)
         event(event="status", stages=status)
-        if not EVENTS:
+        if not a.events:
             for s, r in zip(STAGES, status):
                 info(f"{s.label}: {r['text']}")
         return
     os.makedirs(C["INTERIM_FOLDER"], exist_ok=True)
     t0 = time.time()
-    if not EVENTS:                   # the app runs every stage by itself: it would say this nine times
+    if not a.events:                   # the app runs every stage by itself: it would say this nine times
         info(f"prep_inputs.py: {Path(a.config).name} -> {C['INTERIM_FOLDER']}")
 
     def tell_map():
         w, h = (v * 1000.0 / C["SCALE"] for v in map_extent_m(C["BORDER_PATH"], C["CRS"]))
         info(f"Map: {crs_label(C['CRS'])}, scale 1 : {C['SCALE']:,.0f} from {C['SCALE_FROM']}; outermost border {w:,.0f} x {h:,.0f} mm")
-    if C["STEP"] != 1 and (not EVENTS or "dem" in only):
+    if C["STEP"] != 1 and (not a.events or "dem" in only):
         warn(f"STEP = {C['STEP']} in {os.path.basename(C['BUILD_CONFIG'])}: this DEM is already at the mesh cell size, so set STEP = 1 "
              f"(otherwise the tiler averages it down another {C['STEP']}x)")
     for s in STAGES:                 # always in pipeline order; a changed upstream output makes the later stage rerun
@@ -3082,7 +2111,7 @@ def main():
             s.run(C, a.force)
         if s.name == "outer_border":                      # the border is there now: so is the scale
             set_scale(C)
-            if C["SCALE"] and (not EVENTS or "outer_border" in only):
+            if C["SCALE"] and (not a.events or "outer_border" in only):
                 tell_map()
     info(f"Done in {_fmt_dur(time.time() - t0)}.")
 

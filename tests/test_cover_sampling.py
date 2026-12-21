@@ -3,7 +3,7 @@ import numpy as np
 import rasterio
 from rasterio.transform import from_origin
 
-from tiler.core import prep_inputs
+from tiler.core import prep_inputs, prep_tools
 from tiler.core.dem_sources import Layer
 
 UTM = "EPSG:32631"
@@ -32,7 +32,7 @@ def test_fine_cover_is_sampled_with_the_same_shares(tmp_path, monkeypatch):
 
     sampled, found = shares()
     assert found == {10, 20}
-    monkeypatch.setattr(prep_inputs, "SAMPLES", 10_000)                            # never sampled: every cell read, as before
+    monkeypatch.setattr(prep_tools, "SAMPLES", 10_000)                            # never sampled: every cell read, as before
     whole, _ = shares()
     assert 0.1 < whole.mean() < 0.9
     assert abs(sampled.mean() - whole.mean()) < 0.01

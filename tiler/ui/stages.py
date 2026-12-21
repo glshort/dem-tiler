@@ -5,18 +5,7 @@ from typing import NamedTuple
 
 from tiler.core import cover_catalog, water_catalog
 from tiler.core.print_sizes import SIZES, is_set
-
-
-class Setting(NamedTuple):
-    key: str
-    label: str
-    kind: str                      # vector, vectors (one or a list), raster, rasters (a list), mask / masks (vectors or rasters), edits, text, layers, number, whole, classes, toggle (true / false) or one of CHOICES or RADIOS
-    help: str = ""
-    unit: str = ""
-    zero: str = ""                 # what 0 means, shown instead of it
-    default: float = 0.0           # what the stage uses when the setting is not in the file
-    maximum: float = 1e6
-    section: str = ""              # of project.toml, for a setting the tiler reads itself; empty = in prep.toml
+from tiler.core.settings import Setting
 
 
 class Stage(NamedTuple):
