@@ -10,6 +10,7 @@ from tiler.core.nodes.base import MENUS, REGISTRY
 WIDTH, HEAD, ROW, FOOT = 176.0, 25.0, 21.0, 22.0       # of a box
 REACH = 11.0                                           # how near to a socket or a noodle counts as on it, on screen
 GRID = 24
+FAINT = 0.22                                           # noodles that have nothing to do with the picked nodes
 COLOURS = {"outline": "#d9a441", "print": "#b58be0", "frame": "#4f9fe0", "mask": "#6dbb6d", "heights": "#c98a5e", "dataset.heights": "#45b8b0",
            "dataset.cover": "#45b8b0", "dataset.water": "#45b8b0", "layer": "#8fb04a", "grid": "#d07ba6", "connectors": "#a0a0a0", "holes": "#a0a0a0",
            "sheet": "#a0a0a0"}
@@ -155,7 +156,7 @@ class Noodle(QGraphicsItem):
         """link -> input `name` of node_id; none of them for one that isn't a link: on its way, or to the frame."""
         super().__init__()
         self.colour, self.link, self.node_id, self.name, self.thin, self.dashed = colour, link, node_id, name, thin, dashed
-        self.path, self.picked = QPainterPath(), False
+        self.path, self.picked, self.strength = QPainterPath(), False, 1.0      # strength: its opacity when nothing is picked
         self.setZValue(3 if link is None and not thin else 0)
 
     def set_ends(self, a, b):
@@ -305,7 +306,7 @@ class Canvas(QGraphicsView):
                     if (out := graph.out(link)) and split(link)[0] in self.nodes:
                         muted = self.nodes[i].muted or self.nodes[split(link)[0]].muted
                         noodle = Noodle(colour_of(out.type), link, i, name, dashed=muted)
-                        noodle.setOpacity(0.5 if muted else 1.0)
+                        noodle.strength = 0.5 if muted else 1.0
                         self.scene().addItem(noodle)
                         self.noodles.append(noodle)
         self.pick([i for i in self.picked if i in self.nodes], tell=False)
@@ -343,6 +344,8 @@ class Canvas(QGraphicsView):
             node.update()
         for n in self.noodles:
             n.picked = n is noodle
+            aside = self.picked and n.node_id not in self.picked and split(n.link)[0] not in self.picked
+            n.setOpacity(n.strength * (FAINT if aside else 1.0))
             n.update()
         for line, *_ in self.frame_lines:
             self.scene().removeItem(line)

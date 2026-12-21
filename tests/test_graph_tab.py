@@ -200,6 +200,22 @@ def test_noodles(tab):
     assert c.bubble.text() == "No node takes heights yet"
 
 
+def test_noodles_of_other_nodes_are_faint(tab):
+    c = tab.canvas
+
+    def strong():
+        return {(n.link, n.node_id) for n in c.noodles if n.opacity() == 1.0}
+    everything = {(n.link, n.node_id) for n in c.noodles}
+    c.pick(["print"])
+    assert strong() == {("print", "border")} < everything and all(n.opacity() > 0.1 for n in c.noodles)
+    c.pick(["print", "dem"])
+    assert strong() == {("print", "border"), ("heights_data", "dem"), ("land_mask", "dem")}
+    c.pick([])
+    assert strong() == everything
+    c.pick([], c.noodles[0])                                                            # a noodle alone: no node is picked
+    assert strong() == everything
+
+
 def key(k, modifiers=NONE):
     return QKeyEvent(QEvent.Type.KeyPress, k, modifiers)
 
