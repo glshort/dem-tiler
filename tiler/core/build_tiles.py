@@ -45,7 +45,7 @@ from typing import NamedTuple
 from tiler.core import common
 from tiler.core.common import KEYS, LAYOUT, crs_label, file_bytes_id, map_extent_m, utf8_output, vector_id
 from tiler.core import relief
-from tiler.core.config import IN_UNMAPPED, load_config
+from tiler.core.config import IN_UNMAPPED, UNMAPPED_CUT, load_config
 from tiler.core.layout import (BULLNOSE_ANGLE_DEG, bowtie_pockets, key_shapes, load_bowties, _rot_bounds, _rot_cs, _tpl_values, best_plate_angle, bullnose_levels, dual_zone_x,
                                grid_clip_box, load_mount_points, load_outline, mount_circles, template_bed_size, tile_areas, tower_box,
                                 unprinted_parts_mm2)
@@ -262,7 +262,7 @@ def progress_iter(items, label, name=None):
 
 # Colouring: every tile is ONE mesh. The object's default filament is the sea (BAMBU_SEA_FILAMENT). Everything above sea level is then
 # PAINTED per triangle (paint_color), each layer over the one before:
-#   stone (LAND_BASE_FILAMENT, every face above sea level, walls included) -> cropland -> all vegetation -> forest -> surface water -> glaciers -> unmapped land
+#   stone (LAND_BASE_FILAMENT, every face above sea level, walls included) -> the layers of cfg.PAINT, in that order -> unmapped land
 # (tiles only; never the layout templates or the dovetail keys). Faces that cross sea level are first cut exactly at sea level, so the
 # stone paint starts on the sea-level layer boundary. The land modifier box only sets the top surface pattern / wall order, not the colour.
 
@@ -314,17 +314,15 @@ class Job:
     tile_tags: dict = field(default_factory=dict)          # tile index -> file stem
     landmask_by_tile: dict = field(default_factory=dict)   # tile index -> land-mask polygons near that tile cell; a tile missing from it has no land
     unmapped_by_tile: dict = field(default_factory=dict)   # tile index -> unmapped land (e.g. Canada) clipped to the cell
-    glacier_by_tile: dict = field(default_factory=dict)    # the same for every paint mask
-    water_by_tile: dict = field(default_factory=dict)
-    allveg_by_tile: dict = field(default_factory=dict)
-    forest_by_tile: dict = field(default_factory=dict)
-    crops_by_tile: dict = field(default_factory=dict)
+    paint_by_tile: dict = field(default_factory=dict)      # key of a paint layer (cfg.PAINT) -> the same for its polygons
     mount_points: list = field(default_factory=list)       # shapely Points
     dovetail_pockets: dict = field(default_factory=dict)   # tile index -> list of pocket polygons
 
     def layers_of(self, *tiles):
         """The *_by_tile layers with only these tiles in them, for dataclasses.replace: by far the biggest part of a job."""
-        return {n: {i: g for i, g in getattr(self, n).items() if i in tiles} for n in self.__dataclass_fields__ if n.endswith("_by_tile")}
+        pick = lambda layer: {i: g for i, g in layer.items() if i in tiles}
+        return {"landmask_by_tile": pick(self.landmask_by_tile), "unmapped_by_tile": pick(self.unmapped_by_tile),
+                "paint_by_tile": {key: pick(layer) for key, layer in self.paint_by_tile.items()}}
 
 
 # ---------------------------------------------------------------- helpers
@@ -1869,8 +1867,8 @@ def _boundary_dist_fn(poly):
 
 # ---------------------------------------------------------------- painting (polygon masks)
 # First every face that crosses sea level is cut exactly at SEA_Z, and every face above sea level (walls and steep faces included) gets
-# LAND_BASE_FILAMENT (stone) as its base colour. Paint layers are then polygons in the final tile frame: all vegetation, forest, surface
-# water, glaciers (later wins), on upward-facing land only. Every vertex gets one signed-distance "field" per polygon (<= 0 inside). Triangles with an edge longer than PAINT_SPLIT_MIN_EDGE_MM
+# LAND_BASE_FILAMENT (stone) as its base colour. Paint layers are then polygons in the final tile frame, in the order of
+# cfg.PAINT (later wins), on upward-facing land only. Every vertex gets one signed-distance "field" per polygon (<= 0 inside). Triangles with an edge longer than PAINT_SPLIT_MIN_EDGE_MM
 # (big flat blocks) are cut exactly along each field's zero contour (new vertices on the existing surface: the shape does not change, the
 # mesh stays watertight); small terrain triangles are not cut. Then every triangle is painted as a TriangleSelector subdivision tree
 # (paint_trees): where a polygon outline crosses it, it is split 4 ways (paint only, no new geometry) down to PAINT_LEAF_MM, and each leaf
@@ -2224,21 +2222,20 @@ def paint_walls(cfg, P, F, walls, up, layers, unmapped, sea=None):
 
 
 def unmapped_paint(cfg, unmapped, layers):
-    """Where the unmapped colour goes: the unmapped land less the layers drawn there too (<p>_IN_UNMAPPED), which then show as on mapped land.
-    layers: {prefix of config.IN_UNMAPPED: polygon or None}. With none of them switched on: `unmapped` as it is."""
-    on = [g for p, g in layers.items() if getattr(cfg, f"{p}_IN_UNMAPPED") and g is not None and not g.is_empty]
+    """Where the unmapped colour goes: the unmapped land less the layers drawn there too (PaintLayer.in_unmapped), which then show as on mapped land.
+    layers: {key of a paint layer: polygon or None}. With none of them drawn there: `unmapped` as it is."""
+    on = [g for la in cfg.PAINT if la.in_unmapped and (g := layers.get(la.key)) is not None and not g.is_empty]
     if unmapped is None or unmapped.is_empty or not on:
         return unmapped
     left = polys_only(unmapped.difference(shapely.union_all(on)))
     return None if left.is_empty else left
 
 
-def paint_tile(cfg, mesh, allveg_final=None, forest_final=None, water_final=None, glacier_final=None, unmapped_final=None, crops_final=None,
-               sea_final=None):
+def paint_tile(cfg, mesh, layers, unmapped=None, sea=None):
     """Cut the tile's big triangles along the paint outlines, then paint every triangle as a subdivision tree (paint_trees).
-    Returns (mesh, paint, note): paint = paint_color string per face of the returned mesh ('' = unpainted: sea). Order: stone on every
-    face above sea level (faces crossing sea level are first cut exactly at SEA_Z), then cropland, then all vegetation, then forest, then surface water
-    (lakes, rivers), then glaciers, then unmapped land (unmapped_final, e.g. Canada) on top of everything: every face above sea level
+    layers: {key of a paint layer: its polygon in the frame of the mesh}. Returns (mesh, paint, note): paint = paint_color string per face of the
+    returned mesh ('' = unpainted: sea). Order: stone on every face above sea level (faces crossing sea level are first cut exactly at SEA_Z), then
+    the layers in the order of cfg.PAINT, then unmapped land (e.g. Canada) on top of everything: every face above sea level
     inside it, slopes and cliffs included, is painted UNMAPPED_FILAMENT, so only the colour changes at the border, not the terrain."""
     P = np.asarray(mesh.vertices, dtype=np.float64)
     F = np.asarray(mesh.faces, dtype=np.int64)
@@ -2246,35 +2243,32 @@ def paint_tile(cfg, mesh, allveg_final=None, forest_final=None, water_final=None
     # 1) cut every face that crosses sea level exactly at SEA_Z (seam walls, bullnose, cliffs), so the stone starts on the layer boundary
     P, _, F = _split_by_field(cfg, P, (P[:, 2] - cfg.SEA_Z)[:, None], F, 0, 0.0, land_only=False)
     n_sea_cut = len(F) - n_in
-    extra = [g for g in (allveg_final, forest_final, water_final, glacier_final, unmapped_final, crops_final) if g is not None and not g.is_empty]
+    painted = [(la, g) for la in cfg.PAINT if (g := layers.get(la.key)) is not None and not g.is_empty]
+    outlines = [(la.cut, g) for la, g in painted] + ([(UNMAPPED_CUT, unmapped)] if unmapped is not None and not unmapped.is_empty else [])
     Fld = np.zeros((len(P), 0))
-    for g in extra:                                      # cut big triangles along every paint outline
+    for _, g in sorted(outlines, key=lambda o: o[0]):    # cut big triangles along every paint outline
         shapely.prepare(g)
         Fld = np.column_stack([Fld, _polygon_field(P, F, g, cfg.PAINT_SPLIT_MIN_EDGE_MM)])
     n0 = len(F)
     for col in range(Fld.shape[1]):
         P, Fld, F = _split_by_field(cfg, P, Fld, F, col, cfg.PAINT_SPLIT_MIN_EDGE_MM)
     if cfg.WALL_COLOR_DEPTH_MM > 0:
-        P, F = _cut_walls(cfg, P, F, sea_final)
+        P, F = _cut_walls(cfg, P, F, sea)
     out = trimesh.Trimesh(vertices=P, faces=F, process=False)
     elig = _upward_land(cfg, P, F)
     zf = P[:, 2][F]                                      # z only: (faces x 3), not (faces x 3 x 3)
     stone = (zf.min(axis=1) >= cfg.SEA_Z - 2 * PAINT_SNAP_MM) & (zf.max(axis=1) > cfg.SEA_Z + STONE_MIN_ABOVE_SEA_MM)
     base = np.where(stone, cfg.LAND_BASE_FILAMENT, 0).astype(np.int32)
     del zf
-    crops = [(crops_final, cfg.CROPS_FILAMENT)] if crops_final is not None else []
-    layers = [*((g, s, elig) for g, s in crops), (allveg_final, cfg.ALL_VEG_FILAMENT, elig), (forest_final, cfg.FOREST_FILAMENT, elig),   # later wins:
-              (water_final, cfg.SURFACE_WATER_FILAMENT, elig), (glacier_final, cfg.GLACIER_FILAMENT, elig),     # crops < veg < forest < water < ice
-              (unmapped_final, cfg.UNMAPPED_FILAMENT, stone)]                                                # < unmapped (every land face)
-    codes, n_trees, n_leaves = paint_trees(cfg, P, F, layers, base)
+    eligible = [(g, la.filament, elig) for la, g in painted]
+    if unmapped is not None:
+        eligible.append((unmapped, cfg.UNMAPPED_FILAMENT, stone))                      # every land face
+    codes, n_trees, n_leaves = paint_trees(cfg, P, F, eligible, base)
     n_wall = 0
     if cfg.WALL_COLOR_DEPTH_MM > 0:
         walls = _wall_faces(P, F, stone, elig)
         if walls.any():
-            wc, wt, wl = paint_walls(cfg, P, F, walls, elig,
-                                     [*crops, (allveg_final, cfg.ALL_VEG_FILAMENT), (forest_final, cfg.FOREST_FILAMENT),
-                                      (water_final, cfg.SURFACE_WATER_FILAMENT), (glacier_final, cfg.GLACIER_FILAMENT)],
-                                     (unmapped_final, cfg.UNMAPPED_FILAMENT), sea_final)
+            wc, wt, wl = paint_walls(cfg, P, F, walls, elig, [(g, la.filament) for la, g in painted], (unmapped, cfg.UNMAPPED_FILAMENT), sea)
             codes[walls] = wc
             n_wall = int(walls.sum())
     note = (f" [paint: {n_sea_cut:+,} triangles from the sea-level cut, {len(F) - n0:+,} from outline cuts, "
@@ -2479,18 +2473,14 @@ def _process_tile(cfg, job, idx):
         details.append(f"{n_flattened:,} near-zero DEM cells (0 < z <= {cfg.SEA_THRESHOLD_M:g} m) flattened to sea")
     paint = None
     if cfg.OUTPUT_FORMAT == "3mf" and has_land(cfg, clean_tile.vertices):
-        def _fin(by_tile, path):                     # paint polygons -> the same final frame as clean_tile
-            g = by_tile.get(idx) if path else None
+        def _fin(g):                                 # paint polygons -> the same final frame as clean_tile
             if g is None or g.is_empty:
                 return None
             return translate(to_final(to_local_mm(cfg, g, minx, miny), rot, shift), xoff=-lo[0], yoff=-lo[1])
-        av_fin, fo_fin = _fin(job.allveg_by_tile, cfg.ALL_VEG_PATH), _fin(job.forest_by_tile, cfg.FOREST_PATH)
-        w_fin, g_fin = _fin(job.water_by_tile, cfg.SURFACE_WATER_PATH), _fin(job.glacier_by_tile, cfg.SURFACE_ICE_PATH)
-        u_fin, c_fin = _fin(job.unmapped_by_tile, cfg.UNMAPPED_PATH), _fin(job.crops_by_tile, cfg.CROPS_PATH)
-        u_fin = unmapped_paint(cfg, u_fin, {"ALL_VEG": av_fin, "CROPS": c_fin, "FOREST": fo_fin, "WATER": w_fin, "ICE": g_fin})
-        s_fin = _fin({idx: sea}, True) if sea is not None else None    # coast walls face this: painted down to the sea
+        layers = {la.key: _fin(job.paint_by_tile.get(la.key, {}).get(idx)) for la in cfg.PAINT}
+        unmapped = unmapped_paint(cfg, _fin(job.unmapped_by_tile.get(idx)), layers)
         at("Painting")
-        clean_tile, paint, paint_note = paint_tile(cfg, clean_tile, av_fin, fo_fin, w_fin, g_fin, u_fin, c_fin, s_fin)
+        clean_tile, paint, paint_note = paint_tile(cfg, clean_tile, layers, unmapped, _fin(sea))      # sea: coast walls face it, so they are painted down to it
         details.append(_bare(paint_note))
     watertight = bool(clean_tile.is_watertight)
     at("Writing file")
@@ -2565,7 +2555,7 @@ def input_files(cfg):
     vectors = ["GRID_PATH", "BORDER_PATH", "MOUNT_POINTS_PATH", "SURFACE_ICE_PATH", "SURFACE_WATER_PATH", "LAND_MASK_PATH", "UNMAPPED_PATH",
                "ALL_VEG_PATH", "FOREST_PATH"] + [k for k in ("CROPS_PATH", "BOWTIES_PATH") if getattr(cfg, k)]   # in the signature only when used
     files = {key: getattr(cfg, key) for key in ["DEM_PATH"] + vectors}
-    for key, path in files.items():
+    for key, path in [*files.items(), *((la.name, la.path) for la in cfg.PAINT)]:
         if path and not os.path.exists(path):
             raise SystemExit(f"{key} not found: {path}")
     return files
@@ -2601,6 +2591,8 @@ def tile_signature(cfg):
         parts += ("height-curve-v1", cfg.HEIGHT_CURVE)
     if on := [p for p, path in IN_UNMAPPED.items() if getattr(cfg, f"{p}_IN_UNMAPPED") and getattr(cfg, path) and cfg.UNMAPPED_PATH]:
         parts += ("in-unmapped-v1", tuple(on))             # only then: tiles with the unmapped colour over everything keep their signature
+    if cfg.PAINT_ORDERED:                                  # a graph: which layers there are, and their order. Those of a project file are in the parts above
+        parts += ("paint-order-v1", tuple((vector_id(la.path), la.filament, la.min_width_mm, bool(la.in_unmapped and cfg.UNMAPPED_PATH)) for la in cfg.PAINT))
     if cfg.CROPS_PATH:                                     # only then: tiles without cropland keep their signature
         parts += ("crops-paint-v1", cfg.CROPS_FILAMENT)
     if _edge_grows_past_cells(cfg):                        # only then do the tiles differ from those of earlier versions
@@ -3049,7 +3041,7 @@ def build(cfg, rebuild=False, tiles=None):
     global _VERBOSE
     _VERBOSE = cfg.VERBOSE
     _SEEN_WARN.clear()
-    if (cfg.SURFACE_ICE_PATH or cfg.SURFACE_WATER_PATH or cfg.ALL_VEG_PATH or cfg.FOREST_PATH or cfg.CROPS_PATH or cfg.UNMAPPED_PATH) and cfg.OUTPUT_FORMAT != "3mf":
+    if (cfg.PAINT or cfg.UNMAPPED_PATH) and cfg.OUTPUT_FORMAT != "3mf":
         info("config: note - painting only exists in 3MF output; OUTPUT_FORMAT = 'stl' ignores every paint mask.")
     t_run = time.time()
     job = load_grid(cfg)
@@ -3154,61 +3146,19 @@ def build(cfg, rebuild=False, tiles=None):
             del _lm, _lmu
     del _unm
 
-    job.glacier_by_tile = {}
-    if cfg.SURFACE_ICE_PATH and cfg.OUTPUT_FORMAT == "3mf":
-        if not os.path.exists(cfg.SURFACE_ICE_PATH):
-            raise SystemExit(f"SURFACE_ICE_PATH not found: {cfg.SURFACE_ICE_PATH} (delete the key in the config to build without glacier painting)")
-        with step(f"Loading glaciers ({os.path.basename(cfg.SURFACE_ICE_PATH)})"):
-            _gl = gpd.read_file(cfg.SURFACE_ICE_PATH).to_crs(cfg.CRS)
-            _gl = _gl[_gl.geometry.notna() & ~_gl.geometry.is_empty]
-            _glu = shapely.union_all(shapely.make_valid(_gl.geometry.values)).intersection(clip_box)    # make_valid: survey shapefiles often have bad rings
-            if cfg.SIMPLIFY_MM > 0:
-                _glu = _glu.simplify(cfg.SIMPLIFY_MM * cfg.MM_TO_M, preserve_topology=True)
-            shapely.prepare(_glu)
-            for _i, _cell in job.grid.geometry.items():
-                if _cell is not None and not _cell.is_empty and _glu.intersects(_cell):
-                    _part = polys_only(_glu.intersection(_cell))
-                    if _part is not None and not _part.is_empty:
-                        job.glacier_by_tile[_i] = _part
-            detail(f"  glaciers: {len(_gl):,} glacier polygons from {os.path.basename(cfg.SURFACE_ICE_PATH)}; {len(job.glacier_by_tile)} of {len(job.grid)} tiles "
-                  f"touch glaciers; painted white (filament slot {cfg.GLACIER_FILAMENT})")
-            del _gl, _glu
-
-    job.water_by_tile = {}
-    if cfg.SURFACE_WATER_PATH and cfg.OUTPUT_FORMAT == "3mf":
-        if not os.path.exists(cfg.SURFACE_WATER_PATH):
-            raise SystemExit(f"SURFACE_WATER_PATH not found: {cfg.SURFACE_WATER_PATH} (delete the key in the config to build without water painting)")
-        with step(f"Loading surface water ({os.path.basename(cfg.SURFACE_WATER_PATH)})"):
-            _wt = gpd.read_file(cfg.SURFACE_WATER_PATH).to_crs(cfg.CRS)
-            _wt = _wt[_wt.geometry.notna() & ~_wt.geometry.is_empty]
-            _wtu = polys_only(shapely.union_all(shapely.make_valid(_wt.geometry.values)).intersection(clip_box))
-            if cfg.SIMPLIFY_MM > 0:
-                _wtu = _wtu.simplify(cfg.SIMPLIFY_MM * cfg.MM_TO_M, preserve_topology=True)
-            if cfg.SURFACE_WATER_MIN_WIDTH_MM > 0:            # widen only the parts narrower than this (rivers); wide lakes keep their outline
-                _r = cfg.SURFACE_WATER_MIN_WIDTH_MM / 2.0 * cfg.MM_TO_M
-                _narrow = _wtu.difference(_wtu.buffer(-_r).buffer(_r))
-                _wtu = polys_only(_wtu.union(_narrow.buffer(_r)))
-                detail(f"  surface water: parts narrower than {cfg.SURFACE_WATER_MIN_WIDTH_MM:g} mm widened to it")
-            shapely.prepare(_wtu)
-            for _i, _cell in job.grid.geometry.items():
-                if _cell is not None and not _cell.is_empty and _wtu.intersects(_cell):
-                    _part = polys_only(_wtu.intersection(_cell))
-                    if _part is not None and not _part.is_empty:
-                        job.water_by_tile[_i] = _part
-            detail(f"  surface water: {len(_wt):,} polygons from {os.path.basename(cfg.SURFACE_WATER_PATH)}; {len(job.water_by_tile)} of {len(job.grid)} tiles "
-                  f"touch water; painted filament slot {cfg.SURFACE_WATER_FILAMENT}, under the glaciers")
-            del _wt, _wtu
-
-    def load_paint_mask(path, key, what, slot, order):
-        """Paint-mask polygons, reprojected, repaired, clipped and simplified once, then clipped to every tile cell."""
-        if not os.path.exists(path):
-            raise SystemExit(f"{key} not found: {path} (delete the key in the config to build without it)")
-        with step(f"Loading {what.lower()} ({os.path.basename(path)})"):
-            gdf = gpd.read_file(path).to_crs(cfg.CRS)
+    def load_paint_mask(la, place):
+        """The polygons of a paint layer, reprojected, repaired, clipped and simplified once, then clipped to every tile cell."""
+        with step(f"Loading {la.name.lower()} ({os.path.basename(la.path)})"):
+            gdf = gpd.read_file(la.path).to_crs(cfg.CRS)
             gdf = gdf[gdf.geometry.notna() & ~gdf.geometry.is_empty]
-            u = polys_only(shapely.union_all(shapely.make_valid(gdf.geometry.values)).intersection(clip_box))
+            u = polys_only(shapely.union_all(shapely.make_valid(gdf.geometry.values)).intersection(clip_box))      # make_valid: survey shapefiles often have bad rings
             if cfg.SIMPLIFY_MM > 0:
                 u = u.simplify(cfg.SIMPLIFY_MM * cfg.MM_TO_M, preserve_topology=True)
+            if la.min_width_mm > 0:                           # widen only the parts narrower than this (rivers); wide lakes keep their outline
+                r = la.min_width_mm / 2.0 * cfg.MM_TO_M
+                narrow = u.difference(u.buffer(-r).buffer(r))
+                u = polys_only(u.union(narrow.buffer(r)))
+                detail(f"  {la.name.lower()}: parts narrower than {la.min_width_mm:g} mm widened to it")
             shapely.prepare(u)
             out = {}
             for i, cell in job.grid.geometry.items():
@@ -3216,19 +3166,11 @@ def build(cfg, rebuild=False, tiles=None):
                     part = polys_only(u.intersection(cell))
                     if not part.is_empty:
                         out[i] = part
-            detail(f"  {what.lower()}: {len(gdf):,} polygons from {os.path.basename(path)}; {len(out)} of {len(job.grid)} tiles touch it; "
-                  f"painted filament slot {slot}, {order}")
+            detail(f"  {la.name.lower()}: {len(gdf):,} polygons from {os.path.basename(la.path)}; {len(out)} of {len(job.grid)} tiles touch it; "
+                   f"painted filament slot {la.filament}, {place} of {len(cfg.PAINT)}, later over earlier")
             return out
 
-    job.allveg_by_tile = {}
-    if cfg.ALL_VEG_PATH and cfg.OUTPUT_FORMAT == "3mf":
-        job.allveg_by_tile = load_paint_mask(cfg.ALL_VEG_PATH, "ALL_VEG_PATH", "All vegetation", cfg.ALL_VEG_FILAMENT, "over cropland, under forest, water and ice")
-    job.crops_by_tile = {}
-    if cfg.CROPS_PATH and cfg.OUTPUT_FORMAT == "3mf":
-        job.crops_by_tile = load_paint_mask(cfg.CROPS_PATH, "CROPS_PATH", "Cropland", cfg.CROPS_FILAMENT, "under all vegetation, forest, water and ice")
-    job.forest_by_tile = {}
-    if cfg.FOREST_PATH and cfg.OUTPUT_FORMAT == "3mf":
-        job.forest_by_tile = load_paint_mask(cfg.FOREST_PATH, "FOREST_PATH", "Forest", cfg.FOREST_FILAMENT, "over all vegetation, under water and ice")
+    job.paint_by_tile = {la.key: load_paint_mask(la, n) for n, la in enumerate(cfg.PAINT, 1)} if cfg.OUTPUT_FORMAT == "3mf" else {}
     gc.collect()
     # ---- minimum bounding rectangles (as built: borders cut to the tile grid), for fitting a backer board ----
     with step("Measuring backer board"):

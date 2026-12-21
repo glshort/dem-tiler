@@ -247,7 +247,7 @@ def test_cropland(tmp_path):
     v = np.arange((n + 1) ** 2).reshape(n + 1, n + 1)[:-1, :-1].ravel()
     faces = np.concatenate([np.stack([v, v + 1, v + n + 2], 1), np.stack([v, v + n + 2, v + n + 1], 1)])
     mesh = build_tiles.trimesh.Trimesh(np.column_stack([xy, np.full(len(xy), z)]), faces, process=False)
-    cut, codes, _ = build_tiles.paint_tile(c, mesh, allveg_final=box(-1, -1, 5, 11), forest_final=box(-1, -1, 2.5, 11), crops_final=box(-1, -1, 11, 11))
+    cut, codes, _ = build_tiles.paint_tile(c, mesh, {"ALL_VEG": box(-1, -1, 5, 11), "FOREST": box(-1, -1, 2.5, 11), "CROPS": box(-1, -1, 11, 11)})
     seen, whole = {}, {build_tiles.paint_code(s) for s in range(1, 19)}
     for x, code in zip(np.asarray(cut.vertices)[np.asarray(cut.faces)].mean(axis=1)[:, 0], codes):
         if code in whole:                                                 # faces an outline crosses are painted as trees
@@ -262,7 +262,7 @@ def test_coast_walls_coloured_down_to_the_sea(tmp_path):
     c = load_config(cfg)
     lo, hi = c.SEA_Z, c.SEA_Z + 5.0                                       # a block of land 10 x 10 mm, 5 mm above the sea
     mesh = build_tiles.trimesh.creation.box(bounds=[[0, 0, lo], [10, 10, hi]])
-    cut, codes, _ = build_tiles.paint_tile(c, mesh, forest_final=box(-50, -50, 60, 60), sea_final=box(10, -1, 12, 11))   # sea to the east
+    cut, codes, _ = build_tiles.paint_tile(c, mesh, {"FOREST": box(-50, -50, 60, 60)}, sea=box(10, -1, 12, 11))   # sea to the east
     tri = np.asarray(cut.vertices)[np.asarray(cut.faces)]
     centres, forest, stone = tri.mean(axis=1), build_tiles.paint_code(c.FOREST_FILAMENT), build_tiles.paint_code(c.LAND_BASE_FILAMENT)
     east, west = [[i for i, (x, _, _) in enumerate(centres) if side(x)] for side in (lambda x: x > 9.999, lambda x: x < 1e-3)]
@@ -282,7 +282,7 @@ def test_tall_walls_are_cut_not_painted_as_deep_trees(tmp_path):
     c = load_config(cfg)
     lo, hi = c.SEA_Z, c.SEA_Z + 8.0
     mesh = build_tiles.trimesh.creation.box(bounds=[[0, 0, lo], [0.27, 10, hi]])
-    cut, codes, note = build_tiles.paint_tile(c, mesh, forest_final=box(-50, -50, 60, 60), sea_final=box(5, -1, 6, 11))   # no sea at the walls
+    cut, codes, note = build_tiles.paint_tile(c, mesh, {"FOREST": box(-50, -50, 60, 60)}, sea=box(5, -1, 6, 11))   # no sea at the walls
     whole = {build_tiles.paint_code(s) for s in range(1, 19)} | {""}
     assert set(codes) <= whole, note                                      # no trees anywhere
 

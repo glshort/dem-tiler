@@ -3,6 +3,7 @@
 Config is read-only and is passed to every function (and sent to every worker process) that needs a setting: cfg.BASE_MM etc.
 Attribute names are the keys of the TOML file. configs/defaults.toml explains what each one does."""
 from pathlib import Path
+from typing import NamedTuple
 try:
     import tomllib
 except ModuleNotFoundError:        # Python < 3.11: pip install tomli
@@ -42,6 +43,26 @@ OPTIONAL_KEYS = (                  # may be omitted in the file -> None (or the 
 )
 SLICERS = {"bambu": "Bambu Studio", "prusa": "PrusaSlicer"}       # SLICER; omitted = bambu
 IN_UNMAPPED = {"ALL_VEG": "ALL_VEG_PATH", "CROPS": "CROPS_PATH", "FOREST": "FOREST_PATH", "WATER": "SURFACE_WATER_PATH", "ICE": "SURFACE_ICE_PATH"}  # <p>_IN_UNMAPPED: the layer of that path is drawn on unmapped land too
+
+
+class PaintLayer(NamedTuple):
+    """One layer of colour on the land. Config.PAINT has them in the order they are painted in: later ones win."""
+    key: str                       # its own name: the prefix in a project file, the node in a graph
+    path: str                      # its polygons
+    filament: int
+    name: str
+    in_unmapped: bool = False      # drawn on unmapped land too, instead of the unmapped colour
+    min_width_mm: float = 0.0      # narrower parts are widened to this
+    material: int = 0              # number in tile_preview.MATERIALS
+    cut: int = 0                   # place among the outlines that big triangles are cut along. It doesn't show; the same whatever the order of the colours
+
+
+# the layers of a project file, in their fixed order: key, path, filament, name, material, cut
+_PROJECT_LAYERS = (
+    ("CROPS", "CROPS_PATH", "CROPS_FILAMENT", "Cropland", 3, 6), ("ALL_VEG", "ALL_VEG_PATH", "ALL_VEG_FILAMENT", "All vegetation", 4, 1),
+    ("FOREST", "FOREST_PATH", "FOREST_FILAMENT", "Forest", 5, 2), ("WATER", "SURFACE_WATER_PATH", "SURFACE_WATER_FILAMENT", "Surface water", 6, 3),
+    ("ICE", "SURFACE_ICE_PATH", "SURFACE_ICE_FILAMENT", "Glaciers", 7, 4))
+UNMAPPED_CUT = 5                   # the same for unmapped land
 CURVE_RANGE = (0.2, 2.0)          # HEIGHT_CURVE
 PATH_KEYS = (                    # relative paths are resolved against the config file's folder
     "DEM_PATH", "GRID_PATH", "BORDER_PATH", "OVERHANG_PATH", "OUTPUT_FOLDER", "BAMBU_TEMPLATE_3MF",
@@ -88,7 +109,8 @@ class Config:
     """Read-only settings. Besides the keys of the TOML file it has these derived values:
     CONFIG_PATH; SCALE_FROM_SIZE (SCALE was worked out from PRINT_SIZE_MM); MM_TO_M (model mm -> projected metres);
     TARGET_CELL_M (mesh cell the print size and nozzle call for); SEA_Z (model height of sea level);
-    BELOW_SEA_LAYER_PROFILE [(z, layer height), ...]; GLACIER_FILAMENT; PAINT_SLOTS (filament slots painting may use);
+    BELOW_SEA_LAYER_PROFILE [(z, layer height), ...]; GLACIER_FILAMENT; PAINT (PaintLayers, in order; the unmapped colour goes over them);
+    PAINT_ORDERED (that order was picked: a graph); PAINT_SLOTS (filament slots painting may use);
     IGNORED_KEYS (UNUSED_KEYS found in the file)."""
 
     def __init__(self, values):
@@ -245,6 +267,12 @@ def load_config(path, **instead):
     path = Path(path).resolve()
     v = read_toml(path)
     v.update(instead)
+    return make_config(v, path)
+
+
+def make_config(v, path):
+    """Config of these values (every key there, None = left out). path: the file they come from. PAINT among them = the layers and their order,
+    instead of those of the ..._PATH settings."""
     v["CONFIG_PATH"] = path
     v["IGNORED_KEYS"] = [k for k in UNUSED_KEYS if v[k] is not None]
 
@@ -274,9 +302,10 @@ def load_config(path, **instead):
     v["SEA_Z"] = v["BASE_MM"]
     v["BELOW_SEA_LAYER_PROFILE"] = [(0.0, v["OCEAN_LAYER_MM"]), (v["BASE_MM"], v["OCEAN_LAYER_MM"])]
     v["GLACIER_FILAMENT"] = v["SURFACE_ICE_FILAMENT"]
-    v["PAINT_SLOTS"] = ({v["LAND_BASE_FILAMENT"], v["SURFACE_WATER_FILAMENT"], v["GLACIER_FILAMENT"]}
-                        | ({v["UNMAPPED_FILAMENT"]} if v["UNMAPPED_PATH"] else set())
-                        | ({v["ALL_VEG_FILAMENT"]} if v["ALL_VEG_PATH"] else set())
-                        | ({v["CROPS_FILAMENT"]} if v["CROPS_PATH"] else set())
-                        | ({v["FOREST_FILAMENT"]} if v["FOREST_PATH"] else set())) - {None}
+    v["PAINT_ORDERED"] = "PAINT" in v
+    if not v["PAINT_ORDERED"]:
+        v["PAINT"] = tuple(PaintLayer(key, v[path], v[filament], name, v[f"{key}_IN_UNMAPPED"], v["SURFACE_WATER_MIN_WIDTH_MM"] if key == "WATER" else 0.0, material, cut)
+                           for key, path, filament, name, material, cut in _PROJECT_LAYERS if v[path])
+    v["PAINT_SLOTS"] = ({v["LAND_BASE_FILAMENT"], *(la.filament for la in v["PAINT"])} | ({v["UNMAPPED_FILAMENT"]} if v["UNMAPPED_PATH"] else set())
+                        | (set() if v["PAINT_ORDERED"] else {v["SURFACE_WATER_FILAMENT"], v["GLACIER_FILAMENT"]})) - {None}
     return Config(v)

@@ -21,16 +21,16 @@ from rasterio.transform import from_origin
 from shapely.geometry import box
 
 from tiler.core.common import KEYS, LAYOUT, utf8_output
-from tiler.core.config import IN_UNMAPPED, load_config
+from tiler.core.config import load_config
 from tiler.core.layout import bowtie_pockets, bullnose_levels, load_bowties, mount_circles
 from tiler.core.relief import curve
 
 PIXEL_MM, MAX_PIXELS = 0.1, 3000   # on the print; a big tile gets coarser pixels
-# What a pixel can be, as the setting with its filament slot; 0 = outside the tile. Later ones are painted over earlier ones, like in paint_tile
+# What a pixel can be, as the setting with its filament slot; 0 = outside the tile. The layers of a graph have numbers from OWN on, see TilePicture.layers
 MATERIALS = ("", "BAMBU_SEA_FILAMENT", "LAND_BASE_FILAMENT", "CROPS_FILAMENT", "ALL_VEG_FILAMENT", "FOREST_FILAMENT", "SURFACE_WATER_FILAMENT",
              "SURFACE_ICE_FILAMENT", "UNMAPPED_FILAMENT", "BAMBU_SEA_FILAMENT", "MARK_FILAMENT")
 SEA, LAND, UNMAPPED, UNPAINTED, MARK = 1, 2, 8, 9, 10            # unpainted: land in one filament with the sea
-PAINTED = (("CROPS_PATH", 3), ("ALL_VEG_PATH", 4), ("FOREST_PATH", 5), ("SURFACE_WATER_PATH", 6), ("SURFACE_ICE_PATH", 7), ("UNMAPPED_PATH", 8))
+OWN, MOST_LAYERS = len(MATERIALS), 16
 LIGHT = np.array([-0.5, 0.5, np.sqrt(0.5)])          # east, north, up: from the north-west, 45 degrees high
 SHADE, FLAT = 0.3, 0.9             # light that reaches every slope; brightness of flat ground, which leaves room for slopes in the light
 
@@ -64,6 +64,7 @@ class TilePicture(NamedTuple):
     coast: np.ndarray              # for each of `walls`: True = it faces the sea (colour down to it), False = a seam (colour wall_colour_mm down)
     top_m: float = 0.0             # the whole map's highest land, which HEIGHT_CURVE leaves where it is; 0 = none
     curve: float = 1.0             # HEIGHT_CURVE the heights are bent by; read_tile leaves them straight, bent() bends them
+    layers: np.ndarray = np.empty(0, dtype=str)      # a graph's paint layers: names of the materials OWN, OWN + 1, ...
 
     def highest_mm(self, exaggeration):
         """How far the highest land rises above the sea on the print."""
@@ -79,6 +80,11 @@ class TilePicture(NamedTuple):
         walls = self.walls.copy()
         walls[..., 2] = bend(walls[..., 2])
         return self._replace(heights=bend(self.heights), walls=walls, highest_m=float(bend(np.float32(self.highest_m))), curve=power)
+
+    @property
+    def materials(self):
+        """Name of each material: a setting, or the node of a layer."""
+        return MATERIALS + tuple(map(str, self.layers))
 
     @property
     def size_mm(self):
@@ -304,18 +310,18 @@ def read_tile(cfg, name):
     material = np.where(land, LAND, np.where(in_tile, SEA, 0)).astype("uint8")
     if cfg.OUTPUT_FORMAT == "3mf":                                  # painting only exists there
         drawn_there = np.zeros(shape, dtype=bool)                   # layers drawn on unmapped land too: the unmapped colour leaves them be
-        layer_of = {path: p for p, path in IN_UNMAPPED.items()}
-        for key, number in PAINTED:
-            path = getattr(cfg, key)
-            if path:
-                g = unmapped if key == "UNMAPPED_PATH" and unmapped is not None else _near(cfg, path, box(x0, y0, x1, y1))
-                if key == "SURFACE_WATER_PATH" and cfg.SURFACE_WATER_MIN_WIDTH_MM > 0 and len(g):
-                    r, whole = cfg.SURFACE_WATER_MIN_WIDTH_MM / 2 * cfg.MM_TO_M, shapely.union_all(g)
-                    g = [whole, whole.difference(whole.buffer(-r).buffer(r)).buffer(r)]
-                here = land & inside(g)
-                if key in layer_of and getattr(cfg, f"{layer_of[key]}_IN_UNMAPPED"):
-                    drawn_there |= here
-                material[here & ~drawn_there if key == "UNMAPPED_PATH" else here] = number
+        for la in cfg.PAINT:
+            g = _near(cfg, la.path, box(x0, y0, x1, y1))
+            if la.min_width_mm > 0 and len(g):
+                r, whole = la.min_width_mm / 2 * cfg.MM_TO_M, shapely.union_all(g)
+                g = [whole, whole.difference(whole.buffer(-r).buffer(r)).buffer(r)]
+            here = land & inside(g)
+            if la.in_unmapped:
+                drawn_there |= here
+            material[here] = la.material
+        if cfg.UNMAPPED_PATH:
+            g = unmapped if unmapped is not None else _near(cfg, cfg.UNMAPPED_PATH, box(x0, y0, x1, y1))
+            material[land & inside(g) & ~drawn_there] = UNMAPPED
     else:
         material[land] = UNPAINTED
 
@@ -362,7 +368,8 @@ def read_tile(cfg, name):
                        on_print(back), on_print(back_walls), on_print(marks),
                        on_print(others), on_print(posts), cfg.BASE_MM, float(rim_mm),
                        cfg.WALL_COLOR_DEPTH_MM, pixel_mm, float(heights.max()) if heights.size else 0.0, 1 / mm, cfg.COAST_STEP_MM, coast,
-                       tiler.map_top(cfg) or 0.0)                   # heights straight: HEIGHT_CURVE is put on when drawing, like VERT_EXAG
+                       tiler.map_top(cfg) or 0.0,
+                       layers=np.array([la.key for la in cfg.PAINT if la.material >= OWN], dtype=str))      # heights straight: HEIGHT_CURVE is put on when drawing, like VERT_EXAG
 
 
 def _flat(shapes):
@@ -423,9 +430,9 @@ def layout_picture(layout, sheet, line):
 
 
 def picture(tile, colours, exaggeration):
-    """The tile from above in colour, lit from the north-west: an array of RGBA pixels, see-through outside it. colours: {setting in MATERIALS: (r, g, b)}.
+    """The tile from above in colour, lit from the north-west: an array of RGBA pixels, see-through outside it. colours: {name in tile.materials: (r, g, b)}.
     Slopes are as steep as on the print, so a flat map looks flat."""
-    table = np.array([colours.get(m, (128, 128, 128)) for m in MATERIALS], dtype=np.float32)
+    table = np.array([colours.get(m, (128, 128, 128)) for m in tile.materials], dtype=np.float32)
     left, top, dx, dy = tile.lattice
     h, w = tile.material.shape
     x, y = (np.arange(w) + 0.5) * tile.pixel_mm, (h - np.arange(h) - 0.5) * tile.pixel_mm

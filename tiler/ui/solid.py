@@ -11,11 +11,11 @@ from PySide6.QtOpenGL import (QOpenGLBuffer, QOpenGLFramebufferObject, QOpenGLFr
                               QOpenGLVertexArrayObject)
 from PySide6.QtWidgets import QWidget
 
-from tiler.core.tile_preview import FLAT, KeysPicture, LAND, LayoutPicture, LIGHT, MARK, MATERIALS, SEA, SHADE, UNMAPPED, UNPAINTED
+from tiler.core.tile_preview import FLAT, KeysPicture, LAND, LayoutPicture, LIGHT, MARK, MATERIALS, MOST_LAYERS, OWN, SEA, SHADE, UNMAPPED, UNPAINTED
 
 ANGLE = 0.0, 50.0                  # at first: seen from the south, so many degrees above the horizon
 IN_A_HOLE = 0.6                    # light in holes and pockets
-LINE, LINE_COLOUR = len(MATERIALS), (0.45, 0.45, 0.45)       # the other tiles: a material of its own, without light and shadow
+LINE, LINE_COLOUR = OWN + MOST_LAYERS, (0.45, 0.45, 0.45)       # the other tiles: a material of its own, without light and shadow
 PLAIN = LayoutPicture, KeysPicture                                # flat things in one colour, some of them as thick as the layout
 SHEET = (150, 150, 150)            # that colour
 OUTLINE, OUTLINE_COLOUR = LINE + 1, (0.15, 0.15, 0.15)            # around each of them
@@ -81,7 +81,7 @@ void main() {
     gl_Position = view * vec4(at, 1.0);
 }"""
 MESH_COLOUR = f"""#version 330 core
-uniform vec3 filaments[{len(MATERIALS)}];
+uniform vec3 filaments[{OWN + MOST_LAYERS}];
 uniform float deep;
 in vec3 at, n;
 in float below;
@@ -91,7 +91,7 @@ out vec4 result;
 void main() {{
     if (material == {LINE}) {{ result = vec4({LINE_COLOUR[0]}, {LINE_COLOUR[1]}, {LINE_COLOUR[2]}, 1.0); return; }}
     if (material == {OUTLINE}) {{ result = vec4({OUTLINE_COLOUR[0]}, {OUTLINE_COLOUR[1]}, {OUTLINE_COLOUR[2]}, 1.0); return; }}
-    bool stone = material >= {LAND} && material < {UNMAPPED} && below > deep;           // the tiler's paint_walls: the colour on top runs down a little way (coast walls: below = 0, all the way)
+    bool stone = (material >= {LAND} && material < {UNMAPPED} || material >= {OWN}) && below > deep;           // the tiler's paint_walls: the colour on top runs down a little way (coast walls: below = 0, all the way)
     result = vec4(lit(filaments[stone ? {LAND} : material], n, at) * (below < 0.0 ? {IN_A_HOLE} : 1.0), 1.0);
 }}"""
 
@@ -280,14 +280,14 @@ class SolidView(QWidget):
 
     # ---------------------------------------------------------------- what to show
     def show_tile(self, tile, colours, exaggeration, thickness=0.0):
-        """colours: {setting in MATERIALS: (r, g, b)}. thickness: of the layout, in mm. None: no tile."""
+        """colours: {name in tile.materials: (r, g, b)}. thickness: of the layout, in mm. None: no tile."""
         new = tile is not self.tile
         self.tile, self.image = tile, None
         if tile is not None:
             flat = isinstance(tile, PLAIN)
             self.rise = thickness if flat else tile.mm_per_m * exaggeration
             self._gl.makeCurrent(self._surface)
-            table = np.array([SHEET if flat else colours.get(m, (128, 128, 128)) for m in MATERIALS], dtype=np.uint8)
+            table = np.array([SHEET if flat else colours.get(m, (128, 128, 128)) for m in (MATERIALS if flat else tile.materials)], dtype=np.uint8)
             self._filaments = table
             if new:
                 if not flat:
