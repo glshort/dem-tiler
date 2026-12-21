@@ -65,7 +65,8 @@ class HeightsData(Node):
     type, label, menu = "heights_data", "Elevation Data", "Data Sources"
     about = ("Finds and downloads height rasters for the map's land, cells ≤ ½ elevation model cell. Bare ground where canopy would show at print scale, else "
              "surface; Copernicus fills gaps.")
-    inputs = (In("land", "mask", many=True),)
+    inputs = (In("extents", "mask", many=True),)
+    was = {"extents": "land"}
     outputs = (Out("data", "dataset.heights", "plan.json"),)
     needs_frame = True
     settings = (
@@ -102,6 +103,6 @@ class HeightsData(Node):
             found = {"files": ctx.s.files, "sources": [], "tiles": [], "warnings": []}
             info(f"Elevation Data: {len(ctx.s.files)} source(s) of your own")
         else:
-            found = find(ctx.C, ctx.inputs["land"], ctx.frame.shape, ctx.frame.cell_m, ctx.frame.scale, ctx.s.kind)
+            found = find(ctx.C, ctx.inputs["extents"], ctx.frame.shape, ctx.frame.cell_m, ctx.frame.scale, ctx.s.kind)
         ctx.write_json("plan.json", found)
         tell(found)

@@ -57,7 +57,8 @@ def polygons_in(root, found, layer=None, where=None):
 class WaterData(Node):
     type, label, menu = "water_data", "Surface Water Data", "Data Sources"
     about = "Finds and downloads lake and river polygons for the map's land, or takes your own."
-    inputs = (In("land", "mask", many=True),)
+    inputs = (In("extents", "mask", many=True),)
+    was = {"extents": "land"}
     outputs = (Out("data", "dataset.water", "plan.json"),)
     needs_frame = True
     settings = (
@@ -94,7 +95,7 @@ class WaterData(Node):
             info(f"Surface Water Data: {len(files)} file(s) of your own")
             ctx.write_json("plan.json", {"files": files, "layer": s.layer or None, "where": s.where or None, "sources": [], "tiles": [], "warnings": []})
             return
-        found = find(ctx.C, ctx.inputs["land"], ctx.frame.shape, ctx.frame.cell_m, s.provider, s.extra)
+        found = find(ctx.C, ctx.inputs["extents"], ctx.frame.shape, ctx.frame.cell_m, s.provider, s.extra)
         ctx.write_json("plan.json", found)
         tell_sources(found)
 
@@ -221,7 +222,8 @@ class SurfaceWater(Node):
     type, label, menu = "surface_water", "Surface Water", "Layers"
     purpose = "lakes and rivers"
     about = "Printable lakes and rivers, joined and widened. Polygons, rivers drawn as lines, or both."
-    inputs = (In("data", "dataset.water", required=False), In("land", "mask", many=True))
+    inputs = (In("data", "dataset.water", required=False), In("extents", "mask", many=True))
+    was = {"extents": "land"}
     outputs = (Out("layer", "layer", "surface_water.gpkg"),)
     others = ("debug.gpkg",)
     needs_frame = True
@@ -275,7 +277,7 @@ class SurfaceWater(Node):
         s, polygons, rivers = self.sized(ctx), self._polygons(ctx), self._rivers(ctx)
         info(f"Surface water from {file_names(polygons.files + rivers.files)}")
         info(self.size_note(ctx))
-        made = make(ctx.C, polygons, rivers, ctx.inputs["land"], ctx.frame.shape, ctx.frame.mask_cell, s,
+        made = make(ctx.C, polygons, rivers, ctx.inputs["extents"], ctx.frame.shape, ctx.frame.mask_cell, s,
                     ("the water data and Min. source polygon", "River lines, Line filter and Min. line length", "Line filter"))
         ctx.write_polygons("surface_water.gpkg", made.final)
         ctx.write_debug("debug.gpkg", debug_layers(made, ctx.crs))

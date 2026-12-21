@@ -60,7 +60,8 @@ def _years(ys):
 class CoverData(Node):
     type, label, menu = "cover_data", "Land Cover Data", "Data Sources"
     about = "Finds and downloads land cover rasters for the map's land, or takes your own. Supplies the classes for vegetation, forest and cropland."
-    inputs = (In("land", "mask", many=True),)
+    inputs = (In("extents", "mask", many=True),)
+    was = {"extents": "land"}
     outputs = (Out("data", "dataset.cover", "plan.json"),)
     needs_frame = True
     settings = (
@@ -102,7 +103,7 @@ class CoverData(Node):
             info(f"Land Cover Data: {len(s.files)} source(s) of your own")
             ctx.write_json("plan.json", {"files": s.files, "sources": [], "tiles": [], "warnings": [], "roles": {r: [] for r in cover_catalog.ROLES}})
             return
-        found = find(ctx.C, ctx.inputs["land"], ctx.frame.shape, ctx.frame.cell_m, s.provider, s.year, True)
+        found = find(ctx.C, ctx.inputs["extents"], ctx.frame.shape, ctx.frame.cell_m, s.provider, s.year, True)
         ctx.write_json("plan.json", found)
         tell_found(found)
 
@@ -215,7 +216,8 @@ class CoverLayer(Node):
     """One layer from land cover; role: its classes in the data's plan."""
     menu, role = "Layers", ""
     needs_frame = True
-    inputs = (In("data", "dataset.cover"), In("land", "mask", many=True))
+    inputs = (In("data", "dataset.cover"), In("extents", "mask", many=True))
+    was = {"extents": "land"}
     others = ("debug.gpkg", "cover.tif")
     for_others = ("filament",)
 
@@ -271,7 +273,7 @@ class CoverLayer(Node):
         out = self.outputs[0].file
         # no classes: a provider without this role (no cropland in a city's land cover)
         cover, transform = share(ctx.C, files, classes, float(s.res_m), pad_of(s), ctx.frame.shape, ctx.out("cover.tif"))
-        made = outlines(ctx.C, cover, transform, ctx.inputs["land"], s, self.label, "Classes")
+        made = outlines(ctx.C, cover, transform, ctx.inputs["extents"], s, self.label, "Classes")
         ctx.write_polygons(out, made.final)
         ctx.write_debug("debug.gpkg", debug_layers(made, ctx.crs))
         tell(made, s)

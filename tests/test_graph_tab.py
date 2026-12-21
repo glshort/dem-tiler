@@ -554,7 +554,7 @@ def test_previews_of_layers_and_tiles(window):
     g.add("cover_data", "cover", files=["land_cover.tif"])
     g.add("forest", classes=[1])
     g.add("glaciers", source="glaciers.gpkg")
-    for a, b, name in (("land", "cover", "land"), ("cover", "forest", "data"), ("land", "forest", "land"), ("land", "glaciers", "land")):
+    for a, b, name in (("land", "cover", "extents"), ("cover", "forest", "data"), ("land", "forest", "extents"), ("land", "glaciers", "extents")):
         g.connect(a, b, name)
     g.add("tile_grid", "grid", lines="rectangular")
     g.add("connectors", "keys")

@@ -283,7 +283,7 @@ class NodePanel(DropPage):
         for i in kind.inputs:
             links = graph.links(self.id).get(i.name, [])
             names = [graph.label(split(x)[0]) if split(x)[0] in graph.ids else x for x in links]
-            title = QLabel(f"<span style='color:{colour_of(i.type).name()}'>&#9679;</span> {i.name}")
+            title = QLabel(f"<span style='color:{colour_of(i.type).name()}'>&#9679;</span> {i.name.replace('_', ' ')}")
             title.setToolTip(f"{i.type}{', several' if i.many else ''}{'' if i.required else ', optional'}")
             if i.ordered and links:                                 # as they lie on the map: the last one, which wins, at the top
                 form.addRow(title, self._order_of(graph, i.name, links, names))

@@ -53,7 +53,7 @@ strength = [1, 2]
 
 [nodes.heights]
 type = "heights_data"
-inputs = { land = ["land"] }
+inputs = { extents = ["land"] }
 
 [nodes.dem]
 type = "dem"
@@ -82,6 +82,16 @@ def test_saving_leaves_the_file_as_it_is(tmp_path, newline):
     g.set("land", "clip_pad_km", 20)                                  # the default isn't written
     g.save()
     assert (tmp_path / "graph.toml").read_bytes().decode() == text
+
+
+def test_inputs_under_their_old_names(tmp_path):
+    old = IOWA.replace("inputs = { extents = ", "inputs = { land = ") + '\n[nodes.beyond]\ntype = "unmapped_land"\ninputs = {land = "land"}\n'
+    g = write(tmp_path, old)
+    assert g.links("heights") == {"extents": ["land"]} and g.links("beyond") == {"mapped_land": ["land"]} and g.links("dem")["land"] == ["land"]
+    assert not g.problems("heights") and not g.problems("beyond")
+    g.save()
+    saved = (tmp_path / "graph.toml").read_text(encoding="utf-8")
+    assert 'inputs = { extents = ["land"] }' in saved and 'inputs = {mapped_land = "land"}' in saved and 'land = ["land"] }' in saved   # dem keeps "land"
 
 
 def test_problems_are_named_and_nothing_is_dropped(tmp_path):
@@ -133,12 +143,12 @@ def test_building_a_graph(tmp_path):
     assert (region, first, second) == ("region", "land_mask", "land_mask_2")
     heights = g.add("heights_data")
     g.connect(region, first, "outline")
-    g.connect(first, heights, "land")
-    g.connect(second, heights, "land", index=0)
+    g.connect(first, heights, "extents")
+    g.connect(second, heights, "extents", index=0)
     g.save()
     g = Graph.load(tmp_path)
-    assert g.links(heights) == {"land": ["land_mask_2", "land_mask"]} and g.links(first) == {"outline": ["region"]}
-    g.disconnect(first, heights, "land")
+    assert g.links(heights) == {"extents": ["land_mask_2", "land_mask"]} and g.links(first) == {"outline": ["region"]}
+    g.disconnect(first, heights, "extents")
     g.remove(second)
     assert g.links(heights) == {} and "inputs" not in g.raw(heights) and g.ids == ["region", "land_mask", "heights_data"]
     g.remove(region)
@@ -334,7 +344,7 @@ def synthetic_graph(folder, **border):
     g.add("land_mask", "land")
     g.connect("region", "land", "outline")
     g.add("heights_data", "heights", files=["dem_source.tif"])
-    g.connect("land", "heights", "land")
+    g.connect("land", "heights", "extents")
     g.add("dem", fill_max_dist_km=5.0, fill_smoothing=0)
     g.connect("heights", "dem", "data")
     g.connect("land", "dem", "land")
@@ -466,7 +476,7 @@ def test_land_around_the_region(tmp_path):
     """Unmapped Land without a source of its own: from the region, and listed; it follows the region's settings."""
     g = write(tmp_path, IOWA)
     g.add("unmapped_land", "beyond")
-    g.connect("land", "beyond", "land")
+    g.connect("land", "beyond", "mapped_land")
 
     def seen():
         g.save()

@@ -85,7 +85,8 @@ class UnmappedLand(Node):
     type, label, menu = "unmapped_land", "Unmapped Land Mask", "Map"
     purpose = "neighbouring land"
     about = "Neighbouring land inside the outermost border: what lies around the region, or your own source. Connect it to a layer to draw that layer there."
-    inputs = (In("land", "mask"),)
+    inputs = (In("mapped_land", "mask"),)
+    was = {"mapped_land": "land"}
     outputs = (Out("mask", "mask", "unmapped_land.gpkg"),)
     others = ("unmapped_land_debug.gpkg",)
     needs_frame = True
@@ -138,7 +139,7 @@ class UnmappedLand(Node):
         where, hint = s.where or None, "Own source and Filter, and the border's Coast margin"
         if not as_list(s.source):
             where, hint = [w for _, w, _ in self.around(ctx)], "the border's Coast margin (0 = the map ends at its own land)"
-        made = make(ctx.C, files, s.layer or None, where, ctx.inputs["land"], ctx.frame.shape, s, hint)
+        made = make(ctx.C, files, s.layer or None, where, ctx.inputs["mapped_land"], ctx.frame.shape, s, hint)
         ctx.write_polygons("unmapped_land.gpkg", made.final)
         ctx.write_debug("unmapped_land_debug.gpkg", debug_layers(made, ctx.crs))
         tell(made, s)

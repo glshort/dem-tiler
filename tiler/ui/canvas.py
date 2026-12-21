@@ -159,7 +159,8 @@ class NodeItem(QGraphicsItem):
                 at = self.socket(s.name, out)
                 good = self.fits is None or (s.name, out) in self.fits
                 p.setPen(QColor(c["dim"]))
-                p.drawText(QRectF(12, at.y() - ROW / 2, WIDTH - 24, ROW), int(middle | (Qt.AlignmentFlag.AlignRight if out else Qt.AlignmentFlag.AlignLeft)), s.name)
+                p.drawText(QRectF(12, at.y() - ROW / 2, WIDTH - 24, ROW), int(middle | (Qt.AlignmentFlag.AlignRight if out else Qt.AlignmentFlag.AlignLeft)),
+                           s.name.replace("_", " "))
                 fill = colour_of(s.type)
                 fill.setAlphaF(1.0 if good else 0.25)
                 p.setPen(QPen(QColor(c["picked"] if self.fits and good else c["edge"]), 1.6 if self.fits and good else 1.2))

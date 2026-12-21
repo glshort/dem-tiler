@@ -69,6 +69,7 @@ class Graph:
         for node_id, node in self.doc.get("nodes", {}).items():
             if not isinstance(node, dict):
                 raise GraphError(f"{FILE}: nodes.{node_id} has to be a table")
+            _rename_inputs(node)
 
     @classmethod
     def load(cls, folder):
@@ -275,7 +276,8 @@ class Graph:
         for i in kind.inputs:
             if i.required and not self.feeding(node_id, i.name):
                 muted = [self.label(split(x)[0]) for x in self.links(node_id).get(i.name, [])]
-                out.append(f"input {i.name} is not connected" if not muted else f"input {i.name}: {', '.join(muted)} is muted")
+                shown = i.name.replace("_", " ")
+                out.append(f"input {shown} is not connected" if not muted else f"input {shown}: {', '.join(muted)} is muted")
         return out
 
     def _link_problem(self, link, wanted):
@@ -466,9 +468,27 @@ def basics(folder, size_mm=300.0):
     g.add("heights_data", at=(528, 120))
     g.add("dem", at=(792, 192))
     for link, node_id, name in (("region", "border", "outline"), ("print", "border", "print"), ("region", "land_mask", "outline"),
-                                ("land_mask", "heights_data", "land"), ("heights_data", "dem", "data"), ("land_mask", "dem", "land")):
+                                ("land_mask", "heights_data", "extents"), ("heights_data", "dem", "data"), ("land_mask", "dem", "land")):
         g.connect(link, node_id, name)
     return g
+
+
+def _rename_inputs(node):
+    """Inputs under an old name (Node.was) get the new one; saved like that with the next change."""
+    cls, inputs = REGISTRY.get(node.get("type")), node.get("inputs")
+    old = {o: n for n, o in (cls.was if cls else {}).items()}
+    if not isinstance(inputs, dict) or not any(k in old and old[k] not in inputs for k in inputs):
+        return
+    text = inputs.as_string() if hasattr(inputs, "as_string") else ""
+    for k in inputs:
+        if k in old and old[k] not in inputs:                       # the key's own text, so the line keeps its look
+            text = re.sub(rf'(^|[{{,]\s*)("?){re.escape(k)}\2(\s*=)', rf"\g<1>{old[k]}\3", text, count=1)
+    try:
+        node["inputs"] = tomlkit.parse(f"x = {text}")["x"]
+    except TOMLKitError:
+        table = tomlkit.inline_table()
+        table.update({old[k] if k in old and old[k] not in inputs else k: v for k, v in inputs.items()})
+        node["inputs"] = table
 
 
 def _insert(table, key, value):

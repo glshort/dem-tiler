@@ -41,6 +41,7 @@ class Node:
     about = ""
     version = 1                    # raised when the same input gives another result, or a default changes
     inputs = ()
+    was = {}                       # {input: its old name}: graph files with the old name still read, and signatures keep it (nothing goes out of date)
     outputs = ()
     others = ()                    # files next to the results that only have to exist
     settings = ()

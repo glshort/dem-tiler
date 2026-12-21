@@ -30,16 +30,16 @@ def tiles_graph(folder, layers=FIXED, beyond=("veg", "water"), size=70.0, **buil
     g = with_layers(folder)
     g.set("print", "size_mm", size)
     g.set("border", "margin_mm", 4.0)
-    add(g, "heights_data", "heights", {"land": "land"}, files=["dem_source.tif"])
+    add(g, "heights_data", "heights", {"extents": "land"}, files=["dem_source.tif"])
     add(g, "dem", "dem", {"data": "heights", "land": "land"}, fill_max_dist_km=5.0, fill_smoothing=0)
-    add(g, "unmapped_land", "beyond", {"land": "land"}, source="neighbour.gpkg", where="name = 'neighbour'", min_island_km2=1.0)
-    add(g, "cover_data", "cover", {"land": "land"}, files=["land_cover.tif"])
-    add(g, "water_data", "lakes", {"land": "land"}, files="lakes.gpkg", where="kind IN ('Lake', 'River')")
+    add(g, "unmapped_land", "beyond", {"mapped_land": "land"}, source="neighbour.gpkg", where="name = 'neighbour'", min_island_km2=1.0)
+    add(g, "cover_data", "cover", {"extents": "land"}, files=["land_cover.tif"])
+    add(g, "water_data", "lakes", {"extents": "land"}, files="lakes.gpkg", where="kind IN ('Lake', 'River')")
     made = {"fields": ("cropland", {"data": "cover"}, {"classes": [9]}), "veg": ("all_vegetation", {"data": "cover"}, {"classes": [1, 2]}),
             "trees": ("forest", {"data": "cover"}, {"classes": [1]}), "water": ("surface_water", {"data": "lakes"}, {}), "ice": ("glaciers", {}, {"source": "glaciers.gpkg"})}
     for name in sorted(layers, key=FIXED.index):
         kind, links, settings = made[name]
-        add(g, kind, name, {**links, "land": ["land", "beyond"] if name in beyond else "land"}, **settings)
+        add(g, kind, name, {**links, "extents": ["land", "beyond"] if name in beyond else "land"}, **settings)
     x0, y0, x1, y1 = 0, 0, 40_000, 30_000
     xm, ym = (x0 + x1) / 2, (y0 + y1) / 2
     cells = [(-9e4, -9e4, xm, ym), (xm, -9e4, 9e4, ym), (-9e4, ym, xm, 9e4), (xm, ym, 9e4, 9e4)]

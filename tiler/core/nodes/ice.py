@@ -75,7 +75,8 @@ class Glaciers(Node):
     type, label, menu = "glaciers", "Glaciers", "Layers"
     purpose = "glaciers"
     about = "Glacier outlines as in the source. Small ones are judged together with those next to them."
-    inputs = (In("land", "mask", many=True),)
+    inputs = (In("extents", "mask", many=True),)
+    was = {"extents": "land"}
     outputs = (Out("layer", "layer", "glaciers.gpkg"),)
     others = ("debug.gpkg",)
     needs_frame = True
@@ -112,7 +113,7 @@ class Glaciers(Node):
         s, files, gap = self.sized(ctx), self.sources(ctx), self._gap(ctx)
         info(f"Glaciers from {file_names(files)}")
         info(self.size_note(ctx))
-        made = make(ctx.C, files, sorted(set(s.values)) or None, s.layer or None, ctx.inputs["land"], ctx.frame.shape, ctx.frame.mask_cell, s, gap, "Source")
+        made = make(ctx.C, files, sorted(set(s.values)) or None, s.layer or None, ctx.inputs["extents"], ctx.frame.shape, ctx.frame.mask_cell, s, gap, "Source")
         ctx.write_polygons("glaciers.gpkg", made.final)
         ctx.write_debug("debug.gpkg", debug_layers(made, ctx.crs))
         tell(made, s, gap)

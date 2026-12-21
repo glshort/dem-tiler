@@ -51,7 +51,7 @@ class Job:
         for i in kind.inputs:
             if i.name not in kind.read_in_params:
                 found = [self.content(x) for x in self.graph.feeding(self.id, i.name)]
-                inputs[i.name] = found if i.ordered else sorted(found)
+                inputs[kind.was.get(i.name, i.name)] = found if i.ordered else sorted(found)
         frame = [content_id(ctx.frame.path), ctx.frame.crs.to_wkt(), ctx.frame.scale, ctx.frame.cell_m] if kind.needs_frame else None
         changed = {s.key: v for s in kind.settings if s.key not in kind.for_others and (v := getattr(ctx.s, s.key)) != s.default}
         blob = json.dumps({"node": kind.type, "version": kind.version, "settings": changed, "params": kind.params(ctx), "inputs": inputs, "frame": frame,
