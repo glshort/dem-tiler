@@ -260,8 +260,8 @@ def test_only_what_changed_runs(tmp_path, numbers):
     assert go(tmp_path) == ([], {})
     g.set("five", "n", -5)                                                             # the same result: the nodes after it needn't run
     g.save()
-    assert states(tmp_path)["five"] == "outdated" and "for now (Number first)" in {s["node"]: s["text"] for s in status(Graph.load(tmp_path))}["double"]
-    assert go(tmp_path) == (["five"], {})
+    assert states(tmp_path)["five"] == "outdated" and {s["node"]: s["text"] for s in status(Graph.load(tmp_path))}["double"] == "out of date"
+    assert states(tmp_path)["double"] == "outdated" and go(tmp_path) == (["five"], {})          # shown out of date, skipped when five is the same
     g.set("five", "n", 6)
     g.save()
     assert go(tmp_path) == (["five", "double", "sum"], {}) and value(tmp_path, "sum") == 13

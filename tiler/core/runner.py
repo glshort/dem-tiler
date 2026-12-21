@@ -135,8 +135,8 @@ def look(graph, node_id, stale=()):
             state, text = "current", "up to date" + (", not kept on disk" if job.dropped else "")
             if left := job.kind.left_to_do(job.ctx):
                 state, text = "outdated", left
-            first = [graph.label(d) for d in deps if d in stale]
-            text += f" for now ({' and '.join(first)} first)" if first else ""
+            if any(d in stale for d in deps):                  # matches inputs that are about to change: a run may still skip it
+                state, text = "outdated", texts["outdated"]
         else:
             state, text = before, texts[before]
     except Download as e:

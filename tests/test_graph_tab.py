@@ -433,7 +433,7 @@ def test_run_status_and_previews(window, tmp_path):
     tab.canvas.pick(["print"])                                                         # what follows goes out of date by itself
     tab.panel.fields["size_mm"].setValue(90)
     settle(tab)
-    assert shown(tab)["print"][0] == "outdated" and "for now" in shown(tab)["border"][1]
+    assert shown(tab)["print"][0] == "outdated" and shown(tab)["border"] == ("outdated", "Out of date")
     tab.undo()
     settle(tab)
     assert {s for s, _ in shown(tab).values()} == {"current"}
