@@ -325,7 +325,7 @@ def read_union(path, crs, layer=None, where=None, touching=None, min_km2=0.0, in
         geoms = geoms[np.array([(a if name is None else total[name]) >= min_km2 * 1e6 for name, a in zip(names, area)], dtype=bool)]
     if lines:
         warn(f"{lines:,} lines in {os.path.basename(path)} are not used: only polygons count here"
-             + (" (rivers drawn as lines go into WATER_LINES_SOURCE)" if touching is not None else ""))
+             + (" (rivers drawn as lines have a setting of their own)" if touching is not None else ""))
     return polys_only((union_in_blocks if in_blocks else shapely.union_all)(shapely.make_valid(geoms))), len(geoms)
 
 
@@ -529,14 +529,14 @@ def _mask_to_gdf(mask, transform, crs):
 
 def _read_cover(C, pre, layer, res, classes, transform, windows, out, found, several, doing="Reading land cover"):
     """The share of the wanted classes of one group of tiles, into `out` (the higher where it has some already).
-    pre: the section's prefix, for the warning about coarse cells; None = no warning."""
+    pre: the section's prefix or the setting's name, for the warning about coarse cells; None = no warning."""
     src_path, keep = layer.path, layer.memory               # noqa: F841 (keeps the virtual raster alive)
     files = PerThread(lambda: rasterio.open(src_path))
     with rasterio.open(src_path) as src:
         if src.crs is None:
             raise SystemExit(f"{src_path} has no CRS")
         if pre and src.crs.is_projected and src.crs.linear_units in ("metre", "meter") and max(src.res) > res * 1.05:
-            warn(f"{layer.label} has {max(src.res):g} m cells, coarser than {pre}_RES_M = {res:g}")
+            warn(f"{layer.label} has {max(src.res):g} m cells, coarser than {f'{pre}_RES_M' if pre.isupper() else pre} = {res:g}")
         cell_m = (max(src.res) if src.crs.linear_units in ("metre", "meter") else None) if src.crs.is_projected else src.res[1] * 111_320
         sampled = cell_m is not None and cell_m * 2 * SAMPLES <= res
         cells = (1024 * res / max(src.res)) ** 2 if src.crs.is_projected else 1e8           # of the source in a window, about 10 bytes each

@@ -7,6 +7,8 @@ for Alaska (1 : 1,860,000, 0.4 mm nozzle). What is too small to print is measure
 import math
 from typing import NamedTuple
 
+from tiler.core.settings import Setting
+
 LINE_PER_NOZZLE = 1.05                 # a printed line is a little wider than the nozzle (0.42 mm for 0.4 mm, as in Bambu Studio)
 THIN_PER_NOZZLE = 0.625                # the thinnest line that prints reliably with Arachne walls (0.25 mm for 0.4 mm)
 
@@ -55,9 +57,46 @@ def on_ground(stage, get):
     return any(is_set(get(s.ground)) for s in SIZES[stage])
 
 
+def from_nozzle(lines, thin, power, nozzle_mm):
+    """So many lines wide (mm), or squares of a line's width (power 2: mm2)."""
+    return lines * ((THIN_PER_NOZZLE if thin else LINE_PER_NOZZLE) * nozzle_mm) ** power
+
+
+def to_ground(mm, power, scale):
+    """mm -> m, or mm2 -> km2, rounded to four digits."""
+    metres = mm * (scale / 1000.0) ** power                       # m or m2
+    return float(f"{metres / 1e6 if power == 2 else metres:.4g}")
+
+
+# ---------------------------------------------------------------- settings of nodes: only the size on the print; "" = from the nozzle
+def size_setting(stage, key, label, help_="", zero="none"):
+    """The Setting of a node for one of SIZES."""
+    s = next(s for s in SIZES[stage] if s.print.lower().removeprefix(f"{stage}_") == key)
+    return Setting(key, label, "size", help_, "mm\u00b2" if s.power == 2 else "mm", zero, "", 1e4, lines=s.lines, thin=s.thin)
+
+
+def ground_name(key):
+    """close_gaps_mm -> close_gaps_m, min_patch_mm2 -> min_patch_km2."""
+    return key.removesuffix("_mm2") + "_km2" if key.endswith("_mm2") else key.removesuffix("_mm") + "_m"
+
+
+def _power(setting):
+    return 2 if setting.key.endswith("_mm2") else 1
+
+
+def nozzle_size(setting, nozzle_mm):
+    """What a size setting is, in mm or mm2, while it is not set."""
+    return from_nozzle(setting.lines, setting.thin, _power(setting), nozzle_mm)
+
+
+def on_the_ground(setting, value, nozzle_mm, scale):
+    """A size setting's value in m or km2."""
+    return to_ground(value if is_set(value) else nozzle_size(setting, nozzle_mm), _power(setting), scale)
+
+
 def default_mm(size, nozzle_mm, ground):
     """The size on the print (mm or mm2) when neither of its settings is there. ground: see on_ground."""
-    return 0.0 if size.extra and ground else size.lines * ((THIN_PER_NOZZLE if size.thin else LINE_PER_NOZZLE) * nozzle_mm) ** size.power
+    return 0.0 if size.extra and ground else from_nozzle(size.lines, size.thin, size.power, nozzle_mm)
 
 
 def check(stage, get):
@@ -81,6 +120,5 @@ def resolve(stage, get, nozzle_mm, scale):
             out[s.ground] = None
         else:
             mm = get(s.print) if is_set(get(s.print)) else default_mm(s, nozzle_mm, ground)
-            metres = mm * (scale / 1000.0) ** s.power     # m or m2
-            out[s.ground] = float(f"{metres / 1e6 if s.power == 2 else metres:.4g}")
+            out[s.ground] = to_ground(mm, s.power, scale)
     return out

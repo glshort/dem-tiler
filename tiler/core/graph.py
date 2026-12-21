@@ -112,7 +112,7 @@ class Graph:
     def kind(self, node_id):
         """The node's type (an instance of its class); None if this version doesn't know it."""
         cls = REGISTRY.get(self.raw(node_id).get("type")) if node_id in self.ids else None
-        return cls and cls()
+        return cls and cls().set_up(self.raw(node_id))
 
     def label(self, node_id):
         kind = self.kind(node_id)
@@ -126,7 +126,7 @@ class Graph:
         raw, out = self.raw(node_id), {}
         for s in self.kind(node_id).settings:
             v = raw.get(s.key, s.default)
-            if s.kind in ("number", "whole") and isinstance(v, (int, float)) and not isinstance(v, bool):
+            if s.kind in ("number", "whole", "size") and isinstance(v, (int, float)) and not isinstance(v, bool):
                 v = int(v) if s.kind == "whole" and v == int(v) else float(v)       # 20 and 20.0 are the same
             out[s.key] = v
         return out
@@ -204,6 +204,15 @@ class Graph:
             out += ready
             left = [i for i in left if i not in ready]
         return out
+
+    def fed_by(self, node_id):
+        """The nodes that get something from this one, muted ones left out."""
+        return [i for i in self.ids if not self.muted(i) and node_id in self.deps(i)]
+
+    def layer(self, link):
+        """What a layer brings along besides its mask: its file, filament slot and name."""
+        node_id = split(link)[0]
+        return SimpleNamespace(path=str(self.path(link)), filament=self.settings(node_id)["filament"], name=self.label(node_id))
 
     # ---------------------------------------------------------------- what is wrong
     def problems(self, node_id):
@@ -328,8 +337,8 @@ class Graph:
         return "\n\n".join(t for t in dict.fromkeys(texts) if t) + "\n"
 
     # ---------------------------------------------------------------- changing it
-    def add(self, kind, node_id=None, at=None, **values):
-        """A new node of this type; returns its id."""
+    def add(self, kind, node_id=None, /, at=None, **values):
+        """A new node of this type; returns its id. values: its settings."""
         if kind not in REGISTRY:
             raise GraphError(f"unknown node type: {kind!r}")
         cls, taken = REGISTRY[kind], {i.lower() for i in self.ids}

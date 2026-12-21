@@ -539,7 +539,7 @@ def choose(which, lon, lat, year=LATEST, catalogue=None, cell_m=None):
         return make[key](y) if y is not None else None
     if which != "automatic":
         if (p := pick(which)) is None:
-            raise SystemExit(f"COVER_YEAR {year}: {which} has {', '.join(map(str, years[which]))}")
+            raise SystemExit(f"land cover year {year}: {which} has {', '.join(map(str, years[which]))}")
         return p
     keys = [k for k in AUTOMATIC if k in make]
     if fine_wanted(cell_m) and len(lon):
@@ -552,7 +552,7 @@ def choose(which, lon, lat, year=LATEST, catalogue=None, cell_m=None):
         if p is not None and len(lon) and p.covers(lon, lat).mean() >= COVERED:
             return p
     if (p := pick(keys[-1])) is None:
-        raise SystemExit(f"COVER_YEAR {year}: none of the land cover sources that cover this whole map has that year ({_years_text(keys)}); "
+        raise SystemExit(f"land cover year {year}: none of the land cover sources that cover this whole map has that year ({_years_text(keys)}); "
                          f"pick a provider that has it, or another year")
     return p
 

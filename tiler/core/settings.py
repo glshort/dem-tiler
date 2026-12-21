@@ -6,7 +6,7 @@ from typing import NamedTuple
 class Setting(NamedTuple):
     key: str
     label: str
-    kind: str                      # vector, vectors (one or a list), raster, rasters (a list), mask / masks (vectors or rasters), edits, text, layers, number, whole, classes, toggle (true / false), choice (one of `choices`), texts (a list), places (a list of codes), crs, template, or one of CHOICES or RADIOS in ui/stages.py
+    kind: str                      # vector, vectors (one or a list), raster, rasters (a list), mask / masks (vectors or rasters), edits, text, layers, filters (a text or a list, one per file), number, size (mm or mm2 on the print; "" = from the nozzle, see print_sizes.py), whole, classes, toggle (true / false), choice (one of `choices`), texts (a list), places (a list of codes), crs, template, or one of CHOICES or RADIOS in ui/stages.py
     help: str = ""
     unit: str = ""
     zero: str = ""                 # what 0 means, shown instead of it
@@ -17,6 +17,8 @@ class Setting(NamedTuple):
     minimum: float = 0.0
     texts: tuple = ()              # what the app shows for each of `choices`; empty = the choices themselves
     only: tuple = ()               # (key, value): shown only while that setting of the node has this value, as it does nothing otherwise
+    lines: float = 0.0             # size: so many printed lines wide when not set (for an area: that many squares of a line's width)
+    thin: bool = False             # size: `lines` counts the thinnest lines that print, not usual ones
 
 
 def problem(setting, value):
@@ -25,7 +27,7 @@ def problem(setting, value):
     if value == s.default and type(value) is type(s.default):
         return ""
     number = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
-    if s.kind in ("number", "whole"):
+    if s.kind in ("number", "whole", "size"):
         if not number or s.kind == "whole" and value != int(value):
             return f"{s.label} must be a {'whole ' if s.kind == 'whole' else ''}number"
         if not s.minimum <= value <= s.maximum:
@@ -42,7 +44,7 @@ def problem(setting, value):
     elif s.kind in ("rasters", "texts", "places"):
         if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
             return f"{s.label} must be a list of texts"
-    elif s.kind in ("masks", "vectors", "layers"):
+    elif s.kind in ("masks", "vectors", "layers", "filters"):
         if not isinstance(value, str) and not (isinstance(value, list) and all(isinstance(v, str) for v in value)):
             return f"{s.label} must be a text, or a list of them"
     elif not isinstance(value, str):

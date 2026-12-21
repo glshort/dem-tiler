@@ -1,0 +1,75 @@
+"""File: a file of your own in place of what a node would make, e.g. a tile grid drawn by hand."""
+import shutil
+from pathlib import Path
+
+import geopandas as gpd
+import rasterio
+
+from tiler.core.nodes.base import Node, Out
+from tiler.core.nodes.grid import fits
+from tiler.core.prep_tools import info, is_raster, open_path
+from tiler.core.settings import Setting
+
+KINDS = {"mask": "Mask", "grid": "Tile grid", "connectors": "Connectors", "holes": "Mounting holes", "sheet": "Layout border", "heights": "Heights"}
+SHAPES = {"holes": ("Point", "MultiPoint")}            # anything else: polygons
+
+
+def _out(kind):
+    return Out(kind, kind, "heights.tif" if kind == "heights" else f"{kind}.gpkg")
+
+
+class File(Node):
+    type, label, menu = "file", "File", "Data"
+    about = "A file of your own as a mask, tile grid, connectors, mounting holes, layout border or heights. The file itself is never changed."
+    outputs = tuple(_out(k) for k in KINDS)                # of one node: only the one that is picked, see set_up
+    settings = (
+        Setting("kind", "Kind", "choice", "What the file is used as", default="mask", choices=tuple(KINDS), texts=tuple(KINDS.values())),
+        Setting("path", "File", "mask", "Vector file; heights: raster in metres", default=""),
+        Setting("layer", "Layer", "text", "Empty = first layer", default=""),
+    )
+
+    def set_up(self, raw):
+        self.outputs = (_out(raw["kind"] if raw.get("kind") in KINDS else "mask"),)
+        return self
+
+    @classmethod
+    def start_with(cls, wanted):
+        return {"kind": wanted}
+
+    def problems(self, ctx):
+        s = ctx.s
+        if not s.path:
+            return ["no file set yet"]
+        if (s.kind == "heights") != is_raster(ctx.path(s.path)):
+            return ["heights have to be a raster" if s.kind == "heights" else f"{KINDS[s.kind].lower()}: a vector file is needed, not a raster"]
+        return []
+
+    def sources(self, ctx):
+        return [ctx.path(ctx.s.path)]
+
+    def fits(self, ctx, path):
+        return fits(ctx, path)
+
+    def run(self, ctx):
+        s, out = ctx.s, ctx.out(self.outputs[0].file)
+        path, name = open_path(ctx.base, ctx.path(s.path)), Path(s.path).name
+        if s.kind == "heights":
+            with rasterio.open(path) as src:
+                if src.crs is None:
+                    raise SystemExit(f"{name} has no CRS; set one in QGIS (Layer Properties -> Source) and save again")
+                size = f"{src.width:,} x {src.height:,} cells"
+            tmp = out.with_name(out.name + ".part.tif")
+            shutil.copyfile(path, tmp)
+            ctx.put(tmp, out)
+            info(f"File: {name}, {size}")
+            return
+        found = gpd.read_file(path, **({"layer": s.layer} if s.layer else {}))
+        if found.crs is None:
+            raise SystemExit(f"{name} has no CRS; set one in QGIS (Layer Properties -> Source) and save again")
+        want = SHAPES.get(s.kind, ("Polygon", "MultiPolygon"))
+        good = found[found.geometry.notna() & found.geom_type.isin(want)]
+        if not len(good):
+            raise SystemExit(f"{name} has no {'points' if s.kind in SHAPES else 'polygons'}")
+        ctx.write_table(out.name, good.reset_index(drop=True))
+        left = len(found) - len(good)
+        info(f"File: {name}, {len(good):,} {'points' if s.kind in SHAPES else 'polygons'}" + (f"; {left:,} other features left out" if left else ""))

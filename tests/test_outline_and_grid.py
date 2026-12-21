@@ -252,12 +252,12 @@ def test_mismatched_path_is_reported(tmp_path):
 
 def test_growing_in_pieces_gives_the_same_shape(monkeypatch, tmp_path):
     """Huge river systems are cut up before they are grown, and big sources are read in portions: both without a trace in the result."""
-    from tiler.core import prep_inputs as prep, prep_tools
+    from tiler.core import polygons, prep_inputs as prep, prep_tools
     river = shapely.LineString([(x, 3_000 * np.sin(x / 2_000)) for x in range(0, 60_000, 50)]).buffer(400)
     river = river.difference(Point(30_000, 3_000 * np.sin(15)).buffer(200))
     lake = Point(0, 20_000).buffer(3_000)
     whole = prep.buffer_parts([river, lake], 300, 5)
-    monkeypatch.setattr(prep, "PIECE_POINTS", 200)
+    monkeypatch.setattr(polygons, "PIECE_POINTS", 200)
     pieces = prep.cut_up([river, lake])
     assert len(pieces) > 8 and sum(p.area for p in pieces) == pytest.approx(river.area + lake.area)
     grown = prep.buffer_parts(pieces, 300, 5)

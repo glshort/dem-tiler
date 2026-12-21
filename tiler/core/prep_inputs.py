@@ -29,41 +29,37 @@ import numpy as np
 import geopandas as gpd
 import shapely
 from shapely.geometry import Polygon, MultiPolygon, box
-import rasterio
 from rasterio.enums import Resampling
-from rasterio.features import shapes, sieve
-from rasterio.transform import from_origin
 from rasterio.crs import CRS as RioCRS
 try:
     import tomllib
 except ModuleNotFoundError:        # Python < 3.11: pip install tomli
     import tomli as tomllib
 
-from tiler.core.coast import ease_coast
 from tiler.core import relief
-from tiler.core.tile_grid import largest_tile_mm, make_grid
 from tiler.core.config import SLICERS, check_old_names, load_config as load_tiler_config, template_file, template_printer
-from tiler.core.layout import (EDGE_TOL_MM, Bowtie, bowtie_pockets, check_grid, exclude_tag, grid_clip_box, load_bowties, load_outline,
-                               parse_template_settings, place_bowties, plate_check, read_template_raw, template_bed_size, tower_box)
-from tiler.core.mount_holes import place_holes
+from tiler.core.layout import Bowtie, exclude_tag, parse_template_settings, read_template_raw, template_bed_size, tower_box
 from tiler.core import cover_catalog
 from tiler.core import dem_catalog
 from tiler.core import fetch
 from tiler.core import gpkg_extent
 from tiler.core import print_sizes
-from tiler.core.nodes import border as border_node, dem as dem_node, heights as heights_node, land as land_node
+from tiler.core.nodes import (border as border_node, cover as cover_node, dem as dem_node, grid as grid_node, heights as heights_node, ice as ice_node,
+                              joints as joints_node, land as land_node, unmapped as unmapped_node, water as water_node)
+from tiler.core.nodes.datasets import tell_sources
 from tiler.core.nodes.region import Outline
 from tiler.core import sources
 from tiler.core import water_catalog
-from tiler.core.dem_sources import dem_layers
 from tiler.core import prep_tools
+from tiler.core.polygons import (  # noqa: F401  (likewise)
+    connected, read_area, smooth_ring, buffer_parts, _pieces, cut_up, shrink_parts, close_parts, subtract_parts, widen_narrow, join_touching)
 from tiler.core.prep_tools import (  # noqa: F401  (some only for those who import them from here)
     event, info, detail, warn, _fmt_dur, step, chunk_progress, _file_stamp, stage_signature, content_id, _content_id, unpacked, unpack, listed,
     raster_files, Download, ByHand, need_files, download, replace_file, polys_only, THREADS, in_threads, union_in_blocks, LINE_TYPES,
     READ_FEATURES, read_union, _to_map, _portions, read_lines, is_raster, _packed_names, RASTER_CELLS_ACROSS, FIRST_LOOK, raster_box,
     read_raster_union, dem_sources_metres, part_gpkg, write_layers, parts_gdf, CHUNK, SAMPLES, PerThread, _windows, _profile, _mask_to_gdf,
     _read_cover, CELL, filled_in, open_path, read_sources)
-from tiler.core.common import parse_crs, crs_label, check_print_settings, print_scale, cell_size_m, map_extent_m, file_bytes_id, tile_id_column, tile_label, utf8_output
+from tiler.core.common import parse_crs, crs_label, check_print_settings, print_scale, cell_size_m, map_extent_m, file_bytes_id, utf8_output
 
 _REQUIRED = {
     "general": ("BUILD_CONFIG", "INTERIM_FOLDER"),
@@ -422,22 +418,6 @@ def source_files(C, key, want=...):
     return [f for p in water_sources(C, key, want) for f in (raster_files(C, [p]) if is_raster(p) and Path(p).is_dir() else [p])]
 
 
-def connected(geoms):
-    """For every geometry the number of the group it belongs to: those that touch, directly or through others."""
-    group = list(range(len(geoms)))
-
-    def top(i):
-        while group[i] != i:
-            group[i] = i = group[group[i]]
-        return i
-
-    for i, j in shapely.STRtree(geoms).query(geoms, predicate="intersects").T.tolist() if len(geoms) else ():
-        a, b = top(i), top(j)
-        if a != b:
-            group[max(a, b)] = min(a, b)
-    return np.array([top(i) for i in range(len(geoms))], dtype=int)
-
-
 def write_result(C, name, plan, geoms):
     write_layers(plan.out, {plan.out.stem: parts_gdf(geoms, C["CRS"])}, C["CRS"], put=lambda tmp, out: put_result(C, name, tmp, out))
 
@@ -489,9 +469,26 @@ def apply_edits(C, key, geom):
     return new, polys_only(new.difference(geom)), polys_only(geom.difference(new))
 
 
+def edits_of(C, key):
+    """What a node's make() calls with its result: geometry -> (it with the hand edits, added, removed)."""
+    return lambda geom: apply_edits(C, key, geom)
+
+
+def edit_layers(made, crs):
+    """The debug layers of the hand edits."""
+    return {"edits_added": parts_gdf(shapely.get_parts(made.added), crs), "edits_removed": parts_gdf(shapely.get_parts(made.removed), crs)}
+
+
 def edits_note(added, removed):
     return "" if added.is_empty and removed.is_empty else \
         f"; hand edits added {added.area / 1e6:,.3f} km2 and removed {removed.area / 1e6:,.3f} km2"
+
+
+def finish(C, name, plan, final, debug):
+    """Write a stage's result and its debug layers."""
+    with step(f"Writing {plan.out.name}"):
+        write_result(C, name, plan, final)
+        write_layers(plan.others[0], debug, C["CRS"])
 
 
 # ---------------------------------------------------------------- first stage: print and printer
@@ -724,64 +721,13 @@ def stage_unmapped(C, force):
     plan = plan_unmapped(C, create=True)
     if stage_is_current(C, "unmapped", "Unmapped land", plan, force):
         return
-    out, (dbg,) = plan.out, plan.others
-    land_path = out.with_name("land_mask.gpkg")
     files = water_sources(C, "UNMAPPED_SOURCE")
-    info(f"Unmapped land from {' and '.join(os.path.basename(p) for p in files)}")
-    crs, border, shared = C["CRS"], outer_border(C), sources.shared_folder(C["_PROJECT"])
-    with step("Reading and dissolving the neighbouring land"):
-        near, n_src = read_union([sources.local(p, unpacked(C), info=info, shared=shared) for p in files], crs, C["UNMAPPED_SOURCE_LAYER"],
-                                 C["UNMAPPED_WHERE"], touching=border, cut=True)
-        near = polys_only(near.intersection(border))
-    if near.is_empty:
-        warn("no neighbouring land inside the outermost border: check UNMAPPED_SOURCE and UNMAPPED_WHERE")
-    with step("Fitting it to the land mask"):
-        land = polys_only(gpd.read_file(land_path).to_crs(crs).geometry.union_all().intersection(border))
-        # islands are judged before the land mask is cut out, so pieces of mainland cut off along the shared border stay
-        min_island = C["UNMAPPED_MIN_ISLAND_KM2"] * 1e6
-        parts = [p for p in shapely.get_parts(near) if not p.is_empty]
-        kept = [p for p in parts if p.area >= min_island]
-        dropped = [p for p in parts if p.area < min_island]
-        near = shapely.union_all(kept)
-        overlap = polys_only(near.intersection(land))     # the two sources draw the shared border differently: the land mask wins
-        near = polys_only(near.difference(land))
-        # gaps along the shared border: areas in neither mask, closed in by land all around and touching both. Water that is open
-        # to the sea (a fjord on the border) is never one of them, however narrow.
-        free = shapely.get_parts(polys_only(border.difference(shapely.union_all([land, near]))))
-        edge = border.boundary
-        for g in (land, near, edge):
-            shapely.prepare(g)
-        tol = 0.01                                        # metres: shared edges don't match to the last digit
-        gaps = [p for p in free if shapely.dwithin(land, p, tol) and shapely.dwithin(near, p, tol) and not shapely.dwithin(edge, p, tol)]
-        near = polys_only(shapely.union_all([near, *gaps]))
-    with step("Easing its coast into the mapped coast"):
-        near, joins = ease_coast(near, land, border, C["UNMAPPED_EASE_RATIO"], C["UNMAPPED_EASE_MAX_M"])
-        near = polys_only(near)
-        edited, added, removed = apply_edits(C, "UNMAPPED_EDITS", near)
-        if not (added.is_empty and removed.is_empty):     # the land mask and the outermost border still win over anything drawn
-            edited = polys_only(edited.intersection(border).difference(land))
-            added, removed, near = polys_only(edited.difference(near)), polys_only(near.difference(edited)), edited
-    final = [p for p in shapely.get_parts(near) if not p.is_empty]
-    done = [r for r in joins if r["how"] != "skipped"]
-    eased = parts_gdf([r["shape"] for r in done], crs, change=[r["how"] for r in done], step_m=[r["step_m"] for r in done])
-    steps = gpd.GeoDataFrame({k: [r[k] for r in joins] for k in ("how", "step_m", "why")}, geometry=[r["point"] for r in joins], crs=crs)
-    with step(f"Writing {out.name}"):
-        write_result(C, "unmapped", plan, final)
-        write_layers(dbg, {"filled_gaps": parts_gdf(gaps, crs), "overlap_removed": parts_gdf(shapely.get_parts(overlap), crs),
-                           "dropped_islands": parts_gdf(dropped, crs), "coast_eased": eased, "coast_steps": steps, "edits_added": parts_gdf(shapely.get_parts(added), crs),
-                           "edits_removed": parts_gdf(shapely.get_parts(removed), crs)}, crs)
-
-    def km2(geoms):
-        return sum(p.area for p in geoms) / 1e6
-    info(f"  {n_src:,} source features -> {len(final):,} polygons, {km2(final):,.0f} km2; removed {overlap.area / 1e6:,.1f} km2 of overlap "
-         f"with the land mask, filled {len(gaps):,} gaps along the shared border ({km2(gaps):,.1f} km2)"
-         + (f", dropped {len(dropped):,} islands < {C['UNMAPPED_MIN_ISLAND_KM2']:g} km2 ({km2(dropped):,.1f} km2)" if dropped else "")
-         + edits_note(added, removed))
-    for r in done:
-        info(f"  coast step of {r['step_m']:,.0f} m at {r['point'].x:.0f}, {r['point'].y:.0f}: "
-             f"{'added' if r['how'] == 'add' else 'trimmed'} {r['shape'].area / 1e6:,.3f} km2 of unmapped land to ease it into the mapped coast")
-    for where, why in {(round(r["point"].x), round(r["point"].y)): r["why"] for r in joins if r["how"] == "skipped"}.items():
-        info(f"  possible coast step at {where[0]}, {where[1]} left alone: {why}")
+    info(f"Unmapped land from {unmapped_node.file_names(files)}")
+    s = SimpleNamespace(min_island_km2=C["UNMAPPED_MIN_ISLAND_KM2"], ease_ratio=C["UNMAPPED_EASE_RATIO"], ease_max_m=C["UNMAPPED_EASE_MAX_M"])
+    made = unmapped_node.make(C, files, C["UNMAPPED_SOURCE_LAYER"], C["UNMAPPED_WHERE"], plan.out.with_name("land_mask.gpkg"), outer_border(C), s,
+                              "UNMAPPED_SOURCE and UNMAPPED_WHERE", edits_of(C, "UNMAPPED_EDITS"))
+    finish(C, "unmapped", plan, made.final, {**unmapped_node.debug_layers(made, C["CRS"]), **edit_layers(made, C["CRS"])})
+    unmapped_node.tell(made, s, edits_note(made.added, made.removed))
     stage_done(C, "unmapped", plan)
 
 
@@ -884,12 +830,6 @@ def paint_area(C, stage, label):
     return masks, ({"in_unmapped": True} if len(masks) > 1 else {})     # only then: other results stay up to date
 
 
-def read_area(masks, crs):
-    """The union of the mask files: where a layer may be drawn."""
-    each = [gpd.read_file(p).to_crs(crs).geometry.union_all() for p in masks]
-    return polys_only(each[0] if len(each) == 1 else shapely.union_all(each))
-
-
 def dem_sources(C):
     """The height rasters in priority order: DEM_SOURCES, or the folders of the DEM plan."""
     return plan_folders(C) if C["DEM_FROM_PLAN"] else C["DEM_SOURCES"]
@@ -931,122 +871,8 @@ def stage_dem(C, force):
 
 
 # ---------------------------------------------------------------- stages 4 and 5: vegetation (land cover classes -> smooth outlines)
-COVER_VERSION = "cover-v1"         # the share-of-cell raster
+COVER_VERSION = cover_node.COVER_VERSION
 VEG_VERSION = "veg-v1"             # everything after it
-
-
-def smooth_ring(ring, passes):
-    """Chaikin corner cutting: every pass replaces each corner by two points, 1/4 and 3/4 along the edges that meet there."""
-    p = shapely.get_coordinates(ring)[:-1]
-    for _ in range(passes):
-        q = np.roll(p, -1, axis=0)
-        p = np.stack([0.75 * p + 0.25 * q, 0.25 * p + 0.75 * q], axis=1).reshape(-1, 2)
-    return np.vstack([p, p[:1]])
-
-
-def buffer_parts(parts, dist, quad_segs=4):
-    """Buffer (dist > 0) of polygons that don't overlap, as a list of polygons that don't overlap. In pieces, in threads: the time and memory one
-    polygon takes grow much faster than its number of points. To shrink: shrink_parts."""
-    if dist == 0 or not len(parts):
-        return [p for p in parts if not p.is_empty]
-    g = np.asarray(cut_up(parts), dtype=object)
-    g = g[np.argsort(-shapely.get_num_coordinates(g), kind="stable")]
-    n = 8 * THREADS                                       # shares of about the same size
-    g = np.concatenate(list(in_threads(lambda i: shapely.buffer(g[i::n], dist, quad_segs=quad_segs), range(n))))
-    return _pieces(union_in_blocks(g))
-
-
-PIECE_POINTS, PIECE_MIN_M = 10_000, 2_500.0
-
-
-def _halves(x0, y0, x1, y1):
-    x, y = (x0 + x1) / 2, (y0 + y1) / 2
-    return ((x0, y0, x, y1), (x, y0, x1, y1)) if x1 - x0 > y1 - y0 else ((x0, y0, x1, y), (x0, y, x1, y1))
-
-
-def _pieces(geom):
-    return [q for q in shapely.get_parts(polys_only(geom)) if not q.is_empty]
-
-
-def cut_up(parts):
-    """The same area as smaller polygons that touch, halving whatever has more than PIECE_POINTS points. Growing one river system with millions
-    of points in one go took 14 GB; in pieces, joined up again afterwards (see buffer_parts), 2 GB and a third of the time."""
-    todo, out = list(parts), []
-    while todo:
-        p = todo.pop()
-        x0, y0, x1, y1 = p.bounds
-        if shapely.get_num_coordinates(p) <= PIECE_POINTS or max(x1 - x0, y1 - y0) < 2 * PIECE_MIN_M:
-            out.append(p)
-            continue
-        todo += [q for h in _halves(x0, y0, x1, y1) for q in _pieces(shapely.intersection(p, box(*h)))]
-    return out
-
-
-def shrink_parts(parts, dist, quad_segs=4):
-    """buffer_parts(parts, -dist), but polygons with many points are done block by block: 15 times as fast on the forest of Alaska. A block takes
-    along a rim wider than `dist`, because the outline that far away counts; the rim is cut off afterwards. Gives pieces that touch where the
-    blocks meet: grow them, or join them with a union."""
-    if dist == 0:
-        return [p for p in parts if not p.is_empty]
-    rim, todo, out = 1.1 * dist, [(p, p.bounds) for p in parts if not p.is_empty], []
-    while todo:
-        p, block = todo.pop()
-        x0, y0, x1, y1 = block
-        if shapely.get_num_coordinates(p) <= PIECE_POINTS or max(x1 - x0, y1 - y0) < max(10 * rim, 2 * PIECE_MIN_M):
-            g = shapely.buffer(p, -dist, quad_segs=quad_segs)
-            out += _pieces(g if block == p.bounds else shapely.intersection(g, box(*block)))
-            continue
-        for h in _halves(*block):
-            todo += [(q, h) for q in _pieces(shapely.intersection(p, box(h[0] - rim, h[1] - rim, h[2] + rim, h[3] + rim)))]
-    return out
-
-
-def close_parts(parts, dist, quad_segs=5):
-    """Grown by `dist` and shrunk again: whatever lies between them and is narrower than twice that is filled."""
-    return _pieces(shapely.union_all(shrink_parts(buffer_parts(parts, dist, quad_segs), dist, quad_segs))) if dist and len(parts) else list(parts)
-
-
-def subtract_parts(parts, others):
-    """What is left of `parts` outside `others`, in pieces and in threads."""
-    if not len(parts) or not len(others):
-        return list(parts)
-    a, b = (np.asarray(cut_up(v), dtype=object) for v in (parts, others))
-    i, j = shapely.STRtree(b).query(a, predicate="intersects")
-    order = np.argsort(i, kind="stable")
-    hits = np.split(j[order], np.searchsorted(i[order], np.arange(1, len(a))))
-    left = in_threads(lambda k: shapely.difference(a[k], shapely.union_all(b[hits[k]])) if len(hits[k]) else a[k], range(len(a)))
-    left = [q for g in left for q in _pieces(g)]
-    return _pieces(union_in_blocks(np.asarray(left, dtype=object))) if left else []
-
-
-def widen_narrow(parts, width, known=0.0, steps=4):
-    """Make everything narrower than `width` about that wide (up to 1 / steps wider); the rest keeps its outline. known: nothing is narrower than
-    this. Goes up in steps, so a stretch that is nearly wide enough is widened only a little."""
-    out = list(parts)
-    for n in range(1, steps + 1):
-        to = width * n / steps
-        if to <= known * 1.001 or not parts:
-            continue
-        at_least = max(known, width * (n - 1) / steps)                    # the steps before have taken care of what is narrower
-        wide = buffer_parts(shrink_parts(parts, to / 2, 5), to / 2, 5)
-        # the tips of corners are narrow too: too small to matter
-        narrow = [p for p in subtract_parts(parts, wide) if p.area > 0.1 * width * width]
-        out += buffer_parts(narrow, (width - at_least) / 2, 5)
-    return _pieces(shapely.union_all(out)) if len(out) > len(parts) else out
-
-
-def join_touching(polygons):
-    """union_all for valid polygons that rarely touch: only those that do are worked on."""
-    v = np.asarray(polygons, dtype=object)
-    n = shapely.get_num_coordinates(v)
-    i, j = shapely.STRtree(v).query(v)
-    i, j = i[i < j], j[i < j]
-    big, small = np.where(n[i] >= n[j], i, j), np.where(n[i] >= n[j], j, i)
-    shapely.prepare(v)                                    # the big one of a pair is looked up in, the small one is gone through
-    hit = shapely.intersects(v[big], v[small])
-    touching = np.zeros(len(v), dtype=bool)
-    touching[big[hit]] = touching[small[hit]] = True
-    return MultiPolygon([*v[~touching], *(_pieces(shapely.union_all(v[touching])) if touching.any() else [])])
 
 
 # ---------------------------------------------------------------- collect land cover
@@ -1081,9 +907,8 @@ def cover_view(C):
     shared = sources.shared_folder(C["_PROJECT"])
     out = dict(C)
     for pre in pres:
-        own = found.get(COVER_PRES[pre]) if not C[f"{pre}_CLASSES"] else None       # a finer layer for this role alone (forest: C-CAP canopy)
-        out[f"{pre}_SOURCE"] = str(shared / (own["source"] if own else found["sources"][0])["folder"])
-        out[f"{pre}_CLASSES"] = own["classes"] if own else C[f"{pre}_CLASSES"] or found["roles"][COVER_PRES[pre]]
+        source, classes = cover_node.picked(found, COVER_PRES[pre], C[f"{pre}_CLASSES"])
+        out[f"{pre}_SOURCE"], out[f"{pre}_CLASSES"] = str(shared / source["folder"]), classes
     return out
 
 
@@ -1092,8 +917,8 @@ def plan_cover_collect(C, create=False):
     masks, more = paint_area(C, "cover_collect", "Collect land cover")
     own, made = border_input(C)
     params = {"COVER_PROVIDER": C["COVER_PROVIDER"], "COVER_YEAR": C["COVER_YEAR"], "crops": C["CROPS_SOURCE"] is not None, "catalogue": cover_catalog.VERSION, "CRS_WKT": C["CRS_WKT"]} | more
-    if C["COVER_PROVIDER"] == "automatic" and cover_catalog.fine_wanted(C["DEM_RES_M"]):
-        params["fine"] = list(cover_catalog.FINE) + ["ccap_canopy"]     # only then: other plans stay up to date
+    if fine := cover_node.fine_sources(C["COVER_PROVIDER"], C["DEM_RES_M"]):
+        params["fine"] = fine                                  # only then: other plans stay up to date
     return Plan(stage_signature("cover_collect", COVER_COLLECT_VERSION, params, own, masks + made), cover_plan_path(C), [])
 
 
@@ -1105,25 +930,13 @@ def stage_cover_collect(C, force):
         return
     plan = plan_cover_collect(C, create=True)
     if not stage_is_current(C, "cover_collect", "Collect land cover", plan, force):
-        info(f"Collect land cover: {C['COVER_PROVIDER']}, {'the most recent year' if C['COVER_YEAR'] == cover_catalog.LATEST else C['COVER_YEAR']}")
-        margin = C["DEM_RES_M"] * dem_catalog.MARGIN_CELLS
-        with step("Reading the land"):
-            parts = [g for p in cover_masks(C, "cover_collect") for g in gpd.read_file(p).to_crs(C["CRS"]).geometry.values if g is not None]
-            lon, lat = dem_catalog.area_points(parts, C["CRS"], 3000.0, margin, outer_border(C).buffer(margin))
-        if not len(lon):
-            raise SystemExit("Collect land cover: there is no land inside the outermost border")
-        found = cover_catalog.plan((lon, lat), C["COVER_PROVIDER"], C["CROPS_SOURCE"] is not None, info, year=C["COVER_YEAR"], cell_m=C["DEM_RES_M"])
-        for text in found["warnings"]:
-            warn(f"  {text}")
-        if not found["tiles"]:
-            raise SystemExit("Collect land cover: no land cover found for this map")
+        found = cover_node.find(C, cover_masks(C, "cover_collect"), outer_border(C), C["DEM_RES_M"], C["COVER_PROVIDER"], C["COVER_YEAR"],
+                                C["CROPS_SOURCE"] is not None, "Collect land cover")
         tmp = plan.out.with_name(plan.out.name + ".part")
         dem_catalog.write_plan(tmp, found)
         put_result(C, "cover_collect", tmp, plan.out)
         stage_done(C, "cover_collect", plan)
-        size = sum(t["size"] or 0 for t in found["tiles"])
-        info(f"  {found['sources'][0]['label']}: {len(found['tiles']):,} files, {fetch.size_text(size)}; classes "
-             + "; ".join(f"{role} {', '.join(map(str, c))}" for role, c in found["roles"].items()))
+        cover_node.tell_found(found)
     view = cover_view(C)
     need_files(C, "Collect land cover", list(dict.fromkeys(view[f"{pre}_SOURCE"] for pre in COVER_PRES if cover_from_plan(C, pre))))
 
@@ -1156,25 +969,16 @@ def water_view(C):
     except (OSError, ValueError):
         raise Waiting("surface water needs water_plan.json: run the Collect surface water stage first", "water_collect")
     shared = sources.shared_folder(C["_PROJECT"])
-    groups = water_catalog.polygon_groups(found)
-    files, layers, wheres = [], [], []
-    for name, layer, where, inner in groups:
-        for t in found["tiles"]:
-            if t.get("source", found["provider"]) == name:
-                files.append(str(shared / t["path"]) + (f"/{inner}" if inner else ""))
-                layers.append(C["WATER_SOURCE_LAYER"] or layer)
-                wheres.append(C["WATER_WHERE"] or where)
+    what = water_node.polygons_in(shared, found, C["WATER_SOURCE_LAYER"], C["WATER_WHERE"])
+    group = water_catalog.polygon_groups(found)[0]
     out = dict(C)
-    out["WATER_SOURCE"] = files[0] if len(files) == 1 else files
-    out["WATER_SOURCE_LAYER"] = C["WATER_SOURCE_LAYER"] or groups[0][1]
-    out["WATER_WHERE"] = C["WATER_WHERE"] or groups[0][2]
-    if len(groups) > 1:                                 # providers side by side: each file is read with its own layer and filter
-        out["_WATER_LAYERS"], out["_WATER_WHERES"] = layers, wheres
-    if extra := found.get("extra"):
-        about = next(s for s in found["sources"] if s["name"] == extra["source"])
-        out["_WATER_EXTRA"] = {"paths": [str(shared / t["path"]) for t in found["tiles"] if t.get("source") == extra["source"]],
-                               "values": extra["values"], "label": about["label"], "cell_m": about.get("cell_m"),
-                               "detail_m": water_catalog.detail_of(found)}
+    out["WATER_SOURCE"] = what.files[0] if len(what.files) == 1 else what.files
+    out["WATER_SOURCE_LAYER"] = C["WATER_SOURCE_LAYER"] or group[1]
+    out["WATER_WHERE"] = C["WATER_WHERE"] or group[2]
+    if what.several:                                      # providers side by side: each file is read with its own layer and filter
+        out["_WATER_LAYERS"], out["_WATER_WHERES"] = what.layers, what.wheres
+    if what.extra:
+        out["_WATER_EXTRA"] = what.extra
     return out
 
 
@@ -1188,8 +992,8 @@ def plan_water_collect(C, create=False):
     masks, more = paint_area(C, "water_collect", "Collect surface water")
     own, made = border_input(C)
     params = {"WATER_PROVIDER": C["WATER_PROVIDER"], "catalogue": water_catalog.VERSION, "CRS_WKT": C["CRS_WKT"]} | more
-    if any(water_catalog.extra_wanted(k, C["DEM_RES_M"], C["WATER_EXTRA"]) for k in water_catalog.DETAIL_M):
-        params["extra"] = {**water_catalog.EXTRAS, "ccap_water": [1]}           # only then: other plans stay up to date
+    if extra := water_node.extra_sources(C["DEM_RES_M"], C["WATER_EXTRA"]):
+        params["extra"] = extra                                # only then: other plans stay up to date
     return Plan(stage_signature("water_collect", WATER_COLLECT_VERSION, params, own, masks + made), water_plan_path(C), [])
 
 
@@ -1201,65 +1005,14 @@ def stage_water_collect(C, force):
         return
     plan = plan_water_collect(C, create=True)
     if not stage_is_current(C, "water_collect", "Collect surface water", plan, force):
-        info(f"Collect surface water: {C['WATER_PROVIDER']}")
-        margin = C["DEM_RES_M"] * dem_catalog.MARGIN_CELLS
-        with step("Reading the land"):
-            parts = [g for p in cover_masks(C, "water_collect") for g in gpd.read_file(p).to_crs(C["CRS"]).geometry.values if g is not None]
-            lon, lat = dem_catalog.area_points(parts, C["CRS"], 3000.0, margin, outer_border(C).buffer(margin))
-        if not len(lon):
-            raise SystemExit("Collect surface water: there is no land inside the outermost border")
-        found = water_catalog.plan((lon, lat), C["WATER_PROVIDER"], info, cell_m=C["DEM_RES_M"], extra=C["WATER_EXTRA"])
-        for text in found["warnings"]:
-            warn(f"  {text}")
-        if not found["tiles"]:
-            raise SystemExit("Collect surface water: no lake and river data found for this map")
+        found = water_node.find(C, cover_masks(C, "water_collect"), outer_border(C), C["DEM_RES_M"], C["WATER_PROVIDER"], C["WATER_EXTRA"], "Collect surface water")
         tmp = plan.out.with_name(plan.out.name + ".part")
         dem_catalog.write_plan(tmp, found)
         put_result(C, "water_collect", tmp, plan.out)
         stage_done(C, "water_collect", plan)
-        for s in found["sources"]:
-            mine = [t for t in found["tiles"] if t["source"] == s["name"]]
-            info(f"  {s['label']}: {len(mine):,} file{'s' if len(mine) != 1 else ''}, {fetch.size_text(sum(t['size'] or 0 for t in mine))}")
+        tell_sources(found)
     view = water_view(C)
     need_files(C, "Collect surface water", water_sources(view) + extra_paths(view))
-
-
-def cover_raster(C, pre, path, force):
-    """Write `path`: the share (0..1) of every RES_M cell that is covered by the wanted classes. Reused when the source, classes and grid
-    are unchanged (it is the slow part), so the settings after it are quick to try. Returns (cover, transform)."""
-    res, classes = float(C[f"{pre}_RES_M"]), sorted(set(C[f"{pre}_CLASSES"]))
-    pad = C[f"{pre}_CLOSE_GAPS_M"] + C[f"{pre}_GROW_M"] + 2 * res      # room for the buffers, so the map edge leaves no trace inside it
-    x0, y0, x1, y1 = outer_border(C).bounds
-    x0, y0 = math.floor((x0 - pad) / res) * res, math.floor((y0 - pad) / res) * res
-    W, H = math.ceil((x1 + pad - x0) / res), math.ceil((y1 + pad - y0) / res)
-    transform = from_origin(x0, y0 + H * res, res, res)
-    sig = stage_signature("cover", COVER_VERSION, {"classes": classes, "grid": [x0, y0, W, H, res], "crs": C["CRS_WKT"]},
-                          raster_files(C, [C[f"{pre}_SOURCE"]]))
-    if path.exists() and not force:
-        try:
-            with rasterio.open(path) as src:
-                if src.tags().get("PREP_SIGNATURE") == sig:
-                    info(f"  {path.name}: unchanged, used again")
-                    return src.read(1), transform
-        except rasterio.errors.RasterioIOError:
-            pass                                          # damaged: made again
-    # a file, or tiles (a folder, a packed file) joined into one virtual raster
-    layers = dem_layers([C[f"{pre}_SOURCE"]], outer_border(C).bounds, C["RIO_CRS"], -1.0, info, lambda f: unpack(C, f),
-                        heights=False, listed=lambda folder: listed(C, folder))
-    out = np.zeros((H, W), dtype=np.float32)
-    found = set()
-    windows = list(_windows(W, H, 1024))
-    for layer in layers:                                  # tiles in several projections (UTM zones): one after the other, the higher share wins
-        _read_cover(C, pre, layer, res, classes, transform, windows, out, found, len(layers) > 1)
-    absent = [c for c in classes if c not in found]
-    if absent:
-        warn(f"{pre}_CLASSES: {', '.join(map(str, absent))} not found in {', '.join(l.label for l in layers)} on this map")
-    tmp = str(path) + ".part.tif"
-    with rasterio.open(tmp, "w", **_profile(transform, W, H, None, C["RIO_CRS"])) as dst:
-        dst.write(out, 1)
-        dst.update_tags(PREP_SIGNATURE=sig)
-    replace_file(tmp, path)
-    return out, transform
 
 
 def _cover_params(C, pre):
@@ -1290,61 +1043,21 @@ def _stage_cover(C, force, name, pre, label):
     if stage_is_current(C, name, label, plan, force):
         return
     C = cover_view(C)
-    out, (dbg, cover_path), params, crs = plan.out, plan.others, _cover_params(C, pre), C["CRS"]
-    masks = cover_masks(C, name)
-    res, close, grow = float(params["RES_M"]), params["CLOSE_GAPS_M"], params["GROW_M"]
+    dbg, cover_path = plan.others
+    params = _cover_params(C, pre)
+    masks, res = cover_masks(C, name), float(params["RES_M"])
     info(f"{label} from {os.path.basename(C[f'{pre}_SOURCE'])}: classes {', '.join(map(str, params['CLASSES']))}, {res:g} m cells")
     info(size_note(C, *(f"{pre}_{k}" for k in ("RES_M", "MIN_PATCH_KM2", "CLOSE_GAPS_M", "GROW_M", "FILL_HOLES_KM2", "MIN_PIECE_KM2"))))
     both = set(C["CROPS_CLASSES"] or ()) & set(C["ALL_VEG_CLASSES"] or ())
     if name == "crops" and both and C["CROPS_SOURCE"] == C["ALL_VEG_SOURCE"]:
         warn(f"classes {', '.join(map(str, sorted(both)))} are in ALL_VEG_CLASSES too: all vegetation is painted over cropland, so that "
              f"cropland won't show. Take them out of ALL_VEG_CLASSES")
-    cover, transform = cover_raster(C, pre, cover_path, force)
-
-    with step("Outlining the patches"):
-        mask = (cover >= params["MIN_COVER"]).astype(np.uint8)
-        min_cells = int(round(params["MIN_PATCH_KM2"] * 1e6 / (res * res)))
-        if min_cells > 1:                                 # patches smaller than this go, and so do gaps in the vegetation
-            mask = sieve(mask, min_cells, connectivity=8)
-        # traced along cell edges only (4): patches that touch at a corner stay apart here, which keeps every polygon valid
-        patches = [shapely.geometry.shape(g) for g, _ in shapes(mask, mask=mask.astype(bool), transform=transform, connectivity=4)]
-    if not patches:
-        warn(f"no {label.lower()} on this map: check {pre}_SOURCE and {pre}_CLASSES")
-    with step("Closing gaps"):
-        parts = shrink_parts(buffer_parts(patches, close), close)
-        parts = buffer_parts(parts, grow) if grow else _pieces(shapely.union_all(parts)) if parts else []
-    with step("Filling holes and smoothing"):
-        min_hole, filled, smooth = params["FILL_HOLES_KM2"] * 1e6, [], []
-        for p in parts:
-            holes = []
-            for r in p.interiors:
-                h = Polygon(r)
-                if h.area < min_hole:
-                    filled.append(h)
-                else:
-                    holes.append(smooth_ring(r, params["SMOOTH_PASSES"]))
-            smooth.append(Polygon(smooth_ring(p.exterior, params["SMOOTH_PASSES"]), holes))
-        valid = [q for g in shapely.make_valid(np.asarray(smooth, dtype=object)) for q in _pieces(g)] if smooth else []
-        veg = join_touching(valid) if valid else Polygon()
-    with step("Clipping to the land mask" + (" and the unmapped land" if len(masks) > 1 else "")):
-        land = read_area(masks, crs)
-        veg, dropped, min_piece = polys_only(veg.intersection(land)), [], params.get("MIN_PIECE_KM2", 0) * 1e6
-        if min_piece:                                     # too small to print, also after everything that could be joined up is
-            parts = _pieces(veg)
-            dropped, veg = [p for p in parts if p.area < min_piece], MultiPolygon([p for p in parts if p.area >= min_piece])
-        edited, added, removed = apply_edits(C, f"{pre}_EDITS", veg)
-        if not (added.is_empty and removed.is_empty):     # the land mask still wins over anything drawn
-            edited = polys_only(edited.intersection(land))
-            added, removed, veg = polys_only(edited.difference(veg)), polys_only(veg.difference(edited)), edited
-    final = [p for p in shapely.get_parts(veg) if not p.is_empty]
-    with step(f"Writing {out.name}"):
-        write_result(C, name, plan, final)
-        write_layers(dbg, {"patches": parts_gdf(patches, crs), "filled_holes": parts_gdf(filled, crs), "dropped_small": parts_gdf(dropped, crs),
-                           "edits_added": parts_gdf(shapely.get_parts(added), crs),
-                           "edits_removed": parts_gdf(shapely.get_parts(removed), crs)}, crs)
-    info(f"  {sum(p.area for p in patches) / 1e6:,.0f} km2 of patches -> {len(final):,} polygons, {veg.area / 1e6:,.0f} km2"
-         + (f"; filled {len(filled):,} holes < {params['FILL_HOLES_KM2']:g} km2" if filled else "")
-         + (f"; dropped {len(dropped):,} pieces < {params['MIN_PIECE_KM2']:g} km2" if dropped else "") + edits_note(added, removed))
+    s = SimpleNamespace(**{"min_piece_km2": 0.0, **{k.lower(): v for k, v in params.items() if k != "CLASSES"}})
+    cover, transform = cover_node.share(C, [C[f"{pre}_SOURCE"]], params["CLASSES"], res, cover_node.pad_of(s), outer_border(C), cover_path, force,
+                                        (pre, f"{pre}_CLASSES"))
+    made = cover_node.outlines(C, cover, transform, masks, s, label, f"{pre}_SOURCE and {pre}_CLASSES", edits_of(C, f"{pre}_EDITS"))
+    finish(C, name, plan, made.final, {**cover_node.debug_layers(made, C["CRS"]), **edit_layers(made, C["CRS"])})
+    cover_node.tell(made, s, edits_note(made.added, made.removed))
     stage_done(C, name, plan)
 
 
@@ -1392,19 +1105,11 @@ def plan_ice(C, create=False):
 
 
 def ice_gap_m(C):
-    """Glaciers closer together than this count as one for the smallest size: the thinnest line that prints, on the ground."""
-    return print_sizes.THIN_PER_NOZZLE * C["NOZZLE_MM"] * C["SCALE"] / 1000.0
+    return ice_node.gap_m(C["NOZZLE_MM"], C["SCALE"])
 
 
 def ice_groups(C, parts, min_area):
-    """Which glaciers to keep: those in a group of at least min_area (m2), a group being glaciers less than ice_gap_m apart. Too small one by
-    one, a field of small cirque glaciers still shows as a whole. Their outlines stay as they are: nothing is joined."""
-    groups = np.asarray(buffer_parts(parts, ice_gap_m(C) / 2, quad_segs=2), dtype=object)
-    inside, group = shapely.STRtree(groups).query(shapely.point_on_surface(np.asarray(parts, dtype=object)), predicate="within")
-    of = np.full(len(parts), -1)
-    of[inside] = group
-    area = np.bincount(of[of >= 0], weights=shapely.area(np.asarray(parts, dtype=object))[of >= 0], minlength=len(groups))
-    return np.array([o < 0 or area[o] >= min_area for o in of])                     # one not found (never seen): kept
+    return ice_node.groups(parts, min_area, ice_gap_m(C))
 
 
 def stage_ice(C, force):
@@ -1415,67 +1120,20 @@ def stage_ice(C, force):
     plan = plan_ice(C, create=True)
     if stage_is_current(C, "ice", "Glaciers", plan, force):
         return
-    out, (dbg,), crs = plan.out, plan.others, C["CRS"]
-    masks = cover_masks(C, "ice")
-    files = water_sources(C, "ICE_SOURCE")
-    info(f"Glaciers from {' and '.join(os.path.basename(p) for p in files)}")
+    files, crs = water_sources(C, "ICE_SOURCE"), C["CRS"]
+    info(f"Glaciers from {unmapped_node.file_names(files)}")
     info(size_note(C, "ICE_CLOSE_GAPS_M", "ICE_MIN_AREA_KM2"))
-    with step("Reading and dissolving the glaciers"):
-        ice, n_src = read_source(C, "ICE_SOURCE", mask_cell(C), outer_border(C).bounds, layer=C["ICE_SOURCE_LAYER"], touching=outer_border(C),
-                                 in_blocks=True)
-    parts = [p for p in shapely.get_parts(ice) if not p.is_empty]
-    if not parts:
-        warn("no glaciers on this map: check ICE_SOURCE")
-    if C["ICE_CLOSE_GAPS_M"] and parts:
-        with step("Closing gaps"):
-            parts = close_parts(parts, C["ICE_CLOSE_GAPS_M"])
-    min_area = C["ICE_MIN_AREA_KM2"] * 1e6                # judged before clipping: a glacier cut by the coast is still a big glacier
-    big = ice_groups(C, parts, min_area) if min_area and parts else np.ones(len(parts), bool)
-    kept, dropped = [p for p, b in zip(parts, big) if b], [p for p, b in zip(parts, big) if not b]
-    with step("Clipping to the land mask" + (" and the unmapped land" if len(masks) > 1 else "")):
-        land = read_area(masks, crs)
-        whole = MultiPolygon(kept)                        # pieces of a union: they don't overlap
-        ice = polys_only(whole.intersection(land))
-        off_land = polys_only(whole.difference(land))
-        edited, added, removed = apply_edits(C, "ICE_EDITS", ice)
-        if not (added.is_empty and removed.is_empty):     # the land mask still wins over anything drawn
-            edited = polys_only(edited.intersection(land))
-            added, removed, ice = polys_only(edited.difference(ice)), polys_only(ice.difference(edited)), edited
-    final = [p for p in shapely.get_parts(ice) if not p.is_empty]
-    with step(f"Writing {out.name}"):
-        write_result(C, "ice", plan, final)
-        write_layers(dbg, {"off_land": parts_gdf(shapely.get_parts(off_land), crs), "dropped_small": parts_gdf(dropped, crs),
-                           "edits_added": parts_gdf(shapely.get_parts(added), crs),
-                           "edits_removed": parts_gdf(shapely.get_parts(removed), crs)}, crs)
-    info(f"  {n_src:,} glaciers -> {len(final):,} polygons, {ice.area / 1e6:,.0f} km2; left out {off_land.area / 1e6:,.1f} km2 outside the land mask"
-         + (f"; dropped {len(dropped):,} smaller than {C['ICE_MIN_AREA_KM2']:g} km2 together with the glaciers less than {ice_gap_m(C):,.0f} m from them "
-            f"({sum(p.area for p in dropped) / 1e6:,.1f} km2)" if dropped else "")
-         + edits_note(added, removed))
+    s = SimpleNamespace(close_gaps_m=C["ICE_CLOSE_GAPS_M"], min_area_km2=C["ICE_MIN_AREA_KM2"])
+    made = ice_node.make(C, files, raster_values(C, "ICE_SOURCE") if any(is_raster(p) for p in files) else None, C["ICE_SOURCE_LAYER"], cover_masks(C, "ice"),
+                         outer_border(C), mask_cell(C), s, ice_gap_m(C), "ICE_SOURCE", edits_of(C, "ICE_EDITS"))
+    finish(C, "ice", plan, made.final, {**ice_node.debug_layers(made, crs), **edit_layers(made, crs)})
+    ice_node.tell(made, s, ice_gap_m(C), edits_note(made.added, made.removed))
     stage_done(C, "ice", plan)
 
 
 # ---------------------------------------------------------------- stage 7: surface water (lakes and rivers)
 WATER_VERSION = "water-v1"
-WATER_EXTRA_VERSION = 1            # of the way extra water from a raster is added (add_extra_water)
-EXTRA_GAP_CELLS = 2                # extra water within this many raster cells of the polygons is theirs (at least; or the polygons' own detail)
-
-
-def add_extra_water(water, extra, cell, min_area=0.0, detail=0.0):
-    """The polygons `water` plus the raster's `extra` water where they have none. Within 2 x gap of the polygons (gap: their detail on the
-    ground, at least EXTRA_GAP_CELLS cells) the water is theirs: their outlines win, and a shore the raster draws a little elsewhere adds
-    nothing. Of the rest, pieces of at least min_area m2 are added, grown back over that strip within the raster's water so a creek still
-    reaches its lake (taking the raster's shore only right there). Returns (water, the pieces added)."""
-    if extra.is_empty:
-        return water, []
-    reach = 2 * max(EXTRA_GAP_CELLS * cell, detail)
-    own = polys_only(extra.difference(water.buffer(reach, quad_segs=4))) if not water.is_empty else extra
-    pieces = np.array([p for p in shapely.get_parts(own) if p.area >= max(min_area, cell * cell)], dtype=object)
-    if not len(pieces):
-        return water, []
-    grown = polys_only(shapely.intersection(shapely.union_all(shapely.buffer(pieces, reach + cell, quad_segs=2)), extra))
-    added = polys_only(shapely.difference(grown, water)) if not water.is_empty else grown
-    added = [p for p in shapely.get_parts(added) if p.intersects(shapely.union_all(pieces))]
-    return polys_only(shapely.union_all([water, *added])), added
+WATER_EXTRA_VERSION, add_extra_water = water_node.EXTRA_VERSION, water_node.add_extra
 
 
 def _line_sizes():
@@ -1486,8 +1144,6 @@ def water_sources(C, key="WATER_SOURCE", want=...):
     """The files of WATER_SOURCE (or another key of _ONE_OR_MORE, or one of a single path), as a list, each with {cell} filled in (at_cell)."""
     paths = [C[key]] if isinstance(C[key], str) and C[key] else C[key] or []
     return [at_cell(C, key, p, want) for p in paths]
-
-
 
 
 def at_cell(C, key, path, want=...):
@@ -1520,23 +1176,6 @@ def plan_water(C, create=False):
                 folder / "water_mask.gpkg", [folder / "water_mask_debug.gpkg"])
 
 
-def river_lines(C, land):
-    """The lines of WATER_LINES_SOURCE on land that belong to something long enough, and how many lines there were."""
-    border, shared = outer_border(C), sources.shared_folder(C["_PROJECT"])
-    lines = np.concatenate([read_lines(sources.local(p, unpacked(C), info=info, shared=shared), C["CRS"], C["WATER_LINES_SOURCE_LAYER"],
-                                       C["WATER_LINES_WHERE"], touching=border) for p in water_sources(C, "WATER_LINES_SOURCE")])
-    n = len(lines)
-    # a river comes in many pieces, from one confluence to the next: what counts is the length of everything that hangs together
-    group = connected(lines)
-    length = np.bincount(group, weights=shapely.length(lines), minlength=1)
-    lines = lines[length[group] >= C["WATER_LINES_MIN_LENGTH_M"]] if n else lines
-    shapely.prepare(land)
-    inside = shapely.contains_properly(land, lines)
-    cut = shapely.get_parts(shapely.intersection(lines[~inside], land)) if (~inside).any() else np.array([], dtype=object)
-    cut = shapely.get_parts(cut)                          # a collection can hold multi-part lines
-    return np.concatenate([lines[inside], cut[shapely.length(cut) > 0]]), n
-
-
 def stage_water(C, force):
     """Lake and river polygons -> the big ones, joined up, small pieces and islands dropped, widened so they show on the print."""
     if C["WATER_SOURCE"] is None and not C["WATER_LINES_SOURCE"]:
@@ -1546,83 +1185,24 @@ def stage_water(C, force):
     C = water_view(C)
     if stage_is_current(C, "water", "Surface water", plan, force):
         return
-    out, (dbg,), crs = plan.out, plan.others, C["CRS"]
-    masks = cover_masks(C, "water")
-    info("Surface water from " + " and ".join(os.path.basename(p) for p in (*water_sources(C), *water_sources(C, "WATER_LINES_SOURCE"))))
+    crs, files = C["CRS"], water_sources(C)
+    polygons = SimpleNamespace(files=files, layers=C.get("_WATER_LAYERS") or [C["WATER_SOURCE_LAYER"]], wheres=C.get("_WATER_WHERES") or [C["WATER_WHERE"]],
+                               several="_WATER_LAYERS" in C, extra=C.get("_WATER_EXTRA"))
+    rivers = SimpleNamespace(files=water_sources(C, "WATER_LINES_SOURCE"), layer=C["WATER_LINES_SOURCE_LAYER"], where=C["WATER_LINES_WHERE"])
+    info(f"Surface water from {unmapped_node.file_names(files + rivers.files)}")
     info(size_note(C, *(s.ground for s in print_sizes.SIZES["water"] if C["WATER_LINES_SOURCE"] or s.ground not in _line_sizes())))
-    with step("Reading and dissolving the lakes and rivers"):
-        water, n_src, lines, n_lines = Polygon(), 0, [], 0
-        if C["WATER_SOURCE"]:
-            water, n_src = read_union([sources.local(p, unpacked(C), info=info, shared=sources.shared_folder(C["_PROJECT"])) for p in water_sources(C)], crs,
-                                      C["WATER_SOURCE_LAYER"], C.get("_WATER_WHERES") or C["WATER_WHERE"], touching=outer_border(C),
-                                      min_km2=C["WATER_MIN_SOURCE_KM2"], in_blocks=True, join_by=C["WATER_JOIN_BY"], layers=C.get("_WATER_LAYERS"))
-            water = polys_only(shapely.force_2d(water))
-    if C["WATER_SOURCE"] and water.is_empty:
-        warn("no lakes or rivers on this map: check WATER_SOURCE, WATER_WHERE and WATER_MIN_SOURCE_KM2")
-    extra_added = []
-    if extra := C.get("_WATER_EXTRA"):
-        cell = mask_cell(C)
-        raster, _ = read_raster_union(C, extra["paths"], extra["values"], cell, outer_border(C).bounds, f"Reading the water of {extra['label']}")
-        with step(f"Adding water the polygons lack, from {extra['label']}"):
-            cell = max(cell, extra["cell_m"] or 0)           # read_raster_union never traces finer than the raster
-            water, extra_added = add_extra_water(water, raster, cell, C["WATER_MIN_SOURCE_KM2"] * 1e6, extra["detail_m"])
-        more = sum(p.area for p in extra_added)
-        info(f"  {len(extra_added):,} pieces of water added from {extra['label']}, "
-             + (f"{more / 1e6:,.2f} km2" if more >= 1e5 else f"{more:,.0f} m2"))
-    with step("Clipping to the land mask" + (" and the unmapped land" if len(masks) > 1 else "")):
-        land = read_area(masks, crs)
-        source = [p for p in shapely.get_parts(polys_only(water.intersection(land))) if not p.is_empty]
-    if C["WATER_LINES_SOURCE"]:
-        with step("Reading the rivers drawn as lines"):
-            lines, n_lines = river_lines(C, land)
-        if not len(lines):
-            warn("no rivers drawn as lines on this map: check WATER_LINES_SOURCE, WATER_LINES_WHERE and WATER_LINES_MIN_LENGTH_MM")
-    with step("Closing gaps"):
-        parts = close_parts(source, C["WATER_CLOSE_GAPS_M"])
-    with step("Dropping small pieces, filling islands and widening"):
-        min_area, min_hole, filled, kept = C["WATER_MIN_AREA_KM2"] * 1e6, C["WATER_FILL_HOLES_KM2"] * 1e6, [], []
-        dropped = [p for p in parts if p.area < min_area]
-        for p in parts:
-            if p.area >= min_area:
-                holes = [Polygon(r) for r in p.interiors]
-                filled += [h for h in holes if h.area < min_hole]
-                kept.append(Polygon(p.exterior, [h.exterior for h in holes if h.area >= min_hole]))
-        # not clipped to the land again: the tiler never paints the sea, and a river that stops exactly on the coastline would leave
-        # specks of land colour along its mouth
-        parts = buffer_parts(kept, C["WATER_GROW_M"], 5)
-    if C["WATER_MIN_WIDTH_M"] and parts:
-        with step("Widening what is too narrow to print"):
-            parts = widen_narrow(parts, C["WATER_MIN_WIDTH_M"], known=2 * C["WATER_GROW_M"])
-    if len(lines) and C["WATER_LINES_WIDTH_M"]:           # they have their width already: not widened with the others
-        with step("Giving the lines their width"):
-            drawn = shapely.buffer(lines, C["WATER_LINES_WIDTH_M"] / 2, quad_segs=5)
-            parts = _pieces(union_in_blocks(np.concatenate([np.asarray(parts, dtype=object), drawn])))
-    if C["WATER_MIN_LAND_M"] and parts:
-        with step("Filling land too narrow to print"):        # last: widening makes the land between two channels narrower
-            parts = close_parts(parts, C["WATER_MIN_LAND_M"] / 2)
-    with step("Applying hand edits"):
-        water = polys_only(shapely.union_all(parts))
-        water, added, removed = apply_edits(C, "WATER_EDITS", water)
-    if len(lines) and water.area > 0.2 * land.area:
-        warn(f"{water.area / land.area:.0%} of the land is water now: too many rivers for this scale? Keep the bigger ones with WATER_LINES_WHERE, "
-             "e.g. by stream order or discharge")
-    final = [p for p in shapely.get_parts(water) if not p.is_empty]
-    with step(f"Writing {out.name}"):
-        write_result(C, "water", plan, final)
-        write_layers(dbg, {"source_on_land": parts_gdf(source, crs), **({"extra_added": parts_gdf(extra_added, crs)} if extra else {}), "lines_on_land": gpd.GeoDataFrame(geometry=list(lines), crs=crs), "dropped_small": parts_gdf(dropped, crs),
-                           "filled_islands": parts_gdf(filled, crs), "edits_added": parts_gdf(shapely.get_parts(added), crs),
-                           "edits_removed": parts_gdf(shapely.get_parts(removed), crs)}, crs)
-    if n_lines:
-        info(f"  {n_lines:,} river lines, {float(shapely.length(lines).sum()) / 1e3:,.0f} km of them used")
-    info(f"  {n_src:,} lakes and rivers of {C['WATER_MIN_SOURCE_KM2']:g} km2 and up ({sum(p.area for p in source) / 1e6:,.0f} km2 on land) -> "
-         f"{len(final):,} polygons, {water.area / 1e6:,.0f} km2; dropped {len(dropped):,} small pieces, filled {len(filled):,} islands"
-         + edits_note(added, removed))
+    s = SimpleNamespace(join_by=C["WATER_JOIN_BY"], **{z.ground.lower().removeprefix("water_"): C[z.ground] for z in print_sizes.SIZES["water"]})
+    made = water_node.make(C, polygons, rivers, cover_masks(C, "water"), outer_border(C), mask_cell(C), s,
+                           ("WATER_SOURCE, WATER_WHERE and WATER_MIN_SOURCE_KM2", "WATER_LINES_SOURCE, WATER_LINES_WHERE and WATER_LINES_MIN_LENGTH_MM",
+                            "WATER_LINES_WHERE"), edits_of(C, "WATER_EDITS"))
+    finish(C, "water", plan, made.final, {**water_node.debug_layers(made, crs), **edit_layers(made, crs)})
+    water_node.tell(made, s, edits_note(made.added, made.removed))
     stage_done(C, "water", plan)
 
 
 # ---------------------------------------------------------------- stage 8: tile grid
-GRID_VERSION = "grid-v4"
-GRID_LATLON, GRID_RECTANGULAR = "latlon", "rectangular"      # GRID_LINES: along parallels and meridians, or straight along the map's x and y
+GRID_VERSION = grid_node.VERSION
+GRID_LATLON, GRID_RECTANGULAR = grid_node.LATLON, grid_node.RECTANGULAR      # GRID_LINES: along parallels and meridians, or straight along the map's x and y
 GRID_LINES = (GRID_LATLON, GRID_RECTANGULAR)
 _GRID_BUILD_KEYS = ("DUAL_W_MM", "DUAL_D_MM", "PRIME_TOWER_AUTOPLACE", "PRIME_TOWER_DEPTH_MM", "PRIME_TOWER_GAP_MM", "BASE_MM")
 _GRID_PLATE_KEYS = ("DUAL_X_MM", "PRIME_TOWER_CORNER", "TILE_SHIFT_FOR_TOWER", "TILE_SHIFT_STEP_MM", "ROTATE_FOR_BALANCE", "ROTATE_MIN_GAIN_MM",
@@ -1655,15 +1235,6 @@ def plan_grid(C, create=False):
     return Plan(stage_signature("tile_grid", GRID_VERSION, params, own, made), out, [out.with_name("tile_grid_debug.gpkg")])
 
 
-def _upright_size(g, mm):
-    """(width, height) in mm of the tightest rectangle around a tile, which may lie at an angle: the width is the side nearest to the map's x."""
-    a, b, c = shapely.get_coordinates(shapely.minimum_rotated_rectangle(g))[:3]
-    one, two = np.abs(b - a), np.abs(c - b)
-    if one[0] * two[1] < one[1] * two[0]:
-        one, two = two, one
-    return float(np.hypot(*one)) / mm, float(np.hypot(*two)) / mm
-
-
 def stage_grid(C, force):
     """Rows and columns of tiles along parallels and meridians (or, with GRID_LINES "rectangular", straight along the map's x and y), as few as
     the printer allows, by the same rules as the tiler (layout.plate_check). A first version, to be refined by hand."""
@@ -1673,44 +1244,13 @@ def stage_grid(C, force):
     plan = plan_grid(C, create=True)
     if stage_is_current(C, "tile_grid", "Tile grid", plan, force):
         return
-    out, (dbg,), crs, b, mm = plan.out, plan.others, C["CRS"], C["BUILD"], C["SCALE"] / 1000.0
-    tpl, tower = _grid_template(C)
-    # without a template nobody knows how big the tower is, and the tiler doesn't place it: a strip for it. With one, every tile is tried on the plate
-    strip = b["PRIME_TOWER_DEPTH_MM"] + b["PRIME_TOWER_GAP_MM"] if b["PRIME_TOWER_AUTOPLACE"] and not tpl else 0.0
-    sizes = largest_tile_mm(b["DUAL_W_MM"], b["DUAL_D_MM"], C["GRID_TILE_MARGIN_MM"], strip)
-    if not sizes:
-        raise SystemExit("config: no room for a tile on the plate: lower GRID_TILE_MARGIN_MM")
-    info(f"Tile grid for a {b['DUAL_W_MM']:g} x {b['DUAL_D_MM']:g} mm plate: tiles up to {' or '.join(f'{w:g} x {d:g}' for w, d in sizes)} mm"
-         + (" (the rest is for the prime tower)" if strip else f", with room for a prime tower of {tower[0]:g} x {tower[1]:g} mm" if tower else ""))
     cfg = load_tiler_config(C["BUILD_CONFIG"])
-    problem = plate_check(cfg, load_outline(cfg, cfg.BORDER_PATH))
-    reach = max(3.0, 0.25 * b["BASE_MM"]) * mm            # a bullnose edge grows about 0.21 x BASE_MM out of the border
-    latlon = C["GRID_LINES"] == GRID_LATLON
-    with step("Trying grids on the plate"):
-        found = make_grid(outer_border(C), [(w * mm, d * mm) for w, d in sizes], reach, C["GRID_JOIN_BELOW_PERCENT"] / 100.0, crs if latlon else None,
-                          lambda cell: not problem(cell))
-    if found is None:
-        raise SystemExit("No grid was found whose tiles all fit the printer: lower GRID_TILE_MARGIN_MM, or check the sizes of the printer")
-    cells, held, graticule = found
-    if latlon and not graticule:
-        info("  meridians and parallels make no grid here (the map lies around a pole, or where its projection ends): the lines follow the map's own x and y")
-    size = [_upright_size(g, mm) for g in held]
-    ids = list(range(1, len(cells) + 1))
-    with step(f"Writing {out.name}"):
-        grid = gpd.GeoDataFrame({"tile_id": ids}, geometry=cells, crs=crs)
-        write_layers(out, {"tile_grid": grid}, crs, put=lambda tmp, o: put_result(C, "tile_grid", tmp, o))
-        write_layers(dbg, {"tile_shapes": gpd.GeoDataFrame({"tile_id": ids, "width_mm": [round(w, 1) for w, _ in size], "height_mm": [round(h, 1) for _, h in size]},
-                                                           geometry=held, crs=crs)}, crs)
-    areas = [g.area / mm ** 2 / 100 for g in held]
-    info(f"  {len(cells)} tiles of {min(areas):,.0f} to {max(areas):,.0f} cm2, the widest {max(w for w, _ in size):.0f} mm, the highest {max(h for _, h in size):.0f} mm "
-         f"(sizes in the tile_shapes layer of {dbg.name})")
-    split = [str(i) for i, g in zip(ids, held) if len(shapely.get_parts(g)) > 1]
-    if split:
-        info(f"  in more than one piece: tile {', '.join(split)}")
-    check = check_grid(cfg, grid, cfg.BORDER_PATH)                     # once more, as the app and the tiler do it: the grid as a whole
-    for i, why in check.why.items():
-        warn(f"tile {grid.at[i, 'tile_id']} does not fit the printer: {why}")
-    info("  a first version: move the lines in QGIS as you like, your version is kept")
+    s = SimpleNamespace(lines=C["GRID_LINES"], margin_mm=C["GRID_TILE_MARGIN_MM"], join_below_percent=C["GRID_JOIN_BELOW_PERCENT"])
+    made = grid_node.make(cfg, cfg.BORDER_PATH, outer_border(C), s, "GRID_TILE_MARGIN_MM")
+    with step(f"Writing {plan.out.name}"):
+        write_layers(plan.out, {"tile_grid": made.grid}, C["CRS"], put=lambda tmp, o: put_result(C, "tile_grid", tmp, o))
+        write_layers(plan.others[0], {"tile_shapes": made.shapes}, C["CRS"])
+    grid_node.tell(cfg, made, cfg.BORDER_PATH, plan.others[0].name)
     stage_done(C, "tile_grid", plan)
 
 
@@ -1765,31 +1305,18 @@ def stage_bowties(C, force):
     plan = plan_bowties(C, create=True)
     if stage_is_current(C, "bowties", "Bow-tie connectors", plan, force):
         return
-    cfg, b = load_tiler_config(C["BUILD_CONFIG"]), bowtie(C)
-    info(f"Bow-tie connectors, {b.width:g} mm wide ({b.waist:g} at the seam) and {b.length:g} mm long")
-    grid = gpd.read_file(cfg.GRID_PATH).to_crs(C["CRS"])
-    border = load_outline(cfg, cfg.BORDER_PATH, grid_clip_box(cfg, grid.total_bounds))
-    with step("Placing the connectors"):
-        found, unplaced, n_edges = place_bowties(cfg.MM_TO_M, b, grid, border)
-    column = tile_id_column([c for c in grid.columns if c != grid.geometry.name], cfg.TILE_ID_FIELD)
-
-    def pair(rows):
-        return "/".join(tile_label(None if column is None else grid.at[i, column], i) for i in rows)
+    cfg = load_tiler_config(C["BUILD_CONFIG"])
+    made = joints_node.make_connectors(cfg, bowtie(C), cfg.GRID_PATH, cfg.BORDER_PATH, cfg.TILE_ID_FIELD)
     with step(f"Writing {plan.out.name}"):
-        gdf = gpd.GeoDataFrame({"size": [c.size for c in found], "tiles": [pair(c.rows) for c in found]}, geometry=[c.shape for c in found], crs=C["CRS"])
-        write_layers(plan.out, {"bowties": gdf}, C["CRS"], put=lambda tmp, o: put_result(C, "bowties", tmp, o))
-    small = sum(c.size != "full" for c in found)
-    info(f"  {len(found)} connectors on {n_edges - len(unplaced)} of {n_edges} shared edges" + (f", {small} of them smaller: the edge is short" if small else ""))
-    if unplaced:
-        warn(f"no connector fits between tiles {', '.join(map(pair, unplaced))}")
-    info("  move, add, resize or delete them in QGIS as you like, your version is kept")
+        write_layers(plan.out, {"bowties": made.table}, C["CRS"], put=lambda tmp, o: put_result(C, "bowties", tmp, o))
+    joints_node.tell_connectors(made)
     stage_done(C, "bowties", plan)
 
 
 # ---------------------------------------------------------------- stage 10: mounting holes
 MOUNT_VERSION = "mount-v2"
 _MOUNT_BUILD_KEYS = ("MOUNT_HOLE_DIAMETER_MM", "TEMPLATES_MOUNT_HOLE_DIAMETER_MM", "SIMPLIFY_MM", "BASE_MM")
-MOUNT_WALL_MM = 3.0                # at least this much plastic between a hole and the edge of its tile
+MOUNT_WALL_MM = joints_node.WALL_MM
 
 
 def plan_mount(C, create=False):
@@ -1821,44 +1348,13 @@ def stage_mount(C, force):
     if stage_is_current(C, "mount_points", "Mounting holes", plan, force):
         return
     cfg = load_tiler_config(C["BUILD_CONFIG"])
-    crs, mm = C["CRS"], cfg.MM_TO_M
-    info(f"Mounting holes {C['MOUNT_EDGE_MM']:g} mm from the edges, nothing more than {C['MOUNT_OVERHANG_MM']:g} mm outside the holes")
-    grid = gpd.read_file(cfg.GRID_PATH).to_crs(crs)
-    area = grid_clip_box(cfg, grid.total_bounds)
-    border = load_outline(cfg, cfg.BORDER_PATH, area)
-    edge = border.boundary.buffer(EDGE_TOL_MM * mm)
-    pockets = bowtie_pockets(cfg, grid, load_bowties(cfg))[0] if cfg.BOWTIES_PATH else {i: [] for i in grid.index}
-    wall = MOUNT_WALL_MM if C["BOWTIE_WALL_MM"] is None else C["BOWTIE_WALL_MM"]
-    radius = max(cfg.MOUNT_HOLE_DIAMETER_MM, cfg.TEMPLATES_MOUNT_HOLE_DIAMETER_MM) / 2
-    column = tile_id_column([c for c in grid.columns if c != grid.geometry.name], cfg.TILE_ID_FIELD)
-    points, names, bare, loose = [], [], [], []
-    with step("Placing the holes"):
-        for i, cell in grid.geometry.items():
-            shape = Polygon() if cell is None else polys_only(shapely.make_valid(cell).intersection(border))
-            if shape.is_empty:
-                continue
-            name = tile_label(None if column is None else grid.at[i, column], i)
-            taken = shapely.union_all(pockets[i]).buffer((radius + wall) * mm) if pockets[i] else Polygon()
-            for setback in sorted({C["LAYOUT_SETBACK_MM"] or 0, 0}, reverse=True):       # clear of the edge of the layout, too, if there is room
-                found, without = place_holes(shape, shape.boundary.difference(edge), taken, C["MOUNT_EDGE_MM"] * mm, C["MOUNT_OVERHANG_MM"] * mm,
-                                             (radius + MOUNT_WALL_MM + setback) * mm)
-                if found and not without:
-                    break
-            points += found
-            names += [name] * len(found)
-            if not found:
-                bare.append(name)
-            elif without:
-                loose.append(name)
+    s = SimpleNamespace(edge_mm=C["MOUNT_EDGE_MM"], overhang_mm=C["MOUNT_OVERHANG_MM"], setback_mm=C["LAYOUT_SETBACK_MM"] or 0,
+                        diameter_mm=max(cfg.MOUNT_HOLE_DIAMETER_MM, cfg.TEMPLATES_MOUNT_HOLE_DIAMETER_MM),
+                        connector_wall_mm=MOUNT_WALL_MM if C["BOWTIE_WALL_MM"] is None else C["BOWTIE_WALL_MM"])
+    made = joints_node.make_holes(cfg, cfg.GRID_PATH, cfg.BORDER_PATH, bool(cfg.BOWTIES_PATH), s, cfg.TILE_ID_FIELD)
     with step(f"Writing {plan.out.name}"):
-        write_layers(plan.out, {"mount_points": gpd.GeoDataFrame({"tile": names}, geometry=points, crs=crs)}, crs,
-                     put=lambda tmp, o: put_result(C, "mount_points", tmp, o))
-    info(f"  {len(points)} holes in {len(set(names))} tiles")
-    if bare:
-        warn(f"no room for a mounting hole in tile {', '.join(bare)}")
-    if loose:
-        warn(f"a separate piece without a mounting hole in tile {', '.join(loose)}")
-    info("  move, add or delete points in QGIS as you like, your version is kept")
+        write_layers(plan.out, {"mount_points": made.table}, C["CRS"], put=lambda tmp, o: put_result(C, "mount_points", tmp, o))
+    joints_node.tell_holes(made)
     stage_done(C, "mount_points", plan)
 
 
@@ -1884,18 +1380,11 @@ def stage_layout(C, force):
     plan = plan_layout(C, create=True)
     if stage_is_current(C, "layout_border", "Layout border", plan, force):
         return
-    mm = C["SCALE"] / 1000.0
     info(f"Layout border {C['LAYOUT_SETBACK_MM']:g} mm inside the outermost border")
-    border = outer_border(C)
-    inner = polys_only(border.buffer(-C["LAYOUT_SETBACK_MM"] * mm, quad_segs=16))
-    parts = [p for p in shapely.get_parts(inner) if not p.is_empty]
-    if not parts:
-        raise SystemExit("config: nothing is left of the outermost border: lower LAYOUT_SETBACK_MM")
+    parts, lost = grid_node.inner_border(outer_border(C), C["LAYOUT_SETBACK_MM"], C["SCALE"] / 1000.0, "LAYOUT_SETBACK_MM")
     with step(f"Writing {plan.out.name}"):
         write_result(C, "layout_border", plan, parts)
-    lost = sum(not p.intersects(inner) for p in shapely.get_parts(border))
-    if lost:
-        warn(f"{lost} part{'s' if lost > 1 else ''} of the outermost border too narrow for it: no layout there")
+    grid_node.tell_lost(lost)
     stage_done(C, "layout_border", plan)
 
 

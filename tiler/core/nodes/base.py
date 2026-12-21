@@ -9,7 +9,7 @@ from typing import NamedTuple
 import geopandas as gpd
 from rasterio.crs import CRS as RioCRS
 
-from tiler.core import prep_tools
+from tiler.core import prep_tools, print_sizes
 from tiler.core.common import cell_size_m, parse_crs, print_scale
 from tiler.core.prep_tools import parts_gdf, read_union, write_layers
 
@@ -48,6 +48,7 @@ class Node:
     editable = False               # its result is meant to be edited by hand: such a file is kept when the node is out of date
     passes_on = False              # muted: a filter hands on its first input; anything else is left out
     read_in_params = ()            # inputs of which only the part in params() counts, not the whole file
+    for_others = ()                # settings only the nodes after it read (a layer's filament): they don't put its own result out of date
 
     @property
     def may_drop(self):
@@ -58,6 +59,34 @@ class Node:
         super().__init_subclass__(**kw)
         if cls.__dict__.get("type"):
             REGISTRY[cls.type] = cls
+
+    def set_up(self, raw):
+        """This node with what depends on its settings (`raw`: as in the file) filled in, e.g. a File node's output; returns itself."""
+        return self
+
+    @classmethod
+    def start_with(cls, wanted):
+        """{setting: value} for a new node that has to give `wanted` (a type)."""
+        return {}
+
+    def ground(self, ctx):
+        """{name: m or km2} of its sizes on the print, on the ground: close_gaps_mm -> close_gaps_m. One that isn't set comes from the nozzle."""
+        frame = ctx.frame
+        return {print_sizes.ground_name(s.key): print_sizes.on_the_ground(s, getattr(ctx.s, s.key), frame.page.nozzle_mm, frame.scale)
+                for s in self.settings if s.kind == "size"}
+
+    def sized(self, ctx):
+        """Its settings, with the sizes on the ground, too."""
+        return SimpleNamespace(**vars(ctx.s), **self.ground(ctx))
+
+    def size_note(self, ctx):
+        """What its sizes are on the print and on the ground, for the log."""
+        out, frame = [], ctx.frame
+        for (name, value), s in zip(self.ground(ctx).items(), (s for s in self.settings if s.kind == "size")):
+            mm = getattr(ctx.s, s.key)
+            mm = mm if print_sizes.is_set(mm) else print_sizes.nozzle_size(s, frame.page.nozzle_mm)
+            out.append(f"{s.label} {mm:.2g} {'mm2 = ' if name.endswith('_km2') else 'mm = '}{value:g} {'km2' if name.endswith('_km2') else 'm'}")
+        return "  sizes: " + ", ".join(out)
 
     def problems(self, ctx):
         """[text] of what is wrong with its settings, before anything has run. Changes nothing."""
@@ -83,9 +112,10 @@ class Node:
         raise NotImplementedError
 
     def preview(self, ctx):
-        """What to draw: [(kind, path)]. Kind mask, outline or raster: the file itself; land, tiles or plate: the node's own land(), areas(),
-        or the print's plate."""
-        kinds = {"mask": "mask", "layer": "mask", "frame": "outline", "heights": "raster"}
+        """What to draw: [(kind, path)]. Kind mask, outline or raster: the file itself; grid: tiles that fit the plate or
+        don't, as its fits() says; land, tiles or plate: the node's own land(), areas(), or the print's plate."""
+        kinds = {"mask": "mask", "layer": "mask", "frame": "outline", "heights": "raster", "grid": "grid", "connectors": "connectors", "holes": "holes",
+                 "sheet": "outline"}
         return [(kinds[o.type], ctx.folder / o.file) for o in self.outputs if o.type in kinds]
 
 
@@ -173,8 +203,12 @@ class Ctx:
         self.put(tmp, out)
 
     def write_polygons(self, file, geoms):
+        self.write_table(file, parts_gdf(geoms, self.crs))
+
+    def write_table(self, file, gdf):
+        """One layer, called like the file."""
         out = self.out(file)
-        write_layers(out, {out.stem: parts_gdf(geoms, self.crs)}, self.crs, put=self.put)
+        write_layers(out, {out.stem: gdf}, gdf.crs, put=self.put)
 
     def write_debug(self, file, layers):
         write_layers(self.out(file), layers, self.crs)
