@@ -69,6 +69,7 @@ class Kept(NamedTuple):
 
 
 class TileView(QWidget):
+    keys_name, waiting_text = "bowties", "Prep running: preview after it finishes."
     working = Signal()                                              # what works_on() or is_ready() says has changed
 
     def __init__(self, may_read, busy, at_once):
@@ -182,17 +183,20 @@ class TileView(QWidget):
 
     def _room(self):
         """Whether one more fits in next to the other tiles of this project: more would only push those out."""
-        here = sum(k.size for (folder, _tag), k in self._kept.items() if folder == str(self.project.folder))
+        here = sum(k.size for (folder, *_), k in self._kept.items() if folder == str(self.project.folder))
         return here + (len(self._runs) + 1) * BIGGEST <= CACHE_BYTES
 
     def _start(self, tag):
         folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         out = Path(folder.name) / "tile.npz"
-        self._runs[tag] = p = TileProcess(self.project.folder / FILES["project"], ["--tile", tag, "--out", str(out), "--with", json.dumps(self._live())], self)
+        self._runs[tag] = p = self._process(tag, out)
         p.state, p.folder = self._state(tag), folder
         p.ended.connect(lambda ok: self._ended(tag, ok, out))
         p.start()
         self.working.emit()
+
+    def _process(self, tag, out):
+        return TileProcess(self.project.folder / FILES["project"], ["--tile", tag, "--out", str(out), "--with", json.dumps(self._live())], self)
 
     def _ended(self, tag, ok, out):
         run, tile, error = self._runs[tag], None, ""
@@ -286,13 +290,13 @@ class TileView(QWidget):
 
     def _show_text(self):
         coming = self.tag is not None and (self.tag in self._runs or self.tag in self._todo)
-        name = "the layout" if self.tag == LAYOUT else "the bowties" if self.tag == KEYS else f"tile {self.label}"
+        name = "the layout" if self.tag == LAYOUT else f"the {self.keys_name}" if self.tag == KEYS else f"tile {self.label}"
         if not self.project or not self.tag:
             text = ""
         elif self.tile is not None and self._drawn and self.tag == KEYS:
             t = self.tile
             some = [f"{n} for the {what}, {mm:g} mm thick" for n, what, mm in ((t.tile_keys, "tiles", round(t.high_mm, 2)), (t.layout_keys, "layout", self._drawn[2])) if n]
-            text = f"Bowties: {'; '.join(some)}; {t.plates} plate{'' if t.plates == 1 else 's'}" + (" (updating)" if coming else "")
+            text = f"{self.keys_name.capitalize()}: {'; '.join(some)}; {t.plates} plate{'' if t.plates == 1 else 's'}" + (" (updating)" if coming else "")
         elif self.tile is not None and self._drawn and self.tag == LAYOUT:
             n = self.tile.sheets
             text = f"Layout: {n} sheet{'' if n == 1 else 's'}, {self._drawn[2]:g} mm thick" + ("" if self.solid.start() else ", top view, north up") + (" (updating)" if coming else "")
@@ -302,7 +306,7 @@ class TileView(QWidget):
             text = f"Tile {self.label}: {w:.0f} × {h:.0f} mm, " + ("" if self.solid.start() else "top view, north up, ") + (f"land ≤ {high:.1f} mm above sea" if high else "no land") + (
                 " (updating)" if coming else "")
         elif not self.may_read():
-            text = "Prep running: preview after it finishes."
+            text = self.waiting_text
         elif coming:
             text = f"Rendering {name}..."
         else:

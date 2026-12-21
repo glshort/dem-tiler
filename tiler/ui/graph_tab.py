@@ -9,7 +9,7 @@ from pathlib import Path
 from PySide6.QtCore import QEvent, QProcess, Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QPlainTextEdit,
-                               QPushButton, QScrollArea, QSplitter, QVBoxLayout, QWidget)
+                               QPushButton, QScrollArea, QSplitter, QStackedWidget, QTextBrowser, QVBoxLayout, QWidget)
 
 from tiler.core.graph import FILE, Graph, GraphError, basics
 from tiler.core.take_in import take_in
@@ -22,6 +22,7 @@ from tiler.ui.prep_process import PrepProcess
 from tiler.ui.prep_tab import add_text, capital
 from tiler.ui.preview import _stamp
 from tiler.ui.project import ProjectError, check_name
+from tiler.ui.tiles_page import TilesPage
 
 TOGETHER_S = 1.5                                       # changes of one field that follow each other this fast are one step for Undo
 CHECK_AFTER_MS = 400                                   # after a change: while someone types, not after every letter
@@ -103,6 +104,8 @@ class GraphTab(QWidget):
         self.trouble = {}                                           # {id: {"text", "seen"}} of nodes that failed, until something about them changes
         self._undo, self._redo, self._last = [], [], (None, 0.0)    # texts of the graph; (what the last change was, when)
         self._check, self._run_, self._todo, self._stale = None, None, None, True
+        self._look, self._looked = None, {}                         # the process that asks for the state of each tile; {node: what it was asked about}
+        self._page = 0                                              # (file, its stamp) of the text on screen
         self._queue, self._doing, self._labels = [], {}, {}         # ids of the run still to come; {id: (text, share)} of those running
         self._seen_files = None
         self.watch = DownloadsWatch(self)
@@ -110,7 +113,12 @@ class GraphTab(QWidget):
         self._soon = QTimer(self, singleShot=True, interval=CHECK_AFTER_MS)
         self._soon.timeout.connect(self.check)
 
-        self.canvas, self.map = Canvas(), NodeMap()
+        self.canvas, self.map, self.text = Canvas(), NodeMap(), QTextBrowser(openExternalLinks=True)
+        self.tiles = TilesPage(window, lambda: not self.running)
+        self.tiles.build.connect(lambda node, tags, again: self.run(node, tiles=tags, again=again))
+        self.below = QStackedWidget()                               # what the picked node made: on a map, tile by tile, or as text
+        for page in (self.map, self.tiles, self.text):
+            self.below.addWidget(page)
         self.buttons, bar = {}, QHBoxLayout()
         for name, text, tip, action, gap in (
                 ("add", "Add node", "Tab, or right-click on the canvas", self._add_from_button, True),
@@ -148,7 +156,7 @@ class GraphTab(QWidget):
         self.log = QPlainTextEdit(readOnly=True, maximumBlockCount=10_000)
         self.log.setPlaceholderText("Log")
         left, right, split_ = QSplitter(Qt.Orientation.Vertical), QSplitter(Qt.Orientation.Vertical), QSplitter(Qt.Orientation.Horizontal)
-        for splitter, parts, sizes in ((left, (self.side, self.log), (70, 30)), (right, (self.canvas, self.map), (55, 45)),        # %
+        for splitter, parts, sizes in ((left, (self.side, self.log), (70, 30)), (right, (self.canvas, self.below), (55, 45)),        # %
                                        (split_, (left, right), (22, 78))):
             for i, part in enumerate(parts):
                 splitter.addWidget(part)
@@ -180,6 +188,8 @@ class GraphTab(QWidget):
         self.log.clear()
         self.canvas.fitted, self.canvas.picked = True, graph.ids[:1] if graph else []
         self.map.view.fitted = True
+        self.tiles.clear()
+        self._looked = {}
         self._show_graph()
         self._show_panel()
         if self.isVisible() and graph:
@@ -338,6 +348,7 @@ class GraphTab(QWidget):
         self._show_panel()
         self._show_map()
         self._show_running()
+        self._look_at_tiles()
 
     def _show_panel(self):
         bar = self.side.verticalScrollBar().value() if self.panel and self.panel.id == self.picked else 0
@@ -392,7 +403,25 @@ class GraphTab(QWidget):
             state, text, _ = self._state(i)
             self.panel.show_state(state, text, self.graph.interim / i, self.running, self.status.get(i, {}).get("by_hand") or [])
 
+    def _show_text(self, path):
+        """A page a node made. Only read again when it is another one: it would jump to the top."""
+        there = (path, _stamp(path)) if path.is_file() else None
+        if there != self._page:
+            self._page = there
+            self.text.setMarkdown(path.read_text(encoding="utf-8") if there else "No result yet")
+
+    def _builds(self, i):
+        kind = self.graph.kind(i) if self.graph and i in self.graph.ids else None
+        return bool(kind) and any(o.type == "tiles" for o in kind.outputs)
+
     def _show_map(self):
+        kind = self.graph.kind(self.picked) if self.graph and self.picked in self.graph.ids else None
+        tiles, page = self._builds(self.picked), bool(kind and kind.pages)
+        self.below.setCurrentWidget(self.tiles if tiles else self.text if page else self.map)
+        if tiles:
+            self.tiles.show_node(self.graph, self.picked, self.running or self._todo is not None)
+        if page:
+            self._show_text(self.graph.interim / self.picked / kind.outputs[0].file)
         pictures, notes = [], {}
         for i in self.canvas.picked if self.graph else ():
             kind = self.graph.kind(i)
@@ -404,7 +433,7 @@ class GraphTab(QWidget):
                         else ("out of date" if state else "") if made else "no result yet")
             if state not in ("running", "queued"):                  # a run is about to replace them
                 ctx = self.graph.ctx(i)
-                pictures += [Picture(i, self.graph.label(i), k, Path(path), ctx, kind) for k, path in kind.preview(ctx)]
+                pictures += [Picture(i, self.graph.label(i), k, Path(path), ctx, kind) for k, path in kind.preview(ctx) if k not in ("tiles3d", "text")]
         self.map.show_nodes(pictures, self.graph.crs() if self.graph else None, notes)
 
     def _show_running(self):
@@ -483,6 +512,7 @@ class GraphTab(QWidget):
         if self.running or not self.graph:
             return
         self._end_check()
+        self._end_look()
         self._stale = False
         self._seen_files = self._files()
         self._check = p = GraphProcess(self.graph.folder, ["--status"], self)
@@ -521,6 +551,34 @@ class GraphTab(QWidget):
         self._show_states()
         if todo and ok:
             self._start(*todo)
+        self._look_at_tiles()
+
+    def _look_at_tiles(self):
+        """Ask for the state of each tile of the picked node, if it builds any and something has changed since the last time."""
+        i = self.picked
+        if not self._builds(i) or self.running or self._check or self._stale or self._look:
+            return
+        about = self.graph.text, repr(self.status), tuple(self._files().items())
+        if self._looked.get(i) == about:
+            return
+        self._looked[i] = about
+        self._look = p = GraphProcess(self.graph.folder, ["--status", "--to", i, "--tiles"], self)
+        p.event.connect(lambda event: self.tiles.got_tiles(event) if event["event"] == "tiles" else None)
+        p.ended.connect(self._look_ended)
+        p.start()
+
+    def _look_ended(self, ok):
+        look, self._look = self._look, None
+        if not ok:
+            self._say(look.output.strip() + "\n")
+        look.deleteLater()
+        self._look_at_tiles()                                       # another node may have been picked meanwhile
+
+    def _end_look(self):
+        if self._look:
+            self._look.stop()
+            self._look.deleteLater()
+            self._look, self._looked = None, {}
 
     # ---------------------------------------------------------------- run
     @property
@@ -531,11 +589,12 @@ class GraphTab(QWidget):
         if self.picked:
             self.run(self.picked, find)
 
-    def run(self, to=None, find=False):
-        """Everything out of date, or a node and what goes into it (that one also if it is up to date). find: that node doesn't download."""
+    def run(self, to=None, find=False, tiles=(), again=False):
+        """Everything out of date, or a node and what goes into it (that one also if it is up to date). find: that node doesn't download. tiles: only
+        these of the node's; again: also if they are up to date."""
         if not self.graph or self.running or self._todo is not None:
             return
-        self._todo = (to, find)
+        self._todo = (to, find, tiles, again)
         if self._stale or self._check or self._soon.isActive() or self._files() != self._seen_files:       # its answer says what has to run
             if self._stale or not self._check:
                 self.check()
@@ -544,12 +603,12 @@ class GraphTab(QWidget):
             todo, self._todo = self._todo, None
             self._start(*todo)
 
-    def _start(self, to, find):
+    def _start(self, to, find, tiles=(), again=False):
         g = self.graph
         if to is not None and to not in g.ids:
             return self._show_running()
         wanted = [i for i in g.order() if (to is None or i == to or i in g.before(to)) and not g.muted(i)]
-        again = to is not None and self.status[to]["state"] == "current"
+        again = again or not tiles and to is not None and self.status[to]["state"] == "current"
         queue, replace = [], []
         for i in wanted:
             s, deps = self.status[i], g.deps(i)
@@ -557,7 +616,7 @@ class GraphTab(QWidget):
             if s["state"] == "problem" or not behind and s["state"] == "waiting":
                 continue
             kept = s["edited"] and g.kind(i).editable and i != to
-            if (behind or s["state"] != "current" or again and i == to) and not kept:
+            if (behind or s["state"] != "current" or (again or tiles) and i == to) and not kept:
                 queue.append(i)
                 if s["edited"] and (s["state"] != "current" or i == to or not g.kind(i).editable):
                     replace.append(i)
@@ -569,10 +628,13 @@ class GraphTab(QWidget):
         if not queue:
             self._say("Nothing to run.\n" if any(self.status[i]["state"] != "current" for i in wanted) else "All up to date.\n")
             return self._show_running()
+        self._end_look()
+        self._looked = {}                                           # asked again afterwards, also if it is stopped before anything is done
+        self.tiles.view.stop()                                      # it reads files that are about to be replaced
         tab = self.window_.app_tab
-        args = ["--listen", "--at-once", str(tab.stages.value()), "--downloads-at-once", str(tab.downloads.value())]
+        args = ["--listen", "--at-once", str(tab.stages.value()), "--downloads-at-once", str(tab.downloads.value()), "--workers", str(tab.tiles.value())]
         args += ["--to", to] if to is not None else []
-        args += (["--again"] if again else []) + (["--find-only"] if find else []) + (["--overwrite-edits-of", *replace] if replace else [])
+        args += (["--again"] if again else []) + (["--find-only"] if find else []) + (["--overwrite-edits-of", *replace] if replace else []) + (["--tiles", *tiles] if tiles else [])
         self._queue, self._doing, self._labels = queue, {}, {i: g.label(i) for i in g.ids}
         for i in queue:
             self.trouble.pop(i, None)
@@ -599,6 +661,10 @@ class GraphTab(QWidget):
                     self.canvas.say(i, state, text, share)
                     self.map.say(i, text)
                     self._show_panel_state()
+            return
+        if event["event"] == "tile":
+            return self.tiles.told(i, event)
+        if event["event"] != "node":                                # steps between tiles: in the log, too
             return
         if event["state"] == "running":
             self._doing[i] = ("", None)
@@ -645,6 +711,8 @@ class GraphTab(QWidget):
         """End whatever runs, without a word."""
         self._soon.stop()
         self._end_check()
+        self._end_look()
+        self.tiles.view.stop()
         if self._run_:
             self._run_.stop()
             self._run_.deleteLater()

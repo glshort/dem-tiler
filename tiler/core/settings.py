@@ -50,3 +50,10 @@ def problem(setting, value):
     elif not isinstance(value, str):
         return f"{s.label} must be a text"
     return ""
+
+
+SLOTS = 18                         # filament slots a slicer can paint with
+
+
+def slot_setting(key, label, help, default):
+    return Setting(key, label, "slot", help, default=default, minimum=1, maximum=SLOTS)

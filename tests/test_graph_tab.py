@@ -197,7 +197,8 @@ def test_noodles(tab):
     drag(c, socket(c, "dem", "data"), socket(c, "dem", "land"))                        # onto another type: nothing happens to it
     assert "mask is needed" in c.bubble.text() and on_disk(tab).links("dem") == {"data": ["heights_data"], "land": ["land_mask"]}
     drag(c, socket(c, "dem", "heights", True), socket(c, "dem", "heights", True) + QPointF(60, 120))
-    assert c.bubble.text() == "No node takes heights yet"
+    assert [c.adding.list.item(k).text().strip() for k in range(c.adding.list.count())] == ["Tiles", "Build Tiles"]
+    c.adding.close()
 
 
 def test_noodles_of_other_nodes_are_faint(tab):

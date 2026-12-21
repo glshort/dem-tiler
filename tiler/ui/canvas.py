@@ -13,7 +13,7 @@ GRID = 24
 FAINT = 0.22                                           # noodles that have nothing to do with the picked nodes
 COLOURS = {"outline": "#d9a441", "print": "#b58be0", "frame": "#4f9fe0", "mask": "#6dbb6d", "heights": "#c98a5e", "dataset.heights": "#45b8b0",
            "dataset.cover": "#45b8b0", "dataset.water": "#45b8b0", "layer": "#8fb04a", "grid": "#d07ba6", "connectors": "#a0a0a0", "holes": "#a0a0a0",
-           "sheet": "#a0a0a0"}
+           "sheet": "#a0a0a0", "paint": "#e0708c", "tiles": "#58b4d8", "info": "#a0a0a0"}
 STATES = {"current": "#2e9e4f", "outdated": "#e0a100", "new": "#e0a100", "waiting": "#e0a100", "queued": "#e0a100", "problem": "#d03a3a", "running": "#2f7fd6"}
 DARK = {"back": "#26282c", "dots": "#3a3e44", "box": "#34373c", "head": "#3f434a", "foot": "#2a2d31", "edge": "#15171a", "text": "#e6e6e6", "dim": "#a0a4aa",
         "picked": "#ffffff", "done": "#24507f"}

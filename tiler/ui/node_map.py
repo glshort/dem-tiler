@@ -16,6 +16,7 @@ from PySide6.QtWidgets import QGraphicsPixmapItem, QGraphicsSimpleTextItem, QLab
 
 from tiler.core.common import parse_crs
 from tiler.core.fetch import size_text
+from tiler.ui.filaments import colours_of
 from tiler.ui.preview import Grid, GridItem, HolesItem, MapView, ShapeItem, Tile, _path, _polygons, _stamp, blocks_of, read_holes, read_terrain, read_vector
 
 LOOKS = {"mask": ("#c9bfa5", ""), "land": ("#e4d9b8", "#8a7a4a"), "outline": ("#cfe3ee", "#1f5f99"),      # fill, line
@@ -39,6 +40,29 @@ class Picture(NamedTuple):
     @property
     def look(self):
         return LAYERS.get(self.maker.type) or LOOKS[self.kind]
+
+
+def _slots(picture):
+    """((node, "#RRGGBB"), ...): what the layers of a Paint node are filled with now; "" = unmapped land."""
+    g, s, filaments = picture.ctx.graph, picture.ctx.s, colours_of(picture.ctx.graph)
+
+    def colour(slot, other):
+        return filaments[slot - 1] if isinstance(slot, int) and 0 < slot <= len(filaments) else other
+    layers = [x.partition(".")[0] for x in g.feeding(picture.node, "layers")]
+    return (("", colour(s.unmapped_filament, LAYERS["unmapped_land"][0])),
+            *((i, colour(g.settings(i)["filament"], LAYERS.get(g.raw(i)["type"], LOOKS["mask"])[0])) for i in layers))
+
+
+def _painted(picture, path, crs):
+    """Unmapped land, then the layers in their order. Those that aren't drawn on unmapped land end at it, so it can go first."""
+    found, colours = json.loads(path.read_text(encoding="utf-8")), dict(_slots(picture))
+    out = [_border(picture)]
+    files = [("", found["unmapped"])] if found["unmapped"] else []
+    for node, file in [*files, *((la["node"], la["file"]) for la in found["layers"])]:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            copy = shutil.copyfile(picture.ctx.project / file, Path(tmp) / Path(file).name)
+            out.append(("painted", read_vector(copy, crs, False), colours.get(node, LOOKS["mask"][0]), ""))
+    return out, ""
 
 
 def read(picture, crs):
@@ -68,6 +92,8 @@ def read(picture, crs):
         if kind == PLATE:
             page = json.loads(path.read_text(encoding="utf-8"))
             return [(PLATE, page)], _legend(page)
+        if kind == "paint":
+            return _painted(picture, path, crs)
         if kind == "raster":
             return [("raster", *read_terrain(path, crs))], ""
         if kind == "grid":
@@ -168,6 +194,8 @@ class NodeMap(QWidget):
 
     def _there(self, p):
         """What else a picture depends on. A list of files: how many of them have come; tiles: the border and the plate they are checked with."""
+        if p.kind == "paint":
+            return _slots(p)
         if p.kind not in ("tiles", "grid", "holes", "connectors"):
             return None
         try:
@@ -232,7 +260,7 @@ class NodeMap(QWidget):
         blocks, fill, line = what
         pen = QPen(QColor(line), 1.5) if line else QPen(Qt.PenStyle.NoPen)
         pen.setCosmetic(True)
-        return [ShapeItem(blocks, QBrush(QColor(fill)) if fill else QBrush(Qt.BrushStyle.NoBrush), pen, 0.75)]
+        return [ShapeItem(blocks, QBrush(QColor(fill)) if fill else QBrush(Qt.BrushStyle.NoBrush), pen, 1.0 if kind == "painted" else 0.75)]
 
     def _plate(self, page):
         """The printer's plate, the part of it for tiles, the prime tower, and the print's size, to scale; in mm."""

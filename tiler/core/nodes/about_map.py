@@ -24,7 +24,11 @@ class Info(Node):
     settings = (Setting("region", "Name of the map", "text", "Empty = from the region or the project folder", default=""),)
 
     def problems(self, ctx):
-        return [] if not ctx.graph or ctx.graph.tiles_node() else ["there is no Build Tiles node to describe"]
+        g = ctx.graph
+        node = g.tiles_node() if g else None
+        if g and not node:
+            return ["there is no Build Tiles node to describe"]
+        return [f"{g.label(node)}: {text}" for text in g.problems(node)] if node else []
 
     def _uses(self, ctx):
         """[(purpose, plan or None, files)] of the nodes that go into the tiles, in the page's order."""

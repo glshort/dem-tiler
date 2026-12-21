@@ -10,6 +10,7 @@ from tiler.core.graph import split
 from tiler.core.print_sizes import nozzle_size
 from tiler.ui.by_hand import ByHandBox, DropPage
 from tiler.ui.canvas import STATES, colour_of
+from tiler.ui.filaments import SlotField, colours_of, print_node, swatch
 from tiler.ui.prep_tab import UNSET, ChoiceField, NumberField, make_field
 from tiler.ui.print_settings import TEMPLATE_FILTER, PathField
 from tiler.ui.project import as_setting
@@ -18,8 +19,9 @@ from tiler.ui.project import as_setting
 class Values:
     """A node's settings, the way the fields ask a Project for them."""
 
-    def __init__(self, folder, values, nozzle_mm=0.4):
-        self.folder, self.values, self.nozzle_mm = folder, values, nozzle_mm
+    def __init__(self, folder, values, nozzle_mm=0.4, colours=()):
+        """colours: of the filaments, in the order of their slots."""
+        self.folder, self.values, self.nozzle_mm, self.colours = folder, values, nozzle_mm, colours
 
     def get(self, key, default=None, which=None):
         return self.values.get(key, default)
@@ -149,6 +151,10 @@ def node_field(setting, values, change):
         field.setCurrentIndex(field.findData(value))
         field.currentIndexChanged.connect(lambda: change(field.currentData()))
         return field
+    if setting.kind == "slot":
+        field = SlotField(values.colours, value)
+        field.currentIndexChanged.connect(lambda: change(field.currentData()))
+        return field
     if setting.kind == "size":                                      # not set = from the nozzle
         mm = nozzle_size(setting, values.nozzle_mm)
         field = NumberField(setting, value if isinstance(value, (int, float)) else UNSET, f"auto ({mm:.2g} {setting.unit})" if mm else setting.zero)
@@ -170,13 +176,10 @@ def node_field(setting, values, change):
 
 
 def nozzle_of(graph):
-    """The nozzle the map is printed with (mm), of the Print node its border uses, or of any."""
-    linked = [split(x)[0] for i in graph.frames() for x in graph.links(i).get("print", [])]
-    for i in [*linked, *graph.ids]:
-        if i in graph.ids and (kind := graph.kind(i)) and kind.type == "print":
-            value = graph.settings(i)["nozzle_mm"]
-            return value if isinstance(value, (int, float)) and value > 0 else 0.4
-    return 0.4
+    """The nozzle the map is printed with (mm)."""
+    node = print_node(graph)
+    value = graph.settings(node)["nozzle_mm"] if node else None
+    return value if isinstance(value, (int, float)) and value > 0 else 0.4
 
 
 def help_of(setting):
@@ -219,7 +222,7 @@ class NodePanel(DropPage):
                 ("run", "Run to here", "This node and what it needs", lambda: self.run.emit(False), kind),
                 ("stop", "Stop", "This node only. What needs it won't run", self.stop.emit, kind),
                 ("find", "Find only", "List files and sizes, no download", lambda: self.run.emit(True), finds),
-                ("result", "Open result", "In QGIS, if installed", lambda: self.open_.emit(results[0]), results),
+                ("result", "Open result", "In the default program" if kind and kind.pages else "In QGIS, if installed", lambda: self.open_.emit(results[0]), results),
                 ("debug", "Open debug output", "What was dropped, filled or clipped", lambda: self.open_.emit(self.others[0]), self.others)):
             if there:
                 button = self.buttons[name] = QPushButton(text)
@@ -242,7 +245,7 @@ class NodePanel(DropPage):
         if kind and kind.settings:
             self.form = QFormLayout()
             self.form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
-            self.values = Values(graph.folder, graph.settings(node_id), nozzle_of(graph))
+            self.values = Values(graph.folder, graph.settings(node_id), nozzle_of(graph), colours_of(graph))
             for s in kind.settings:
                 field = self.fields[s.key] = node_field(s, self.values, lambda value, key=s.key: self._set(key, value))
                 label = QLabel(s.label)
@@ -282,19 +285,8 @@ class NodePanel(DropPage):
             names = [graph.label(split(x)[0]) if split(x)[0] in graph.ids else x for x in links]
             title = QLabel(f"<span style='color:{colour_of(i.type).name()}'>&#9679;</span> {i.name}")
             title.setToolTip(f"{i.type}{', several' if i.many else ''}{'' if i.required else ', optional'}")
-            if i.ordered and len(links) > 1:                        # the order counts: first = bottom
-                rows = QWidget()
-                box = QVBoxLayout(rows)
-                box.setContentsMargins(0, 0, 0, 0)
-                for k, name in enumerate(names):
-                    line = QHBoxLayout()
-                    line.addWidget(QLabel(name), 1)
-                    up = QPushButton("Up")
-                    up.setEnabled(k > 0)
-                    up.clicked.connect(lambda _=False, k=k, i=i, links=links: self.order.emit(i.name, [*links[:k - 1], links[k], links[k - 1], *links[k + 1:]]))
-                    line.addWidget(up)
-                    box.addLayout(line)
-                form.addRow(title, rows)
+            if i.ordered and links:                                 # as they lie on the map: the last one, which wins, at the top
+                form.addRow(title, self._order_of(graph, i.name, links, names))
             else:
                 form.addRow(title, QLabel(", ".join(names) or ("Not connected" if i.required else "Not connected (optional)")))
         if kind.needs_frame:
@@ -303,6 +295,28 @@ class NodePanel(DropPage):
             title.setToolTip("Outline and scale; no noodle needed")
             form.addRow(title, QLabel(f"{graph.label(frames[0])} (automatic)" if frames else "No Border node"))
         column.addLayout(form)
+
+    def _order_of(self, graph, name, links, names):
+        """Layers, one over the other, with their filaments and buttons to move them."""
+        rows, last, filaments = QWidget(), len(links) - 1, colours_of(graph)
+        box = QVBoxLayout(rows)
+        box.setContentsMargins(0, 0, 0, 0)
+        rows.setToolTip("Top wins where layers overlap")
+        for k in range(last, -1, -1):
+            line, source, square = QHBoxLayout(), split(links[k])[0], QLabel()
+            slot = graph.settings(source).get("filament") if source in graph.ids else None
+            square.setPixmap(swatch(filaments[slot - 1] if isinstance(slot, int) and 0 < slot <= len(filaments) else None))
+            line.addWidget(square)
+            line.addWidget(QLabel(names[k]), 1)
+            for text, to in (("Up", k + 1), ("Down", k - 1)):
+                button = QPushButton(text)
+                button.setEnabled(0 <= to <= last)
+                moved = links[:k] + links[k + 1:]
+                moved.insert(to, links[k])
+                button.clicked.connect(lambda _=False, moved=moved: self.order.emit(name, moved))
+                line.addWidget(button)
+            box.addLayout(line)
+        return rows
 
     def show_state(self, state, text, folder, busy, by_hand):
         """state, text: as on the node; folder: with its results; busy: a run is on its way; by_hand: files the user has to get."""

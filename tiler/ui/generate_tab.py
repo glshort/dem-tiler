@@ -1,18 +1,17 @@
 """The Generate tab: which tiles are built and up to date, which ones to build now, and the settings only the tiler uses.
 
 The tiles are ticked in the list; the one picked there is shown as it will look. What is built runs as one process, the same as on the command line, with workers of its own."""
-import re
 from pathlib import Path
 from typing import NamedTuple
 
 from PySide6.QtCore import Qt, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPixmap
-from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+from PySide6.QtGui import QColor, QDesktopServices
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
                                QPlainTextEdit, QProgressBar, QPushButton, QRadioButton, QScrollArea, QSplitter, QStyle, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from tiler.core.common import KEYS, LAYOUT
 from tiler.core.config import CURVE_RANGE, FALLBACK_EXAG
-from tiler.core.layout import parse_template_settings, read_template_raw
+from tiler.ui.filaments import SlotField, colours_in, in_order
 from tiler.ui.prep_process import BuildProcess
 from tiler.ui.prep_tab import COLOURS, NumberField, _dot, add_text, capital
 from tiler.ui.preview import LAYERS
@@ -23,7 +22,6 @@ from tiler.ui.tile_view import NOT_SAVED_YET, TileView
 
 TO_BUILD = ("new", "outdated", "refit", "failed")                   # states of tiles that a build does something for
 DOTS = {**COLOURS, "empty": "", "unknown": "", "unavailable": "", "refit": COLOURS["outdated"], "failed": COLOURS["problem"]}
-SLOTS = 18                         # as many as the tiler can paint with; the Studio template usually has fewer
 
 
 class Colour(NamedTuple):
@@ -71,8 +69,7 @@ AT_REST = {"pending", "out of date", "up to date", "needs plate fitting"}       
 
 def template_colours(project):
     """The filament colours of the slicer template (a Bambu Studio project), in order; [] if there is no template or it doesn't say."""
-    colours = parse_template_settings(read_template_raw(project.slicer_template)).get("filament_colour")
-    return [str(c) for c in colours] if isinstance(colours, list) else []
+    return colours_in(project.slicer_template)
 
 
 def tile_colours(project):
@@ -93,32 +90,6 @@ def count_text(tags):
     """What the Build button builds: 3 tiles + bowties + layout"""
     n = sum(t not in EXTRAS for t in tags)
     return " + ".join(([f"{n} tile{'' if n == 1 else 's'}"] if n else []) + [t for t in EXTRAS if t in tags])
-
-
-def _in_order(label):
-    """2 before 10, also in names like B2 and B10."""
-    return [(not part.isdigit(), int(part) if part.isdigit() else 0, part) for part in re.findall(r"[0-9]+|[^0-9]+", label)]
-
-
-class SlotField(QComboBox):
-    """A filament slot, with its colour in the Studio template."""
-
-    def __init__(self, colours, value):
-        super().__init__()
-        slots = list(range(1, (len(colours) or SLOTS) + 1))
-        for slot in slots if value in slots or value is None else [*slots, value]:
-            known = slot <= len(colours)
-            pixmap = QPixmap(14, 14)
-            pixmap.fill(QColor("#9a9a9a") if known else Qt.GlobalColor.transparent)                # an outline, for white on white
-            if known:
-                painter = QPainter(pixmap)
-                painter.fillRect(1, 1, 12, 12, QColor(colours[slot - 1][:7]))
-                painter.end()
-            self.addItem(QIcon(pixmap), f"Slot {slot}" if known or not colours else f"Slot {slot} (not in template)", slot)
-        self.setCurrentIndex(self.findData(value))
-
-    def wheelEvent(self, event):                                    # scrolling the page must not change settings
-        event.ignore()
 
 
 class GenerateTab(QWidget):
@@ -446,7 +417,7 @@ class GenerateTab(QWidget):
         self._filling = True
         self.list.clear()
         self.items = {}
-        for tag, t in sorted(self.tiles.items(), key=lambda x: (EXTRAS.index(x[0]) + 1 if x[0] in EXTRAS else 0, _in_order(x[1]["label"]))):
+        for tag, t in sorted(self.tiles.items(), key=lambda x: (EXTRAS.index(x[0]) + 1 if x[0] in EXTRAS else 0, in_order(x[1]["label"]))):
             item = self.items[tag] = QTreeWidgetItem([t["label"], ""])
             item.setData(0, Qt.ItemDataRole.UserRole, tag)
             on = tag in ticked and t["state"] != "unavailable" if tag in before else t["state"] in TO_BUILD and (tag, t["state"]) != (LAYOUT, "new")

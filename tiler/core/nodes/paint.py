@@ -6,17 +6,12 @@ from types import SimpleNamespace
 from tiler.core.config import UNMAPPED_CUT, PaintLayer, defaults
 from tiler.core.nodes.base import In, Node, Out
 from tiler.core.prep_tools import content_id, info
-from tiler.core.settings import Setting
+from tiler.core.settings import slot_setting
 from tiler.core.tile_preview import MOST_LAYERS, OWN
 
-SLOTS = 18                         # filament slots a slicer can paint with
 # place of a layer's outline among those that big triangles are cut along: doesn't show, but the same whatever the order of the colours
 CUTS = {"all_vegetation": 1, "forest": 2, "surface_water": 3, "glaciers": 4, "cropland": 6}
 OTHER_CUT = 7
-
-
-def slot(key, label, help, default):
-    return Setting(key, label, "slot", help, default=default, minimum=1, maximum=SLOTS)
 
 
 def load(path, project):
@@ -36,9 +31,9 @@ class Paint(Node):
     outputs = (Out("paint", "paint", "paint.json"),)
     hands_on = True
     settings = (
-        slot("sea_filament", "Sea and base", "All up to sea level, connector keys too", defaults()["BAMBU_SEA_FILAMENT"]),
-        slot("land_filament", "Bare land", "Land without a layer", defaults()["LAND_BASE_FILAMENT"]),
-        slot("unmapped_filament", "Unmapped land", "Over all layers but those drawn there too", defaults()["LAND_BASE_FILAMENT"]),
+        slot_setting("sea_filament", "Sea and base", "All up to sea level, connector keys too", defaults()["BAMBU_SEA_FILAMENT"]),
+        slot_setting("land_filament", "Bare land", "Land without a layer", defaults()["LAND_BASE_FILAMENT"]),
+        slot_setting("unmapped_filament", "Unmapped land", "Over all layers but those drawn there too", defaults()["LAND_BASE_FILAMENT"]),
     )
 
     def _layers(self, ctx):

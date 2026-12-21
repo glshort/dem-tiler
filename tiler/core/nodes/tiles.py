@@ -10,7 +10,7 @@ from tiler.core.nodes.base import In, Node, Out
 from tiler.core.nodes.grid import PLATE, printer_settings
 from tiler.core.nodes.joints import MountingHoles
 from tiler.core.prep_tools import info
-from tiler.core.settings import Setting
+from tiler.core.settings import Setting, slot_setting
 
 D = defaults()
 LAYER_MM = D["LAYER_HEIGHT_ABOVE_SEA_MM"]
@@ -36,7 +36,7 @@ class BuildTiles(Node):
         Setting("coast_step_mm", "Land lift above sea", "number", f"Added to all land. Whole layers ({LAYER_MM:g} mm)", "mm", default=D["COAST_STEP_MM"], minimum=LAYER_MM, maximum=10),
         Setting("mark_id", "Tile number (back)", "toggle", "Inset, own filament", default=False),
         Setting("mark_arrow", "North arrow (back)", "toggle", "Inset, own filament", default=False),
-        paint.slot("mark_filament", "Back marks", "Number and arrow", D["MARK_FILAMENT"]),
+        slot_setting("mark_filament", "Back marks", "Number and arrow", D["MARK_FILAMENT"]),
         Setting("connector_depth_mm", "Connector depth", "number", "Pocket depth from the back", "mm", default=D["DOVETAIL_HEIGHT_MM"], maximum=PLATE["BASE_MM"]),
         Setting("connector_gap_mm", "Connector height clearance", "number", "Keys thinner than the pocket is deep", "mm", "none", D["DOVETAIL_HEIGHT_CLEARANCE_MM"], PLATE["BASE_MM"]),
         Setting("hole_depth_mm", "Mounting hole depth", "number", "From the back", "mm", "= connector depth", maximum=PLATE["BASE_MM"]),

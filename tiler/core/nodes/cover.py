@@ -18,7 +18,7 @@ from tiler.core.polygons import _pieces, buffer_parts, join_touching, read_area,
 from tiler.core.prep_tools import (_profile, _read_cover, _windows, info, listed, parts_gdf, polys_only, raster_files, replace_file, stage_signature,
                                    step, unpack, warn)
 from tiler.core.print_sizes import size_setting
-from tiler.core.settings import Setting
+from tiler.core.settings import Setting, slot_setting
 from tiler.core.sources import shared_folder
 
 COVER_VERSION = "cover-v1"         # of the share-of-cell raster
@@ -208,7 +208,7 @@ def tell(made, s, note=""):
 
 def layer_settings(filament):
     """What every layer has: the filament slot it is painted with."""
-    return (Setting("filament", "Filament", "whole", "Slot it is painted with", default=filament, minimum=1, maximum=16),)
+    return (slot_setting("filament", "Filament", "Slot it is painted with", filament),)
 
 
 class CoverLayer(Node):
