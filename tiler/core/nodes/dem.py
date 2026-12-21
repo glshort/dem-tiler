@@ -111,7 +111,7 @@ def build(C, files, border, masks, res, scale, how, nodata, out, mosaic_path, db
     crs, nd = C["CRS"], np.float32(nodata)
     rcrs = C["RIO_CRS"]
     transform, W, H = grid(border.bounds, res)
-    info(f"DEM: {W:,} x {H:,} cells at {res:g} m ({res * 1000.0 / scale:.3f} mm on the print{', ' + res_from if res_from else ''}) "
+    info(f"Elevation model: {W:,} x {H:,} cells at {res:g} m ({res * 1000.0 / scale:.3f} mm on the print{', ' + res_from if res_from else ''}) "
          f"from {len(files)} source(s)")
 
     owners = []
@@ -251,7 +251,7 @@ def build(C, files, border, masks, res, scale, how, nodata, out, mosaic_path, db
 
 
 class Dem(Node):
-    type, label, menu = "dem", "DEM", "Terrain"
+    type, label, menu = "dem", "Elevation Model", "Terrain"
     purpose = "terrain heights"
     about = "Height rasters on one grid; sea 0 m; land holes filled."
     inputs = (In("data", "dataset.heights"), In("land", "mask", many=True))
@@ -259,7 +259,7 @@ class Dem(Node):
     others = ("dem_mosaic.tif", "dem_debug.gpkg")
     needs_frame = True
     settings = (
-        Setting("resampling", "Resampling", "choice", "average for sources finer than the DEM cell", default="average",
+        Setting("resampling", "Resampling", "choice", "average for sources finer than the elevation model's cell", default="average",
                 choices=("average", "bilinear", "cubic", "cubic_spline", "lanczos", "nearest", "med", "mode", "min", "max")),
         Setting("fill_max_dist_km", "Max. fill distance", "number", "From nearest data", "km", default=25.0),
         Setting("fill_smoothing", "Fill smoothing", "whole", "Filled cells only; 0 leaves streaks in large holes", "", "none", 5, 100),
