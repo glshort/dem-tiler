@@ -48,6 +48,12 @@ class Tile:
     size: int = None
     cell: tuple = None             # (south, west) of a 1 x 1 degree tile
     window: tuple = None           # (col, row, width, height): a block cut out of one huge file (see cog.py), not a file of its own
+    around: tuple = None           # (west, south, east, north), about: to show it on a map before it is there
+
+    def __post_init__(self):
+        if self.cell and not self.around:
+            south, west = self.cell
+            self.around = (west, south, west + 1, south + 1)
 
 
 @dataclass
@@ -134,7 +140,8 @@ def plan(points, target_m, kind, say=print, catalogue=None):
         if not s.world:
             left &= ~(mine & covered(tiles, lon, lat))
         out["sources"].append(s.about())
-        out["tiles"] += [{"path": t.path, "url": t.url, "size": t.size, "source": s.name, **({"window": list(t.window)} if t.window else {})}
+        out["tiles"] += [{"path": t.path, "url": t.url, "size": t.size, "source": s.name, **({"window": list(t.window)} if t.window else {}),
+                          **({"around": [round(float(v), 5) for v in t.around]} if t.around else {})}
                          for t in tiles]
         out["warnings"] += [text for name, text in warnings if name == s.name]
     return out

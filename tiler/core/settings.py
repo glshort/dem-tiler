@@ -6,7 +6,7 @@ from typing import NamedTuple
 class Setting(NamedTuple):
     key: str
     label: str
-    kind: str                      # vector, vectors (one or a list), raster, rasters (a list), mask / masks (vectors or rasters), edits, text, layers, number, whole, classes, toggle (true / false), choice (one of `choices`), texts (a list), or one of CHOICES or RADIOS in ui/stages.py
+    kind: str                      # vector, vectors (one or a list), raster, rasters (a list), mask / masks (vectors or rasters), edits, text, layers, number, whole, classes, toggle (true / false), choice (one of `choices`), texts (a list), places (a list of codes), crs, template, or one of CHOICES or RADIOS in ui/stages.py
     help: str = ""
     unit: str = ""
     zero: str = ""                 # what 0 means, shown instead of it
@@ -15,6 +15,8 @@ class Setting(NamedTuple):
     section: str = ""              # prep stages: of project.toml, for a setting the tiler reads itself; empty = in prep.toml
     choices: tuple = ()
     minimum: float = 0.0
+    texts: tuple = ()              # what the app shows for each of `choices`; empty = the choices themselves
+    only: tuple = ()               # (key, value): shown only while that setting of the node has this value, as it does nothing otherwise
 
 
 def problem(setting, value):
@@ -37,7 +39,7 @@ def problem(setting, value):
     elif s.kind == "classes":
         if not isinstance(value, list) or not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in value):
             return f"{s.label} must be a list of numbers"
-    elif s.kind in ("rasters", "texts"):
+    elif s.kind in ("rasters", "texts", "places"):
         if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
             return f"{s.label} must be a list of texts"
     elif s.kind in ("masks", "vectors", "layers"):

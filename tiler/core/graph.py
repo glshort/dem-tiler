@@ -28,6 +28,7 @@ from tomlkit.items import Whitespace
 
 from tiler.core import nodes, settings
 from tiler.core.nodes.base import REGISTRY, Ctx, Frame
+from tiler.core.prep_tools import replace_file
 
 FILE = "graph.toml"
 FORMAT = 1
@@ -79,8 +80,12 @@ class Graph:
         except (OSError, UnicodeDecodeError) as e:
             raise GraphError(f"{path} can't be read: {e}")
 
+    @property
+    def text(self):
+        return tomlkit.dumps(self.doc)
+
     def save(self):
-        text = tomlkit.dumps(self.doc)
+        text = self.text
         if "\r\n" in self.saved:                            # new lines come with \n alone
             text = text.replace("\r\n", "\n").replace("\n", "\r\n")
         path = self.folder / FILE
@@ -88,7 +93,10 @@ class Graph:
             return
         part = path.with_name(FILE + ".part")
         part.write_bytes(text.encode("utf-8"))
-        os.replace(part, path)
+        try:
+            replace_file(part, path)
+        except (OSError, SystemExit) as e:
+            raise GraphError(f"{path} can't be saved: {e}")
         self.saved = text
 
     # ---------------------------------------------------------------- looking
@@ -136,6 +144,12 @@ class Graph:
         kind = self.kind(node_id)
         outs = kind.outputs if kind else ()
         return next((o for o in outs if socket in (None, o.name)), None)
+
+    def position(self, node_id):
+        """(x, y) of its box; None if it has none yet."""
+        at = self.doc.get("view", {}).get(node_id)
+        good = isinstance(at, list) and len(at) == 2 and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in at)
+        return (float(at[0]), float(at[1])) if good else None
 
     def feeding(self, node_id, name, seen=()):
         """The links an input really gets: without muted nodes, or, where a muted one is a filter, what goes into that."""
@@ -290,6 +304,15 @@ class Graph:
         out = next(o for o in self.kind(node_id).outputs if o.type == "frame")
         return Frame(ctx.out(out.file), ctx.json("outline")["crs"], SimpleNamespace(**ctx.json("print")))
 
+    def crs(self):
+        """The map's projection as text, from what a Region node made; None before that."""
+        for i in self.ids:
+            kind = self.kind(i)
+            for o in kind.outputs if kind and not self.muted(i) else ():
+                if o.type == "outline" and (found := _read_json(self.interim / i / o.file)):
+                    return found.get("crs")
+        return None
+
     def plans(self):
         """[(path, its sources and tiles)] of all dataset nodes that have found theirs, muted and unconnected ones, too."""
         found = [self.interim / i / o.file for i in self.ids if (k := self.kind(i)) for o in k.outputs if o.type.startswith("dataset.")]
@@ -342,20 +365,27 @@ class Graph:
         if node_id in self.doc.get("view", {}):
             del self.doc["view"][node_id]
 
+    def refusal(self, link, node_id, name):
+        """Why this noodle can't be; "" if it can."""
+        source = split(link)[0]
+        wanted = next((i for i in (self.kind(node_id).inputs if self.kind(node_id) else ()) if i.name == name), None)
+        if not wanted:
+            return f"{node_id} has no input {name}"
+        if bad := self._link_problem(link, wanted):
+            return bad
+        if source == node_id or node_id in self.before(source, muting=False):
+            return f"that would be a loop, {source} already depends on {node_id}"
+        return ""
+
     def connect(self, link, node_id, name, index=None):
         """A noodle from `link` (a node's id, or node.socket) to an input. An input that takes one node: instead of what was there. index: its place
         in a list."""
         self._must_be(node_id)
-        source = split(link)[0]
-        wanted = next((i for i in (self.kind(node_id).inputs if self.kind(node_id) else ()) if i.name == name), None)
-        if not wanted:
-            raise GraphError(f"{node_id} has no input {name}")
-        if bad := self._link_problem(link, wanted):
+        if bad := self.refusal(link, node_id, name):
             raise GraphError(f"can't connect {link} to {name} of {node_id}: {bad}")
+        wanted = next(i for i in self.kind(node_id).inputs if i.name == name)
         links = [x for x in self.links(node_id).get(name, []) if x != link] if wanted.many else []
         links.insert(len(links) if index is None else index, link)
-        if source == node_id or node_id in self.before(source, muting=False):
-            raise GraphError(f"can't connect {link} to {name} of {node_id}: that would be a loop, {source} already depends on {node_id}")
         self._write_links(node_id, name, links)
 
     def disconnect(self, link, node_id, name):
@@ -406,6 +436,21 @@ class Graph:
             node["inputs"] = table
         else:
             _insert(node, "inputs", table)
+
+
+def basics(folder, size_mm=300.0):
+    """What a new project starts with: from a region to its terrain, wired. Nothing in it is about one place; the map ends at the land's own outline."""
+    g = Graph(folder)
+    g.add("region", at=(0, 0), template="us_states")
+    g.add("print", at=(0, 150), size_mm=size_mm)
+    g.add("border", at=(260, 40), margin_mm=0)
+    g.add("land_mask", at=(260, 220))
+    g.add("heights_data", at=(520, 110))
+    g.add("dem", at=(780, 200))
+    for link, node_id, name in (("region", "border", "outline"), ("print", "border", "print"), ("region", "land_mask", "outline"),
+                                ("land_mask", "heights_data", "land"), ("heights_data", "dem", "data"), ("land_mask", "dem", "land")):
+        g.connect(link, node_id, name)
+    return g
 
 
 def _insert(table, key, value):

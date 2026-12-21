@@ -168,6 +168,7 @@ def raster_files(C, sources):
     return [f for p in sources for f in files_in(p, only=listed(C, p))]
 
 
+PATIENCE_S = 3.0                   # how long to wait for a file that another program is reading
 DOWNLOAD = False                   # set when stages run: a source on the project's list that isn't there yet is downloaded then (never by --status)
 DOWNLOADS_AT_ONCE = fetch.AT_ONCE
 
@@ -229,11 +230,17 @@ def download(C, key, pairs, paths):
 
 
 def replace_file(tmp, out):
-    """os.replace, with a readable message where the system doesn't allow it (Windows, while another program has the file open)."""
-    try:
-        os.replace(tmp, out)
-    except PermissionError:
-        raise SystemExit(f"{out} can't be replaced. It is probably open in another program, such as QGIS: close it there and run again.")
+    """os.replace, with a readable message where the system doesn't allow it (Windows, while another program has the file open). The app copies a
+    result to show it, which takes a moment: so it tries for a while."""
+    end = time.monotonic() + PATIENCE_S
+    while True:
+        try:
+            return os.replace(tmp, out)
+        except PermissionError:
+            if time.monotonic() > end:
+                break
+            time.sleep(0.05)
+    raise SystemExit(f"{out} can't be replaced. It is probably open in another program, such as QGIS: close it there and run again.")
 
 
 def polys_only(g):

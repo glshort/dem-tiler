@@ -19,14 +19,16 @@ class Print(Node):
     outputs = (Out("print", "print", "print.json"),)
     settings = (
         Setting("size_mm", "Print size", "number", "Outermost border's bounding box", "mm", "not set"),
-        Setting("axis", "Along the", "choice", "Width (E-W), height (N-S) or the longer one", default="long", choices=tuple(ALONG)),
-        Setting("slicer", "Slicer", "choice", "Bambu Studio (pick printer) or PrusaSlicer (enter bed size)", default="bambu", choices=tuple(SLICERS)),
-        Setting("printer", "Target printer", "choice", "Sets plate size", default="H2D", choices=tuple(BY_NAME)),
+        Setting("axis", "Along the", "choice", "Width (E-W), height (N-S) or the longer one", default="long", choices=tuple(ALONG), texts=tuple(ALONG.values())),
+        Setting("slicer", "Slicer", "choice", "Bambu Studio (pick printer) or PrusaSlicer (enter bed size)", default="bambu", choices=tuple(SLICERS), texts=tuple(SLICERS.values())),
+        Setting("printer", "Target printer", "choice", "Sets plate size", default="H2D", choices=tuple(BY_NAME),
+                only=("slicer", "bambu")),
         Setting("nozzle_mm", "Nozzle", "number", "Sets feature sizes", "mm", default=0.4, maximum=5, minimum=0.05),
         Setting("cell_nozzle_ratio", "Mesh cell", "number", "Share of the nozzle", "× nozzle", default=0.67, maximum=4, minimum=0.1),
-        Setting("template", "Slicer template", "template", "Bambu Studio project; empty = built-in for the target printer, none = none", default=""),
-        Setting("bed_w_mm", "Bed width", "number", "PrusaSlicer only", "mm", "not set"),
-        Setting("bed_d_mm", "Bed depth", "number", "PrusaSlicer only", "mm", "not set"),
+        Setting("template", "Slicer template", "template", "Bambu Studio project; empty = built-in for the target printer, none = none", default="",
+                only=("slicer", "bambu")),
+        Setting("bed_w_mm", "Bed width", "number", "Printable area, x", "mm", "not set", only=("slicer", "prusa")),
+        Setting("bed_d_mm", "Bed depth", "number", "Printable area, y", "mm", "not set", only=("slicer", "prusa")),
     )
 
     def template(self, ctx):
@@ -55,6 +57,9 @@ class Print(Node):
     def params(self, ctx):
         tpl = self.template(ctx)
         return {"template": tpl and file_bytes_id(tpl)}
+
+    def preview(self, ctx):
+        return [("plate", ctx.out("print.json"))]
 
     def run(self, ctx):
         s, tpl = ctx.s, self.template(ctx)

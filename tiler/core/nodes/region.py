@@ -1,4 +1,5 @@
 """Region: which land the map is of, and the map's projection. A region from a template (US states), or land of your own."""
+import json
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -8,7 +9,8 @@ import shapely
 from tiler.core import us_states
 from tiler.core.common import crs_label, parse_crs
 from tiler.core.nodes.base import Node, Out
-from tiler.core.prep_tools import filled_in, info, is_raster, open_path, polys_only, read_sources
+from tiler.core.prep_tools import (FIRST_LOOK, RASTER_CELLS_ACROSS, filled_in, info, is_raster, open_path, polys_only, raster_box,
+                                   read_raster_union, read_sources)
 from tiler.core.settings import Setting
 from tiler.core.sources import shared_folder
 
@@ -66,14 +68,19 @@ class Outline:
     @classmethod
     def load(cls, ctx, name="outline"):
         """(Outline, projection as text) of an input."""
-        found = dict(ctx.json(name))
-        crs = found.pop("crs")
+        found = ctx.json(name)
+        return cls.made(ctx, found), found["crs"]
+
+    @classmethod
+    def made(cls, ctx, found):
+        """From what an outline.json holds."""
+        found = {k: v for k, v in found.items() if k != "crs"}
 
         def path(p):
             return str(shared_folder(ctx.project) / p[len(SHARED):]) if p.startswith(SHARED) else ctx.path(p)
         found["files"] = [path(p) for p in found["files"]]
         found["neighbours"] = found["neighbours"] and path(found["neighbours"])
-        return cls(**found), crs
+        return cls(**found)
 
 
 class Region(Node):
@@ -81,17 +88,26 @@ class Region(Node):
     about = "Land the map is of, and its projection."
     outputs = (Out("outline", "outline", "outline.json"),)
     settings = (
-        Setting("template", "Template", "choice", "US states, or a land source of your own", default=FILE, choices=(FILE, US_STATES)),
-        Setting("places", "Places", "texts", "Codes, e.g. US-IA", default=[]),
+        Setting("template", "Template", "choice", "US states, or a land source of your own", default=FILE, choices=(FILE, US_STATES),
+                texts=("Own land source", "US states")),
+        Setting("places", "Places", "places", "One or more", default=[], only=("template", US_STATES)),
         Setting("crs", "Projection", "crs", "Projected CRS in metres: EPSG code or PROJ string; empty = from template", default=""),
-        Setting("source", "Source", "mask", "Polygons (coastline, or the area if landlocked), or raster / tile folder with Raster values", default=""),
-        Setting("layer", "Layer", "layers", "Comma-separated; empty = first layer", default=""),
-        Setting("where", "Filter", "text", "SQL WHERE, e.g. STUSPS = 'IA'; empty = all", default=""),
-        Setting("values", "Raster values", "classes", "Raster sources only: values meaning land", default=[]),
-        Setting("cells", "Cell sizes", "classes", "Rasters with {cell} in the path: available sizes (m)", default=[]),
-        Setting("box", "Only within", "classes", "West, south, east, north in degrees; empty = all", default=[]),
-        Setting("neighbours", "Neighbours", "vector", "Neighbouring land, kept free of the border's sea strip. Optional", default=""),
-        Setting("neighbours_where", "Neighbours filter", "text", "SQL WHERE excluding the map's own country; empty = all", default=""),
+        Setting("source", "Source", "mask", "Polygons (coastline, or the area if landlocked), or raster / tile folder with Raster values", default="",
+                only=("template", FILE)),
+        Setting("layer", "Layer", "layers", "Comma-separated; empty = first layer", default="",
+                only=("template", FILE)),
+        Setting("where", "Filter", "text", "SQL WHERE, e.g. STUSPS = 'IA'; empty = all", default="",
+                only=("template", FILE)),
+        Setting("values", "Raster values", "classes", "Raster sources only: values meaning land", default=[],
+                only=("template", FILE)),
+        Setting("cells", "Cell sizes", "classes", "Rasters with {cell} in the path: available sizes (m)", default=[],
+                only=("template", FILE)),
+        Setting("box", "Only within", "classes", "West, south, east, north in degrees; empty = all", default=[],
+                only=("template", FILE)),
+        Setting("neighbours", "Neighbours", "vector", "Neighbouring land, kept free of the border's sea strip. Optional", default="",
+                only=("template", FILE)),
+        Setting("neighbours_where", "Neighbours filter", "text", "SQL WHERE excluding the map's own country; empty = all", default="",
+                only=("template", FILE)),
     )
 
     def states(self, ctx):
@@ -148,6 +164,27 @@ class Region(Node):
     def neighbours_listing(self, ctx):
         """For the Border node, which reads the neighbours only for a strip of sea."""
         return us_states.COUNTRIES_ENTRY if ctx.s.template == US_STATES else ""
+
+    def preview(self, ctx):
+        return [("land", ctx.out("outline.json"))]
+
+    def land(self, ctx):
+        """Its polygons to look at, from the last run: not dissolved or repaired, in the map's projection."""
+        found = json.loads(ctx.out("outline.json").read_text(encoding="utf-8"))
+        ctx.crs = parse_crs(found["crs"])
+        outline = Outline.made(ctx, found)
+        files = outline.at(None)
+        if outline.raster:
+            box = raster_box(ctx.C, files)
+            parts = [read_raster_union(ctx.C, files, outline.checked_values(), max(box[2] - box[0], box[3] - box[1]) / RASTER_CELLS_ACROSS, box, FIRST_LOOK)[0]]
+        else:
+            parts = []
+            for path in files:
+                layers = outline.layer if isinstance(outline.layer, list) else [outline.layer]
+                for layer in layers:
+                    found = gpd.read_file(open_path(ctx.base, path), **{k: v for k, v in (("layer", layer), ("where", outline.where)) if v})
+                    parts += [polys_only(shapely.make_valid(g)) for g in found.to_crs(ctx.crs).geometry.values if g is not None]
+        return gpd.GeoSeries([p for p in (outline.cut(g, ctx.crs) for g in parts) if not p.is_empty], crs=ctx.crs)
 
     def run(self, ctx):
         found = self.found(ctx)

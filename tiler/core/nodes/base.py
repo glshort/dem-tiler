@@ -49,6 +49,11 @@ class Node:
     passes_on = False              # muted: a filter hands on its first input; anything else is left out
     read_in_params = ()            # inputs of which only the part in params() counts, not the whole file
 
+    @property
+    def may_drop(self):
+        """Whether `keep` means anything. Small files and the border always stay: every look at the nodes after it needs those."""
+        return not self.editable and all(not o.file.endswith(".json") and o.type != "frame" for o in self.outputs)
+
     def __init_subclass__(cls, **kw):
         super().__init_subclass__(**kw)
         if cls.__dict__.get("type"):
@@ -78,7 +83,8 @@ class Node:
         raise NotImplementedError
 
     def preview(self, ctx):
-        """What to draw: [(kind, path)], kind mask, outline or raster."""
+        """What to draw: [(kind, path)]. Kind mask, outline or raster: the file itself; land, tiles or plate: the node's own land(), areas(),
+        or the print's plate."""
         kinds = {"mask": "mask", "layer": "mask", "frame": "outline", "heights": "raster"}
         return [(kinds[o.type], ctx.folder / o.file) for o in self.outputs if o.type in kinds]
 

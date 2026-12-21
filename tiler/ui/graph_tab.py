@@ -1,0 +1,621 @@
+"""The Graph tab: a node project on a canvas, with a side panel for the picked node, a map of what it made, and the runs.
+
+Every change is saved at once and can be undone. What is allowed, what is wrong and what is up to date the core says: Graph right away, and
+`python -m tiler.core.graph <folder> --status` a moment later. A run is the same command, in a process of its own; it works on the graph as it was
+when the run started, so the graph can be changed meanwhile."""
+import time
+from pathlib import Path
+
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal
+from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QPlainTextEdit,
+                               QPushButton, QScrollArea, QSplitter, QVBoxLayout, QWidget)
+
+from tiler.core.graph import FILE, Graph, GraphError, basics
+from tiler.core.take_in import take_in
+from tiler.ui.by_hand import DownloadsWatch
+from tiler.ui.canvas import Canvas
+from tiler.ui.node_map import NodeMap, Picture
+from tiler.ui.node_panel import NodePanel
+from tiler.ui.open_file import open_file
+from tiler.ui.prep_process import PrepProcess
+from tiler.ui.prep_tab import add_text, capital
+from tiler.ui.preview import _stamp
+from tiler.ui.project import ProjectError, check_name
+
+TOGETHER_S = 1.5                                       # changes of one field that follow each other this fast are one step for Undo
+CHECK_AFTER_MS = 400                                   # after a change: while someone types, not after every letter
+STEPS = 200                                            # to undo
+
+
+class GraphProcess(PrepProcess):
+    module = "tiler.core.graph"
+
+
+class GraphProject:
+    """An open node project, as far as the main window cares. There is never anything to save."""
+    modified = False
+
+    def __init__(self, folder):
+        self.folder = Path(folder).resolve()
+        self.name = self.folder.name
+
+
+def create(name, parent, size_mm):
+    """A new project folder with the basics in place."""
+    check_name(name, parent)
+    graph = basics(Path(parent) / name, size_mm)
+    graph.folder.mkdir(parents=True)
+    graph.save()
+    return graph.folder
+
+
+class NewGraphDialog(QDialog):
+    def __init__(self, projects, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("New project")
+        self.projects = projects
+        self.name = QLineEdit(placeholderText="Folder name")
+        self.size = QDoubleSpinBox(minimum=10, maximum=100_000, decimals=0, value=300, singleStep=50, suffix=" mm")
+        self.size.setToolTip("Longer side of the print. Changeable later: Print node")
+        note = QLabel("Starts with the basic nodes, connected. Pick the land in the Region node.")
+        note.setWordWrap(True)
+        self.problem = QLabel()
+        self.problem.setWordWrap(True)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        self.ok = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        self.ok.setText("Create")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        form = QFormLayout()
+        form.addRow("Name", self.name)
+        form.addRow("Print size", self.size)
+        column = QVBoxLayout(self)
+        column.addLayout(form)
+        for w in (note, self.problem, buttons):
+            column.addWidget(w)
+        self.name.textChanged.connect(self._update)
+        self.setMinimumWidth(380)
+        self._update()
+
+    def _update(self):
+        name, problem = self.name.text().strip(), ""
+        if name:
+            try:
+                check_name(name, self.projects)
+            except ProjectError as e:
+                problem = str(e)
+        self.problem.setText(problem)
+        self.ok.setEnabled(bool(name) and not problem)
+
+
+class GraphTab(QWidget):
+    ran = Signal()                                                  # a run ended, or was stopped
+
+    def __init__(self, window):
+        super().__init__()
+        self.window_, self.graph = window, None
+        self.status, self.problems = {}, {}                         # {id: what the core reported}, {id: [what is wrong, known at once]}
+        self.trouble = {}                                           # {id: {"text", "seen"}} of nodes that failed, until something about them changes
+        self._undo, self._redo, self._last = [], [], (None, 0.0)    # texts of the graph; (what the last change was, when)
+        self._check, self._run_, self._todo, self._stale = None, None, None, True
+        self._queue, self._doing, self._labels = [], {}, {}         # ids of the run still to come; {id: (text, share)} of those running
+        self._seen_files = None
+        self.watch = DownloadsWatch(self)
+        self.watch.taken.connect(self._took)
+        self._soon = QTimer(self, singleShot=True, interval=CHECK_AFTER_MS)
+        self._soon.timeout.connect(self.check)
+
+        self.canvas, self.map = Canvas(), NodeMap()
+        self.buttons, bar = {}, QHBoxLayout()
+        for name, text, tip, action, gap in (
+                ("add", "Add node", "Tab, or right-click on the canvas", self._add_from_button, True),
+                ("all", "Run all", "Everything out of date", self.run, False), ("to", "Run to here", "Selected node and what it needs", self.run_picked, False),
+                ("stop", "Stop", "Finished nodes are kept", self.stop_clicked, True), ("undo", "Undo", "Ctrl+Z", self.undo, False),
+                ("redo", "Redo", "Ctrl+Y", self.redo, True), ("fit", "Zoom to fit", "F", self.canvas.fit, False)):
+            button = self.buttons[name] = QPushButton(text)
+            button.setToolTip(tip)
+            button.clicked.connect(lambda _=False, action=action: action())
+            bar.addWidget(button)
+            if gap:
+                bar.addSpacing(12)
+        self.note = QLabel()
+        bar.addSpacing(8)
+        bar.addWidget(self.note, 1)
+
+        for keys, action in ((QKeySequence.StandardKey.Undo, self.undo), (QKeySequence.StandardKey.Redo, self.redo), ("Ctrl+Shift+Z", self.redo)):
+            if isinstance(keys, str) and QKeySequence(keys) in QKeySequence.keyBindings(QKeySequence.StandardKey.Redo):
+                continue                                            # the same keys twice would do nothing
+            shortcut = QShortcut(self)
+            shortcut.setKeys(keys)
+            shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(action)
+
+        self.panel, self.side = None, QScrollArea()
+        self.side.setWidgetResizable(True)
+        self.side.setFrameShape(QFrame.Shape.NoFrame)
+        self.log = QPlainTextEdit(readOnly=True, maximumBlockCount=10_000)
+        self.log.setPlaceholderText("Log")
+        left, right, split_ = QSplitter(Qt.Orientation.Vertical), QSplitter(Qt.Orientation.Vertical), QSplitter(Qt.Orientation.Horizontal)
+        for splitter, parts, sizes in ((left, (self.canvas, self.map), (500, 400)), (right, (self.side, self.log), (600, 250)), (split_, (left, right), (720, 420))):
+            for i, part in enumerate(parts):
+                splitter.addWidget(part)
+                splitter.setStretchFactor(i, sizes[i])
+            splitter.setSizes(sizes)
+            splitter.setChildrenCollapsible(False)
+        column = QVBoxLayout(self)
+        column.addLayout(bar)
+        column.addWidget(split_, 1)
+
+        c = self.canvas
+        c.selected.connect(self._picked)
+        c.moved.connect(self._moved)
+        c.connect_.connect(self._connect)
+        c.disconnect_.connect(lambda link, node, name: self.change(lambda g: g.disconnect(link, node, name)))
+        c.add.connect(self.add)
+        c.remove.connect(self.remove)
+        c.mute.connect(self.mute)
+        c.menu.connect(self._node_menu)
+        self._show_running()
+
+    # ---------------------------------------------------------------- project
+    def show_project(self, project):
+        """Raises GraphError if its file can't be read; then what was open stays."""
+        graph = Graph.load(project.folder) if project else None
+        self.stop()
+        self.graph, self.status, self.trouble, self._stale = graph, {}, {}, True
+        self._undo, self._redo, self._last, self._seen_files = [], [], (None, 0.0), None
+        self.watch.want(None, [])
+        self.log.clear()
+        self.canvas.fitted, self.canvas.picked = True, graph.ids[:1] if graph else []
+        self.map.view.fitted = True
+        self._show_graph()
+        self._show_panel()
+        if self.isVisible() and graph:
+            self.check()
+
+    def _show_graph(self):
+        """After any change: the canvas, and what is wrong with the nodes."""
+        self.problems = {i: self.graph.problems(i) for i in self.graph.ids} if self.graph else {}
+        for known in (self.status, self.trouble):
+            for i in [i for i in known if i not in self.problems]:
+                del known[i]
+        self.canvas.show_graph(self.graph)
+        self._show_states()
+
+    # ---------------------------------------------------------------- changing it
+    def change(self, act, together=None, check=True, panel=True):
+        """act(graph) changes it; saved at once. True if it did. together: a name for changes that are one step for Undo when they follow each
+        other quickly; check=False: nothing can be out of date by it; panel=False: the panel shows it already."""
+        before = self.graph.text
+        try:
+            act(self.graph)
+        except GraphError as e:
+            self.graph = self._from_text(before)
+            self.canvas.refuse(capital(str(e)))
+            return False
+        if self.graph.text == before:
+            return False
+        name, when = self._last
+        if together is None or together != name or time.monotonic() - when > TOGETHER_S or not self._undo:
+            self._undo = [*self._undo[1 - STEPS:], before]
+        self._redo, self._last = [], (together, time.monotonic())
+        self._changed(check, panel)
+        return True
+
+    def _from_text(self, text):
+        graph = Graph(self.graph.folder, text)
+        graph.saved = self.graph.saved                              # what is in the file, for its line ends
+        return graph
+
+    def _changed(self, check=True, panel=True):
+        self.canvas.fitted = False
+        self._save()
+        self._show_graph()
+        if panel:
+            self._show_panel()
+        if check:
+            self._stale = True
+            self._soon.start()
+        self._show_running()
+
+    def _save(self):
+        try:
+            self.graph.save()
+        except GraphError as e:
+            self.window_.error("Can't save project", str(e))
+
+    def _step(self, back, forth):
+        if back and self.graph:
+            forth.append(self.graph.text)
+            self.graph, self._last = self._from_text(back.pop()), (None, 0.0)
+            self._changed()
+
+    def undo(self):
+        self._step(self._undo, self._redo)
+
+    def redo(self):
+        self._step(self._redo, self._undo)
+
+    def _moved(self, places):
+        """With the first move all nodes get a place in the file: else the others would be laid out anew around this one."""
+        def act(g):
+            for i, node in self.canvas.nodes.items():
+                if i in places or g.position(i) is None:
+                    g.move(i, *places.get(i, (node.pos().x(), node.pos().y())))
+        self.change(act, check=False, panel=False)
+
+    def _connect(self, link, node, name, pulled):
+        def act(g):
+            if pulled:                                              # moved from another input
+                g.disconnect(*pulled)
+            g.connect(link, node, name)
+        self.change(act)
+
+    def _add_from_button(self):
+        button = self.buttons["add"]
+        middle = self.canvas.mapToScene(self.canvas.viewport().rect().center())
+        self.canvas.ask_add(button.mapToGlobal(button.rect().bottomLeft()), middle)
+
+    def add(self, kind, at, end=None):
+        """A new node; end: (node, socket, is it an output) it is connected to."""
+        made = []
+
+        def act(g):
+            made.append(g.add(kind, at=at))
+            if end:
+                other, socket, is_output = end
+                mine = g.kind(made[0]).inputs if is_output else g.kind(made[0]).outputs
+                wanted = next(s.type for s in (g.kind(other).outputs if is_output else g.kind(other).inputs) if s.name == socket)
+                name = next(s.name for s in mine if s.type == wanted)
+                if is_output:
+                    g.connect(f"{other}.{socket}" if g.kind(other).outputs[0].name != socket else other, made[0], name)
+                else:
+                    g.connect(made[0] if mine[0].name == name else f"{made[0]}.{name}", other, socket)
+        if self.change(act):
+            self.canvas.pick(made)
+            self.canvas.setFocus()
+
+    def remove(self, ids):
+        def act(g):
+            for i in ids:
+                g.remove(i)
+        self.change(act)
+
+    def mute(self, ids):
+        on = not all(self.graph.muted(i) for i in ids)
+        self.change(lambda g: [g.set(i, "muted", on) for i in ids])
+
+    def _set(self, node, key, value):
+        self.change(lambda g: g.set(node, key, value), together=(node, key), check=key != "label", panel=False)
+
+    def _order(self, node, name, links):
+        def act(g):
+            for x in links:                                         # to the end, one after the other
+                g.connect(x, node, name)
+        self.change(act)
+
+    def _node_menu(self, node, place):
+        menu = QMenu(self)
+        ids, state = list(self.canvas.picked), self._state(node)[0]
+        one = len(ids) == 1
+        if one:
+            run = menu.addAction("Rerun" if state == "current" else "Run to here", self.run_picked)
+            run.setEnabled(not self.running and state not in ("problem", "off"))
+        menu.addAction("Unmute" if all(self.graph.muted(i) for i in ids) else "Mute", lambda: self.mute(ids))
+        menu.addAction("Delete", lambda: self.remove(ids))
+        menu.popup(place)
+
+    # ---------------------------------------------------------------- what is on screen
+    @property
+    def picked(self):
+        """The one picked node, else None."""
+        return self.canvas.picked[0] if len(self.canvas.picked) == 1 else None
+
+    def _picked(self):
+        self._show_panel()
+        self._show_map()
+        self._show_running()
+
+    def _show_panel(self):
+        bar = self.side.verticalScrollBar().value() if self.panel and self.panel.id == self.picked else 0
+        if self.graph and self.picked:
+            self.panel = p = NodePanel(self.graph, self.picked)
+            p.changed.connect(lambda key, value, i=p.id: self._set(i, key, value))
+            p.run.connect(lambda find: self.run_picked(find))
+            p.open_.connect(self._open)
+            p.mute.connect(lambda i=p.id: self.mute([i]))
+            p.order.connect(lambda name, links, i=p.id: self._order(i, name, links))
+            p.dropped.connect(self._take)
+            self.side.setWidget(p)
+            self._show_panel_state()
+            self.side.verticalScrollBar().setValue(bar)
+        else:
+            self.panel = None
+            several = len(self.canvas.picked)
+            page = QLabel(f"{several} nodes selected" if several else "Select a node" if self.graph else "")
+            page.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+            page.setMargin(12)
+            self.side.setWidget(page)
+
+    def _state(self, i):
+        """(state, text, share) of a node, as shown on it."""
+        status = self.status.get(i)
+        if i in self._doing:
+            text, share = self._doing[i]
+            return "running", f"Running: {text}" if text else "Running", share
+        if i in self._queue:
+            return "queued", "Queued", None
+        if self.graph.muted(i):
+            return "off", "Muted", None
+        if self.problems.get(i):
+            return "problem", "\n".join(capital(t) for t in self.problems[i]), None
+        if i in self.trouble:
+            return "problem", f"Error: {self.trouble[i]['text']}", None
+        if status is None or status["state"] in ("problem", "off") and not status.get("by_hand") and self._stale:
+            return "", "Checking...", None
+        return "waiting" if status.get("by_hand") else status["state"], capital(status["text"]), None
+
+    def _show_states(self):
+        for i in self.graph.ids if self.graph else ():
+            state, text, share = self._state(i)
+            self.canvas.say(i, state, text.replace("\n", "; "), share)
+        self._show_panel_state()
+        self._show_map()
+        self._show_running()
+
+    def _show_panel_state(self):
+        if self.panel and self.graph and self.panel.id in self.graph.ids:
+            i = self.panel.id
+            state, text, _ = self._state(i)
+            self.panel.show_state(state, text, self.graph.interim / i, self.running, self.status.get(i, {}).get("by_hand") or [])
+
+    def _show_map(self):
+        pictures, notes = [], {}
+        for i in self.canvas.picked if self.graph else ():
+            kind = self.graph.kind(i)
+            if not kind:
+                continue
+            state, text, _ = self._state(i)
+            made = any((self.graph.interim / i / o.file).is_file() for o in kind.outputs)
+            notes[i] = (self.graph.label(i), text if state in ("running", "queued") else "" if state == "current"
+                        else ("out of date" if state else "") if made else "no result yet")
+            if state not in ("running", "queued"):                  # a run is about to replace them
+                ctx = self.graph.ctx(i)
+                pictures += [Picture(i, self.graph.label(i), k, Path(path), ctx, kind) for k, path in kind.preview(ctx)]
+        self.map.show_nodes(pictures, self.graph.crs() if self.graph else None, notes)
+
+    def _show_running(self):
+        busy, there = self.running or self._todo is not None, self.graph is not None
+        state = self._state(self.picked)[0] if there and self.picked in self.graph.ids else "problem"
+        for name, on in (("add", there), ("all", there and not busy), ("to", not busy and state not in ("problem", "off")),
+                         ("stop", busy), ("undo", bool(self._undo)), ("redo", bool(self._redo)), ("fit", there)):
+            self.buttons[name].setEnabled(on)
+        self.note.setText(f"{len(self._doing)} running, {len(self._queue)} queued" if self.running else "Checking..." if busy else "")
+
+    def _say(self, text):
+        add_text(self.log, text)
+
+    def _open(self, file):
+        path = self.graph.interim / self.panel.id / file
+        if not open_file(path, self.window_.settings):
+            self.window_.error("Can't open file", f"No program for {path}. File > Set QGIS path.")
+
+    # ---------------------------------------------------------------- files got by hand
+    def _want_files(self):
+        self.watch.want(self.graph.folder if self.graph else None, sorted({p for s in self.status.values() for p in s.get("by_hand") or []}))
+
+    def _take(self, paths):
+        if self.graph:
+            self._took(*take_in(self.graph.folder, paths))
+
+    def _took(self, taken, problems):
+        for path in taken:
+            self._say(f"{path}: copied into sources\n")
+        for text in problems:
+            self._say(f"Rejected: {text}\n")
+        if taken:
+            self.refresh()
+
+    # ---------------------------------------------------------------- what is up to date
+    def refresh(self):
+        self._stale = True
+        if self.isVisible():
+            self.check()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._stale and self.graph:
+            self.check()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.ActivationChange and self.isActiveWindow() and self.isVisible() and self.graph:
+            self.look_again()
+
+    def look_again(self):
+        """Back from another program: the graph may have been changed in a text editor, a result in QGIS."""
+        try:
+            found = Graph.load(self.graph.folder)
+        except GraphError as e:
+            self._say(f"{capital(str(e))}. The next change here overwrites it.\n")
+        else:
+            if found.saved != self.graph.saved:
+                self._undo = [*self._undo[1 - STEPS:], self.graph.text]
+                self._redo, self.graph, self._last = [], found, (None, 0.0)
+                self._say(f"{FILE} changed on disk: read again. Undo brings back the previous graph.\n")
+                self._show_graph()
+                self._show_panel()
+                self.refresh()
+                return
+        if self._seen_files is not None and not self.running and self._files() != self._seen_files:
+            self.refresh()
+
+    def _files(self):
+        return {(i, o.file): _stamp(self.graph.interim / i / o.file) for i in self.graph.ids if (k := self.graph.kind(i)) for o in k.outputs}
+
+    def check(self):
+        """Ask the core for the state of every node, in a process of its own. A run ends with it anyway: during one it would open files that are
+        about to be replaced."""
+        self._soon.stop()
+        if self.running or not self.graph:
+            return
+        self._end_check()
+        self._stale = False
+        self._seen_files = self._files()
+        self._check = p = GraphProcess(self.graph.folder, ["--status"], self)
+        p.event.connect(self._got_status)
+        p.ended.connect(self._check_ended)
+        p.start()
+        self._show_running()
+
+    def _end_check(self):
+        if self._check:
+            self._check.stop()
+            self._check.deleteLater()
+            self._check = None
+
+    def _got_status(self, event):
+        if event["event"] != "status":
+            return
+        self.status = {s["node"]: s for s in event["nodes"] if s["node"] in self.graph.ids}
+        for i, trouble in list(self.trouble.items()):
+            now = [self.status.get(i, {}).get(k) for k in ("state", "text", "sig")]
+            now += [self.status.get(d, {}).get("state") for d in self.graph.order() if d in self.graph.before(i)]
+            if trouble.setdefault("seen", now) != now:              # as first seen after the error: now something about it is different
+                del self.trouble[i]
+
+    def _check_ended(self, ok):
+        check, self._check = self._check, None
+        todo, self._todo = self._todo, None
+        if not ok:
+            self._say(check.output.strip() + "\n")
+        check.deleteLater()
+        if self._stale and ok:                                      # changed while it looked
+            self._todo = todo
+            self.check()
+            return
+        self._want_files()
+        self._show_states()
+        if todo and ok:
+            self._start(*todo)
+
+    # ---------------------------------------------------------------- run
+    @property
+    def running(self):
+        return self._run_ is not None
+
+    def run_picked(self, find=False):
+        if self.picked:
+            self.run(self.picked, find)
+
+    def run(self, to=None, find=False):
+        """Everything out of date, or a node and what goes into it (that one also if it is up to date). find: that node doesn't download."""
+        if not self.graph or self.running or self._todo is not None:
+            return
+        self._todo = (to, find)
+        if self._stale or self._check or self._soon.isActive() or self._files() != self._seen_files:       # its answer says what has to run
+            if self._stale or not self._check:
+                self.check()
+            self._show_running()
+        else:
+            todo, self._todo = self._todo, None
+            self._start(*todo)
+
+    def _start(self, to, find):
+        g = self.graph
+        if to is not None and to not in g.ids:
+            return self._show_running()
+        wanted = [i for i in g.order() if (to is None or i == to or i in g.before(to)) and not g.muted(i)]
+        again = to is not None and self.status[to]["state"] == "current"
+        queue, replace = [], []
+        for i in wanted:
+            s, deps = self.status[i], g.deps(i)
+            behind = any(d in queue for d in deps)
+            if s["state"] == "problem" or not behind and s["state"] == "waiting":
+                continue
+            kept = s["edited"] and g.kind(i).editable and i != to
+            if (behind or s["state"] != "current" or again and i == to) and not kept:
+                queue.append(i)
+                if s["edited"] and (s["state"] != "current" or i == to or not g.kind(i).editable):
+                    replace.append(i)
+        if replace and not self.window_.ask(f"{', '.join(g.label(i) for i in replace)}: hand-edited.", "Rerunning discards the edits.", "Overwrite"):
+            return self._show_running()
+        for i in wanted:
+            if self.status[i]["state"] == "problem":
+                self._say(f"{g.label(i)}: {self.status[i]['text']}\n")
+        if not queue:
+            self._say("Nothing to run.\n" if any(self.status[i]["state"] != "current" for i in wanted) else "All up to date.\n")
+            return self._show_running()
+        tab = self.window_.app_tab
+        args = ["--at-once", str(tab.stages.value()), "--downloads-at-once", str(tab.downloads.value())]
+        args += ["--to", to] if to is not None else []
+        args += (["--again"] if again else []) + (["--find-only"] if find else []) + (["--overwrite-edits-of", *replace] if replace else [])
+        self._queue, self._doing, self._labels = queue, {}, {i: g.label(i) for i in g.ids}
+        for i in queue:
+            self.trouble.pop(i, None)
+        self._run_ = p = GraphProcess(g.folder, args, self)
+        p.text.connect(self._say)                                   # not from a node: an error of the run itself
+        p.event.connect(self._heard)
+        p.ended.connect(self._run_ended)
+        self._show_states()
+        p.start()
+
+    def _heard(self, event):
+        i, label = event["node"], self._labels.get(event["node"], event["node"])
+        if event["event"] == "text":
+            if text := event["text"].strip():
+                self._say(f"{label}: {text.removeprefix(f'{label}: ')}\n")
+            return
+        if event["event"] == "progress":
+            if i in self._doing:
+                done, total = event["done"], event["total"]
+                share = done / total if total and done < total else None        # at the end something else follows that can't be measured
+                self._doing[i] = (event["label"] + (f", {100 * done // total}%" if share is not None else ""), share)
+                if i in self.graph.ids:
+                    state, text, share = self._state(i)
+                    self.canvas.say(i, state, text, share)
+                    self._show_panel_state()
+            return
+        if event["state"] == "running":
+            self._doing[i] = ("", None)
+            self._queue = [q for q in self._queue if q != i]
+        else:
+            self._doing.pop(i, None)
+            self._queue = [q for q in self._queue if q != i]
+            if i in self.graph.ids:
+                if event["state"] == "error":
+                    self.trouble[i] = {"text": event["text"]}
+                    self._say(f"{label}: Error: {event['text']}\n")
+                elif event["state"] == "current":
+                    self.status[i] = {**self.status.get(i, {}), "state": "current", "text": event["text"], "edited": False, "by_hand": []}
+                else:
+                    self.status[i] = {**self.status.get(i, {}), "state": "waiting", "text": event["text"], "edited": False}
+        self._show_states()
+
+    def _run_ended(self, ok):
+        self._run_.deleteLater()
+        self._run_, self._queue, self._doing = None, [], {}
+        self._say("Done.\n\n" if ok else "Done, with errors (see log).\n\n" if self.trouble else "Done. Some nodes did not run.\n\n")
+        self.check()
+        self._show_states()
+        self.ran.emit()
+
+    def stop_clicked(self):
+        was = self.running
+        self.stop()
+        if was:
+            self._say("Stopped. Finished nodes are kept.\n\n")
+        self.check()
+        self._show_states()
+        self.ran.emit()
+
+    def stop(self):
+        """End whatever runs, without a word."""
+        self._soon.stop()
+        self._end_check()
+        if self._run_:
+            self._run_.stop()
+            self._run_.deleteLater()
+        self._run_, self._todo, self._queue, self._doing = None, None, [], {}
+        self._show_running()

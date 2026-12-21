@@ -1,4 +1,5 @@
-"""The main window: a list of the projects, then one project with its tabs; the settings of the app are a tab next to both."""
+"""The main window: a list of the projects, then one project with its tabs; the settings of the app are a tab next to both. New projects are node
+projects (the Graph tab); those with a project.toml open in the Prep and Generate tabs, until these go."""
 from pathlib import Path
 
 from PySide6.QtCore import QSettings, Qt, QUrl
@@ -8,8 +9,10 @@ from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QListWidget, QL
 
 from tiler.ui import countries, custom_region, us_states
 from tiler.ui.app_tab import AppTab
+from tiler.core.graph import GraphError, is_project
 from tiler.ui.generate_tab import GenerateTab
-from tiler.ui.new_project import REGIONS, NewProjectDialog
+from tiler.ui.graph_tab import GraphProject, GraphTab, NewGraphDialog, create
+from tiler.ui.new_project import REGIONS
 from tiler.ui.prep_tab import PrepTab
 from tiler.ui.project import Project, ProjectError, list_projects
 from tiler.ui.sources_tab import SourcesTab
@@ -55,6 +58,8 @@ class MainWindow(QMainWindow):
         self.generate_tab.changed.connect(self._update)
         self.prep_tab.ran.connect(self.generate_tab.refresh)
         self.tabs.addTab(self.generate_tab, "Generate")
+        self.graph_tab = GraphTab(self)
+        self.tabs.addTab(self.graph_tab, "Graph")
         self.tabs.addTab(self.app_tab, "App settings")
         self.tabs.addTab(self.sources_tab, "Sources")
         self.setCentralWidget(self.tabs)
@@ -86,15 +91,18 @@ class MainWindow(QMainWindow):
         self._list_projects()
         if self.sources_tab.isVisible():
             self.sources_tab.refresh()
+        self._refresh_project()
+
+    def _refresh_project(self):
         if self.project:
             self.prep_tab.refresh()
+            self.graph_tab.refresh()
 
     def _logins_changed(self):
         """Files that needed a login may now download by themselves, or no longer."""
         if self.sources_tab.isVisible():
             self.sources_tab.refresh()
-        if self.project:
-            self.prep_tab.refresh()
+        self._refresh_project()
 
     def _list_projects(self):
         self.list_title.setText(f"Projects: {self.projects_folder}")
@@ -105,14 +113,23 @@ class MainWindow(QMainWindow):
             self.list.addItem(item)
 
     def ask_new(self):
-        dialog = NewProjectDialog(self.projects_folder, self)
+        dialog = NewGraphDialog(self.projects_folder, self)
         if dialog.exec():
-            self.new_project(dialog.name.text().strip(), dialog.states, dialog.size.value(), dialog.sea_mm, dialog.around,
-                             region=dialog.region if dialog.region in REGIONS else None, custom=dialog.custom, country=dialog.country)
+            self.new_graph(dialog.name.text().strip(), dialog.size.value())
         dialog.deleteLater()
 
+    def new_graph(self, name, print_mm=300.0):
+        """A node project with the basic nodes, connected."""
+        if not self.may_leave():
+            return
+        try:
+            self._show_graph(create(name, self.projects_folder, print_mm))
+        except (ProjectError, GraphError, OSError) as e:
+            self.error("Can't create project", str(e))
+
     def new_project(self, name, states=(), print_mm=None, sea_mm=0, around=False, region=None, custom=None, country=None):
-        """states: codes of US states to fill it in for; print_mm: how long the map's longer side gets; sea_mm: strip of sea along its coasts;
+        """The old kind, with prep.toml and project.toml: no longer in the menu (its dialog is NewProjectDialog), until its templates are graphs.
+        states: codes of US states to fill it in for; print_mm: how long the map's longer side gets; sea_mm: strip of sea along its coasts;
         around: the map goes on past the state line / border; region: a name in REGIONS (Greenland, Svalbard), for a map of it instead; custom: a
         GeoPackage of land polygons, for a map of that instead; country: ISO code of a country of the Countries recipe."""
         if not self.may_leave():
@@ -132,7 +149,7 @@ class MainWindow(QMainWindow):
             self.error("Can't create project", str(e))
 
     def ask_open(self):
-        folder = QFileDialog.getExistingDirectory(self, "Open project folder (contains project.toml)", str(self.projects_folder))
+        folder = QFileDialog.getExistingDirectory(self, "Open project folder (contains graph.toml or project.toml)", str(self.projects_folder))
         if folder:
             self.open_project(folder)
 
@@ -140,8 +157,8 @@ class MainWindow(QMainWindow):
         if not self.may_leave():
             return
         try:
-            self._show_project(Project(folder))
-        except ProjectError as e:
+            self._show_graph(folder) if is_project(folder) else self._show_project(Project(folder))
+        except (ProjectError, GraphError) as e:
             self.error("Can't open project", str(e))
 
     def close_project(self):
@@ -150,7 +167,7 @@ class MainWindow(QMainWindow):
 
     def save(self):
         """True if everything is saved."""
-        if not self.project:
+        if not self.project or self.graph_tab.graph:                # a graph is saved with every change
             return True
         changed = self.project.changed_on_disk()
         if changed and not self.ask(f"{' and '.join(changed)} changed on disk.",
@@ -175,6 +192,7 @@ class MainWindow(QMainWindow):
         self.project = None
         self.prep_tab.show_project(None)
         self.generate_tab.show_project(None)
+        self.graph_tab.show_project(None)
         self._list_projects()
         self._show_tabs(self.start)
         self._update()
@@ -183,15 +201,27 @@ class MainWindow(QMainWindow):
         """Those of a project, or the list of projects, with this one in front. It comes first: hiding the tab in front would open its neighbour."""
         self.tabs.setTabVisible(self.tabs.indexOf(first), True)
         self.tabs.setCurrentWidget(first)
-        for tab in (self.start, self.prep_tab, self.generate_tab):
-            self.tabs.setTabVisible(self.tabs.indexOf(tab), (tab is self.start) == (first is self.start))
+        kinds = ((self.start,), (self.prep_tab, self.generate_tab), (self.graph_tab,))
+        for tabs in kinds:
+            for tab in tabs:
+                self.tabs.setTabVisible(self.tabs.indexOf(tab), first in tabs)
 
     def _show_project(self, project):
         """In the Prep tab, at Print and printer: what a new project needs first."""
         self.project = project
+        self.graph_tab.show_project(None)
         self.prep_tab.show_project(project)
         self.generate_tab.show_project(project)
         self._show_tabs(self.prep_tab)
+        self._update()
+
+    def _show_graph(self, folder):
+        project = GraphProject(folder)
+        self.graph_tab.show_project(project)                        # first: it may not be readable, and then all stays as it is
+        self.prep_tab.show_project(None)
+        self.generate_tab.show_project(None)
+        self.project = project
+        self._show_tabs(self.graph_tab)
         self._update()
 
     def show_print_settings(self):
@@ -210,7 +240,7 @@ class MainWindow(QMainWindow):
     # ---------------------------------------------------------------- one after the other
     @property
     def running(self):
-        return self.prep_tab.running or self.generate_tab.running
+        return self.prep_tab.running or self.generate_tab.running or self.graph_tab.running
 
     # The tiler reads the layers the prep stages make, all the time it runs, and on Windows a file that is being read can't be replaced.
     def may_prep(self):
@@ -240,8 +270,12 @@ class MainWindow(QMainWindow):
         if self.generate_tab.running:
             if not self.ask("Build running.", "Stop? Finished tiles are kept; tiles in progress restart.", "Stop"):
                 return False
+        if self.graph_tab.running:
+            if not self.ask("Nodes running.", "Stop? Finished nodes are kept.", "Stop"):
+                return False
         self.prep_tab.stop()
         self.generate_tab.stop()
+        self.graph_tab.stop()
         return True
 
     def ask_unsaved(self):

@@ -11,6 +11,7 @@ import tomlkit
 from tomlkit.exceptions import TOMLKitError
 
 from tiler.core.config import template_file
+from tiler.core.graph import FILE as GRAPH
 from tiler.core.sources import home_of
 
 ROOT = Path(__file__).resolve().parents[2]   # repository folder
@@ -74,7 +75,7 @@ def check_name(name, parent):
 def list_projects(parent):
     """Folders in `parent` that hold a project."""
     parent = Path(parent)
-    return sorted((p for p in parent.iterdir() if (p / FILES["project"]).is_file()), key=lambda p: p.name.lower()) if parent.is_dir() else []
+    return sorted((p for p in parent.iterdir() if (p / FILES["project"]).is_file() or (p / GRAPH).is_file()), key=lambda p: p.name.lower()) if parent.is_dir() else []
 
 
 def _read(path):
@@ -101,6 +102,15 @@ def _replace(new, path, patience=3.0):
             if time.monotonic() > end:
                 raise
             time.sleep(0.02)
+
+
+def as_setting(folder, path):
+    """A file as it is written in the settings: relative to the project folder if it is inside it, or if both are in the
+    repository or in the same DEM-Tiler folder (then a copy of that works anywhere), always with / ."""
+    path = Path(path).resolve()
+    if any(path.is_relative_to(both) and folder.is_relative_to(both) for both in (ROOT, home_of(folder)) if both):
+        return Path(os.path.relpath(path, folder)).as_posix()
+    return (path.relative_to(folder) if path.is_relative_to(folder) else path).as_posix()
 
 
 class Project:
@@ -312,12 +322,7 @@ class Project:
             self._text[which] = text
 
     def to_setting(self, path):
-        """A file as it is written in the settings: relative to the project folder if it is inside it, or if both are in the
-        repository or in the same DEM-Tiler folder (then a copy of that works anywhere), always with / ."""
-        path = Path(path).resolve()
-        if any(path.is_relative_to(both) and self.folder.is_relative_to(both) for both in (ROOT, home_of(self.folder)) if both):
-            return Path(os.path.relpath(path, self.folder)).as_posix()
-        return (path.relative_to(self.folder) if path.is_relative_to(self.folder) else path).as_posix()
+        return as_setting(self.folder, path)
 
     @property
     def slicer_template(self):

@@ -117,12 +117,16 @@ def _features(path, crs):
 
 def read_vector(path, crs, whole=False):
     """[painter path of each block] of a polygon file. whole: one block, for layers with an outline, which would show the cuts."""
-    good = _features(path, crs)
-    if good.empty:
+    return blocks_of(np.asarray(_features(path, crs).geometry.values), whole)
+
+
+def blocks_of(shapes, whole=False):
+    """read_vector for polygons that are read already."""
+    if not len(shapes):
         return []
-    x0, y0, x1, y1 = good.total_bounds
+    x0, y0, x1, y1 = shapely.total_bounds(shapes)
     size = max(x1 - x0, y1 - y0)
-    parts = _simplified(np.asarray(good.geometry.values), size)
+    parts = _simplified(shapes, size)
     if whole:
         blocks = [parts]
     else:

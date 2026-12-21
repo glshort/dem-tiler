@@ -115,6 +115,7 @@ class CogBlocks(Source):
         for br, bc in zip((r // self.block).tolist(), (c // self.block).tolist()):
             blocks[br, bc] = blocks.get((br, bc), 0) + 1
         say(f"  {self.label}: {len(blocks):,} blocks of {self.block:,} x {self.block:,} cells")
+        from rasterio.warp import transform_bounds
         out = []
         for br, bc in sorted(blocks):
             col, row = bc * self.block, br * self.block
@@ -122,6 +123,9 @@ class CogBlocks(Source):
             name = f"{self.stem()}_r{br:03d}_c{bc:03d}.tif"
             t = Tile(f"{self.folder}{name}", self.url, int(w * h * self.bytes_per_cell))
             t.window = (col, row, w, h)
+            grid = self.header["transform"]
+            (x0, y0), (x1, y1) = grid @ (col, row), grid @ (col + w, row + h)
+            t.around = transform_bounds(self.header["crs"], "EPSG:4326", min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
             out.append(t)
         return out
 

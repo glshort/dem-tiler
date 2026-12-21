@@ -17,7 +17,7 @@ from test_fetch import server  # noqa: F401  (a fixture)
 from test_pipeline import run
 from tiler.core import archive, dem_catalog, fetch, prep_tools
 from tiler.core.dem_catalog import copernicus
-from tiler.core.graph import Graph, GraphError
+from tiler.core.graph import Graph, GraphError, basics
 from tiler.core.nodes.base import REGISTRY, In, Node, Out
 from tiler.core.runner import Job, Run, status
 from tiler.core.settings import Setting
@@ -254,6 +254,7 @@ def test_only_what_changed_runs(tmp_path, numbers):
     g.save()
     assert go(tmp_path) == (["five", "double", "sum"], {}) and value(tmp_path, "sum") == 13
     assert go(tmp_path, to="double", force=True) == (["five", "double"], {})
+    assert go(tmp_path, to="double", force={"double"}) == (["double"], {})                   # Rerun: only that one
 
 
 def test_muting(tmp_path, numbers):
@@ -437,7 +438,7 @@ def test_heights_found_and_downloaded(tmp_path, server, monkeypatch):  # noqa: F
 
     server.asked.clear()
     (shared / path).unlink()                                                           # gone: it is got again
-    assert "heights: out of date, 1 file to download" in run("tiler.core.graph", project, "--status") and not server.asked
+    assert "heights: found, 1 file to download" in run("tiler.core.graph", project, "--status") and not server.asked
     run("tiler.core.graph", project)
     assert (shared / path).is_file()
 
@@ -479,3 +480,19 @@ def test_events_and_stopping(tmp_path):
     assert "2 up to date" in out and "edited" not in out, out
     r = subprocess.run([sys.executable, "-m", "tiler.core.graph", str(tmp_path), "--to", "nobody"], cwd=ROOT, capture_output=True, text=True)
     assert r.returncode == 1 and "there is no node 'nobody'; there are: region, print" in r.stderr
+
+
+# ---------------------------------------------------------------- what the editor needs
+def test_basics_are_wired_and_placed(tmp_path):
+    g = basics(tmp_path / "Map", 400)
+    assert g.ids == ["region", "print", "border", "land_mask", "heights_data", "dem"] and g.settings("print")["size_mm"] == 400
+    assert all(g.position(i) for i in g.ids) and len({g.position(i) for i in g.ids}) == len(g.ids)
+    assert [i for i in g.ids if g.problems(i)] == ["region"]                           # only the place is missing
+
+
+def test_refusal_says_why_and_changes_nothing(tmp_path):
+    g = basics(tmp_path / "Map")
+    before = g.text
+    assert g.refusal("region", "land_mask", "outline") == ""
+    assert "outline is needed" in g.refusal("print", "land_mask", "outline")
+    assert g.refusal("dem", "border", "outline") and g.text == before

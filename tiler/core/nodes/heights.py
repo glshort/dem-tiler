@@ -2,7 +2,11 @@
 import json
 from pathlib import Path
 
+import rasterio
+from rasterio.warp import transform_bounds
+
 from tiler.core import dem_catalog, fetch
+from tiler.core.dem_sources import files_in
 from tiler.core.nodes.base import In, Node, Out, polygons_of
 from tiler.core.prep_tools import info, step, warn
 from tiler.core.settings import Setting
@@ -78,6 +82,20 @@ class HeightsData(Node):
 
     def brings(self, ctx):
         return files_of(ctx, ctx.out("plan.json"))
+
+    def preview(self, ctx):
+        return [("tiles", ctx.out("plan.json"))]
+
+    def areas(self, ctx):
+        """[(box in degrees or None, is it there, its source's label)] of the files the last run found; those of your own as they are."""
+        found, root = json.loads(ctx.out("plan.json").read_text(encoding="utf-8")), shared_folder(ctx.project)
+        labels = {s["name"]: f"{s['label']}, {s['kind']}" for s in found["sources"]}
+        out = [(t.get("around"), (root / t["path"]).is_file(), labels[t["source"]]) for t in found["tiles"]]
+        for f in found.get("files", []):
+            for path in files_in(ctx.path(f)):
+                with rasterio.open(path) as src:
+                    out.append((transform_bounds(src.crs, "EPSG:4326", *src.bounds), True, "own files"))
+        return out
 
     def run(self, ctx):
         if ctx.s.files:

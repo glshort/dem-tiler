@@ -80,7 +80,8 @@ class Products(Source):
             if mine.any():
                 left &= ~mine
                 name = it["downloadURL"].rsplit("/", 1)[-1]
-                out.append(Tile(f"{self.folder}{name}", it["downloadURL"], it.get("sizeInBytes")))
+                out.append(Tile(f"{self.folder}{name}", it["downloadURL"], it.get("sizeInBytes"),
+                                around=(b["minX"], b["minY"], b["maxX"], b["maxY"])))
         return out
 
 
