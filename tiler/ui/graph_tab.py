@@ -111,7 +111,7 @@ class GraphTab(QWidget):
         self.buttons, bar = {}, QHBoxLayout()
         for name, text, tip, action, gap in (
                 ("add", "Add node", "Tab, or right-click on the canvas", self._add_from_button, True),
-                ("all", "Run all", "Everything out of date", self.run, False), ("to", "Run to here", "Selected node and what it needs", self.run_picked, False),
+                ("all", "Run all", "Everything out of date", self.run, False),
                 ("stop", "Stop all", "Finished nodes are kept", self.stop_clicked, True), ("undo", "Undo", "Ctrl+Z", self.undo, False),
                 ("redo", "Redo", "Ctrl+Y", self.redo, True), ("fit", "Zoom to fit", "F", self.canvas.fit, False)):
             button = self.buttons[name] = QPushButton(text)
@@ -385,7 +385,7 @@ class GraphTab(QWidget):
     def _show_running(self):
         busy, there = self.running or self._todo is not None, self.graph is not None
         state = self._state(self.picked)[0] if there and self.picked in self.graph.ids else "problem"
-        for name, on in (("add", there), ("all", there and not busy), ("to", not busy and state not in ("problem", "off")),
+        for name, on in (("add", there), ("all", there and not busy),
                          ("stop", busy), ("undo", bool(self._undo)), ("redo", bool(self._redo)), ("fit", there)):
             self.buttons[name].setEnabled(on)
         self.note.setText(f"{len(self._doing)} running, {len(self._queue)} queued" if self.running else "Checking..." if busy else "")
