@@ -5,7 +5,7 @@ from PySide6.QtGui import QColor, QCursor, QFont, QFontMetricsF, QPainter, QPain
 from PySide6.QtWidgets import QApplication, QFrame, QGraphicsItem, QGraphicsScene, QGraphicsView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QVBoxLayout
 
 from tiler.core.graph import split
-from tiler.core.nodes.base import REGISTRY
+from tiler.core.nodes.base import MENUS, REGISTRY
 
 WIDTH, HEAD, ROW, FOOT = 176.0, 25.0, 21.0, 22.0       # of a box
 REACH = 11.0                                           # how near to a socket or a noodle counts as on it, on screen
@@ -208,7 +208,7 @@ class AddMenu(QFrame):
     def _fill(self):
         text = self.search.text().strip().lower()
         self.list.clear()
-        for menu in dict.fromkeys(cls.menu for _, cls in self.types):
+        for menu in MENUS:
             hits = [(t, cls) for t, cls in self.types if cls.menu == menu and text in f"{cls.label} {cls.about}".lower()]
             if not hits:
                 continue

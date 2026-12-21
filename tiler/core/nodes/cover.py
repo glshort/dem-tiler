@@ -1,4 +1,4 @@
-"""Land cover data, and the layers made from it: all vegetation, cropland, forest. Classes -> share of each cell -> patches -> smooth outlines."""
+"""Land Cover Data, and the layers made from it: all vegetation, cropland, forest. Classes -> share of each cell -> patches -> smooth outlines."""
 import math
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,7 +25,7 @@ COVER_VERSION = "cover-v1"         # of the share-of-cell raster
 
 
 # ---------------------------------------------------------------- the data
-def find(C, masks, border, cell, which, year, crops_apart, label="Land cover data"):
+def find(C, masks, border, cell, which, year, crops_apart, label="Land Cover Data"):
     """The plan (see cover_catalog.plan) for the land in these mask files. cell: the DEM's (m); crops_apart: cropland is a layer of its own."""
     info(f"{label}: {which}, {'the most recent year' if year == cover_catalog.LATEST else year}")
     points = area(C, masks, border, cell, label)
@@ -58,7 +58,7 @@ def _years(ys):
 
 
 class CoverData(Node):
-    type, label, menu = "cover_data", "Land cover data", "Data"
+    type, label, menu = "cover_data", "Land Cover Data", "Data Sources"
     about = "Finds and downloads land cover rasters for the map's land, or takes your own. Supplies the classes for vegetation, forest and cropland."
     inputs = (In("land", "mask", many=True),)
     outputs = (Out("data", "dataset.cover", "plan.json"),)
@@ -99,7 +99,7 @@ class CoverData(Node):
     def run(self, ctx):
         s = ctx.s
         if s.files:
-            info(f"Land cover data: {len(s.files)} source(s) of your own")
+            info(f"Land Cover Data: {len(s.files)} source(s) of your own")
             ctx.write_json("plan.json", {"files": s.files, "sources": [], "tiles": [], "warnings": [], "roles": {r: [] for r in cover_catalog.ROLES}})
             return
         found = find(ctx.C, ctx.inputs["land"], ctx.frame.shape, ctx.frame.cell_m, s.provider, s.year, True)

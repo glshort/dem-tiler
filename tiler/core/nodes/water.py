@@ -1,4 +1,4 @@
-"""Water data, and the layer made from it: lakes and rivers, joined up and widened so they show on the print."""
+"""Surface Water Data, and the layer made from it: lakes and rivers, joined up and widened so they show on the print."""
 from types import SimpleNamespace
 
 import geopandas as gpd
@@ -22,7 +22,7 @@ EXTRA_GAP_CELLS = 2                # extra water within this many raster cells o
 
 
 # ---------------------------------------------------------------- the data
-def find(C, masks, border, cell, which, extra, label="Water data"):
+def find(C, masks, border, cell, which, extra, label="Surface Water Data"):
     """The plan (see water_catalog.plan) for the land in these mask files. cell: the DEM's (m)."""
     info(f"{label}: {which}")
     points = area(C, masks, border, cell, label)
@@ -55,7 +55,7 @@ def polygons_in(root, found, layer=None, where=None):
 
 
 class WaterData(Node):
-    type, label, menu = "water_data", "Water data", "Data"
+    type, label, menu = "water_data", "Surface Water Data", "Data Sources"
     about = "Finds and downloads lake and river polygons for the map's land, or takes your own."
     inputs = (In("land", "mask", many=True),)
     outputs = (Out("data", "dataset.water", "plan.json"),)
@@ -91,7 +91,7 @@ class WaterData(Node):
     def run(self, ctx):
         s = ctx.s
         if files := as_list(s.files):
-            info(f"Water data: {len(files)} file(s) of your own")
+            info(f"Surface Water Data: {len(files)} file(s) of your own")
             ctx.write_json("plan.json", {"files": files, "layer": s.layer or None, "where": s.where or None, "sources": [], "tiles": [], "warnings": []})
             return
         found = find(ctx.C, ctx.inputs["land"], ctx.frame.shape, ctx.frame.cell_m, s.provider, s.extra)

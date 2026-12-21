@@ -16,6 +16,7 @@ from tiler.core.prep_tools import parts_gdf, read_union, write_layers
 # what can go through a noodle (node_editor_spec.md, section 2)
 TYPES = ("outline", "print", "frame", "mask", "heights", "dataset.heights", "dataset.cover", "dataset.water", "layer", "grid", "connectors", "holes", "sheet",
          "tiles", "paint", "info")
+MENUS = ("Map", "Data Sources", "Layers", "Terrain", "Tiles")      # the groups of the Add menu, in order
 REGISTRY = {}                      # {type: class}
 
 
@@ -36,7 +37,7 @@ class Out(NamedTuple):
 class Node:
     type = ""                      # as in graph.toml
     label = ""
-    menu = ""                      # where it is in the Add menu
+    menu = ""                      # where it is in the Add menu: one of MENUS
     about = ""
     version = 1                    # raised when the same input gives another result, or a default changes
     inputs = ()

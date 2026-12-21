@@ -302,7 +302,7 @@ def test_light_and_dark(tab):
 def test_the_add_menu_follows_the_registry(app):
     m = AddMenu(None)
     rows = [m.list.item(k).text() for k in range(m.list.count())]
-    assert rows[:1] == ["Map"] and {cls.label for cls in REGISTRY.values()} == {r.strip() for r in rows if r.startswith(" ")}
+    assert [r for r in rows if not r.startswith(" ")] == ["Map", "Data Sources", "Layers", "Terrain", "Tiles"] and {cls.label for cls in REGISTRY.values()} == {r.strip() for r in rows if r.startswith(" ")}
     m.search.setText("nothing like this")
     assert m.list.count() == 0
     m.close()

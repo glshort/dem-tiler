@@ -19,7 +19,7 @@ from test_pipeline import run
 from test_water_collect import osm_zip, region
 from tiler.core import archive, dem_catalog, fetch, prep_tools
 from tiler.core.graph import Graph
-from tiler.core.nodes.base import REGISTRY
+from tiler.core.nodes.base import MENUS, REGISTRY
 from tiler.core.runner import status
 
 STAGES_FROM = os.environ.get("DEM_TILER_COMPARE") or ROOT
@@ -344,6 +344,6 @@ def test_what_is_missing_is_said(tmp_path):
 
 def test_every_node_has_what_the_editor_shows():
     for cls in REGISTRY.values():
-        assert cls.label and cls.about and cls.menu in ("Map", "Data", "Terrain", "Layers", "Tiles"), cls
+        assert cls.label and cls.about and cls.menu in MENUS, cls
         assert len({s.key for s in cls.settings}) == len(cls.settings) and set(cls.for_others) <= {s.key for s in cls.settings}
         assert all(s.label for s in cls.settings), cls

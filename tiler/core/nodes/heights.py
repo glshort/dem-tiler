@@ -1,4 +1,4 @@
-"""Heights data: finds the height rasters for the map's land and downloads them, or takes your own."""
+"""Elevation Data: finds the height rasters for the map's land and downloads them, or takes your own."""
 import json
 from pathlib import Path
 
@@ -22,7 +22,7 @@ def kind_of(kind, scale):
                   f"on the print at x {dem_catalog.DEFAULT_EXAG:g}")
 
 
-def find(C, masks, border, cell, scale, kind, label="Heights data"):
+def find(C, masks, border, cell, scale, kind, label="Elevation Data"):
     """The plan (see dem_catalog.plan): which tiles of which sources cover the land in these mask files. cell: the DEM's (m)."""
     kind, why = kind_of(kind, scale)
     target, margin = cell / dem_catalog.FINER, cell * dem_catalog.MARGIN_CELLS
@@ -53,7 +53,7 @@ def tell(found):
 
 def files_of(ctx, plan):
     """The files and folders a heights plan names, in their order (first = wins where they overlap). Of the folders only the plan's own tiles count:
-    another Heights data node may have tiles in the same ones."""
+    another Elevation Data node may have tiles in the same ones."""
     found = json.loads(Path(plan).read_text(encoding="utf-8"))
     root = shared_folder(ctx.project)
     for s in found["sources"]:
@@ -62,7 +62,7 @@ def files_of(ctx, plan):
 
 
 class HeightsData(Node):
-    type, label, menu = "heights_data", "Heights data", "Data"
+    type, label, menu = "heights_data", "Elevation Data", "Data Sources"
     about = ("Finds and downloads height rasters for the map's land, cells ≤ ½ DEM cell. Bare ground where canopy would show at print scale, else "
              "surface; Copernicus fills gaps.")
     inputs = (In("land", "mask", many=True),)
@@ -100,7 +100,7 @@ class HeightsData(Node):
     def run(self, ctx):
         if ctx.s.files:
             found = {"files": ctx.s.files, "sources": [], "tiles": [], "warnings": []}
-            info(f"Heights data: {len(ctx.s.files)} source(s) of your own")
+            info(f"Elevation Data: {len(ctx.s.files)} source(s) of your own")
         else:
             found = find(ctx.C, ctx.inputs["land"], ctx.frame.shape, ctx.frame.cell_m, ctx.frame.scale, ctx.s.kind)
         ctx.write_json("plan.json", found)

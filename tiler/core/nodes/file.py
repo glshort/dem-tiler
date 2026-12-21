@@ -19,7 +19,7 @@ def _out(kind):
 
 
 class File(Node):
-    type, label, menu = "file", "File", "Data"
+    type, label, menu = "file", "File", "Data Sources"
     about = "A file of your own as a mask, tile grid, connectors, mounting holes, layout border or heights. The file itself is never changed."
     outputs = tuple(_out(k) for k in KINDS)                # of one node: only the one that is picked, see set_up
     settings = (
