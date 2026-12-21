@@ -248,6 +248,25 @@ def states(folder):
     return {s["node"]: s["state"] for s in status(Graph.load(folder))}
 
 
+def test_pace_holds_back_what_comes_after(tmp_path, numbers):
+    """--pace: the nodes after one that ran start that much later (the app's pings); nodes that were up to date hold nothing back."""
+    write(tmp_path, SUMS)
+    g, starts, ends, told = Graph.load(tmp_path), {}, {}, []
+
+    def start(i):
+        starts[i] = time.monotonic()
+        Job(g, i).run()
+        ends[i] = time.monotonic()
+        return ""
+    assert Run(g, "double", start, at_once=1, say=lambda text: None, pace=0.4, event=lambda **e: told.append(e)).run() == {}
+    assert starts["double"] - ends["five"] >= 0.4
+    assert {e["node"] for e in told if e.get("ran")} == {"five", "double"}
+    t0 = time.monotonic()
+    assert Run(g, "sum", start, at_once=1, say=lambda text: None, pace=0.4).run() == {}
+    assert starts["sum"] - ends["one"] >= 0.4 and set(starts) == {"five", "double", "one", "sum"}   # five, double: up to date, no wait for them
+    assert time.monotonic() - t0 < 2.0
+
+
 def test_only_what_changed_runs(tmp_path, numbers):
     g = write(tmp_path, SUMS)
     assert states(tmp_path) == {"one": "new", "five": "new", "double": "waiting", "sum": "waiting", "apart": "new"}

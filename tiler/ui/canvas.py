@@ -1,7 +1,9 @@
 """The canvas of the Graph tab: the nodes of a graph as boxes, their links as noodles. It draws a Graph and says what the user wants (move, connect,
 add, remove, ...); it never changes the graph itself, and what may be connected is the Graph's business (Graph.refusal)."""
+import time
+
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QCursor, QFont, QFontMetricsF, QPainter, QPainterPath, QPainterPathStroker, QPalette, QPen
+from PySide6.QtGui import QColor, QCursor, QFont, QFontMetricsF, QPainter, QPainterPath, QPainterPathStroker, QPalette, QPen, QRadialGradient
 from PySide6.QtWidgets import QApplication, QFrame, QGraphicsItem, QGraphicsScene, QGraphicsView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QVBoxLayout
 
 from tiler.core.graph import split
@@ -12,6 +14,9 @@ WIDTH, HEAD, ROW, FOOT = 8 * GRID, 36.0, 21.0, 22.0    # of a box; the head has 
 TITLE = 22.0                                           # the name's line in the head
 REACH = 11.0                                           # how near to a socket or a noodle counts as on it, on screen
 FAINT = 0.22                                           # noodles that have nothing to do with the picked nodes
+FADE_S, PING_S = 0.25, 0.5                             # a running node's glow comes and goes; a ping along a noodle
+PACE = PING_S                                          # a run starts the nodes after one that ran once its pings have landed
+GLOW = 12.0                                            # how far a node's glow reaches out of it
 COLOURS = {"outline": "#d9a441", "print": "#b58be0", "frame": "#4f9fe0", "mask": "#6dbb6d", "heights": "#c98a5e", "dataset.heights": "#45b8b0",
            "dataset.cover": "#45b8b0", "dataset.water": "#45b8b0", "layer": "#8fb04a", "grid": "#d07ba6", "connectors": "#a0a0a0", "holes": "#a0a0a0",
            "sheet": "#a0a0a0", "paint": "#e0708c", "tiles": "#58b4d8", "info": "#a0a0a0"}
@@ -90,8 +95,15 @@ class NodeItem(QGraphicsItem):
         self.state, self.text, self.share = "", "", None
         self.picked, self.fits = False, None               # fits: names of the sockets a noodle on its way can go to; None = no noodle
         self.h = height_of(kind)
+        self.glow = 0.0                                    # 0..1: a pulse when it starts or ends in a run
         self.setZValue(1)
         self.setOpacity(0.45 if self.muted else 1.0)
+
+    def set_glow(self, strength):
+        if (strength > 0) != (self.glow > 0):              # only a glowing node reaches out of its box
+            self.prepareGeometryChange()
+        self.glow = strength
+        self.update()
 
     def say(self, state, text, share=None):
         if (state, text, share) != (self.state, self.text, self.share):
@@ -103,7 +115,13 @@ class NodeItem(QGraphicsItem):
         return QRectF(0, 0, WIDTH, self.h)
 
     def boundingRect(self):
-        return self.box().adjusted(-8, -4, 8, 4)
+        reach = max(8.0, GLOW + 1) if self.glow > 0 else 8.0
+        return self.box().adjusted(-reach, -max(4.0, reach - 4), reach, max(4.0, reach - 4))
+
+    def shape(self):
+        path = QPainterPath()
+        path.addRect(self.box().adjusted(-8, -4, 8, 4))   # what can be clicked: not the glow
+        return path
 
     def socket(self, name, out):
         """Where a socket is, in the item."""
@@ -116,6 +134,15 @@ class NodeItem(QGraphicsItem):
 
     def paint(self, p, option, widget=None):
         c, box = self.colours, self.box()
+        if self.glow > 0:                                  # rings fading outwards, in the group's colour
+            p.setPen(Qt.PenStyle.NoPen)
+            rings = 6
+            for k in range(rings, 0, -1):
+                r = GLOW * k / rings
+                halo = QColor(self.tint or c["picked"])
+                halo.setAlphaF(self.glow * 0.22 * (1 - (k - 1) / rings))
+                p.setBrush(halo)
+                p.drawRoundedRect(box.adjusted(-r, -r, r, r), 5 + r, 5 + r)
         shape = QPainterPath()
         shape.addRoundedRect(box, 5, 5)
         p.fillPath(shape, QColor(c["box"]))
@@ -127,7 +154,10 @@ class NodeItem(QGraphicsItem):
         if self.share is not None:
             p.fillRect(QRectF(0, foot.top(), WIDTH * self.share, FOOT), QColor(c["done"]))
         p.restore()
-        p.setPen(QPen(QColor(c["picked"] if self.picked else c["edge"]), 2 if self.picked else 1))
+        edge = QColor(c["picked"] if self.picked else c["edge"])
+        if self.glow > 0:
+            edge = mix(edge, self.tint or c["picked"], self.glow)
+        p.setPen(QPen(edge, (2 if self.picked else 1) + self.glow))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawPath(shape)
 
@@ -218,6 +248,32 @@ class Noodle(QGraphicsItem):
         p.setPen(pen)
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawPath(self.path)
+
+
+class Ping(QGraphicsItem):
+    """A glowing dot on its way along a noodle, in the noodle's colour."""
+    R = 10.0
+
+    def __init__(self, colour):
+        super().__init__()
+        self.colour = QColor(colour)
+        self.setZValue(4)
+        self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+
+    def boundingRect(self):
+        return QRectF(-self.R, -self.R, 2 * self.R, 2 * self.R)
+
+    def paint(self, p, option, widget=None):
+        glow = QRadialGradient(QPointF(0, 0), self.R)
+        core, rim, out = QColor(mix(self.colour, "#ffffff", 0.6)), QColor(self.colour), QColor(self.colour)
+        rim.setAlphaF(0.55)
+        out.setAlphaF(0.0)
+        glow.setColorAt(0.0, core)
+        glow.setColorAt(0.3, rim)
+        glow.setColorAt(1.0, out)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(glow)
+        p.drawEllipse(self.boundingRect())
 
 
 class AddMenu(QFrame):
@@ -318,12 +374,18 @@ class Canvas(QGraphicsView):
         self.hint = QLabel(self)
         self.hint.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.hint.setStyleSheet("color: #808890; padding: 6px;")
+        self._moving = []                                  # [(start, seconds, step(share of the way), end(), tag)]: fades and pings
+        self._lit = set()                                  # ids of the nodes that glow: running
+        self._frames = QTimer(self, interval=16)
+        self._frames.timeout.connect(self._animate)
 
     # ---------------------------------------------------------------- what is on it
     def show_graph(self, graph):
         """Draw it anew. What is picked, and what the nodes say, stays."""
         said = {i: (n.state, n.text, n.share) for i, n in self.nodes.items()}
         self._stop_doing()
+        self._moving = []                                  # their items go with the scene
+        self._frames.stop()
         self.scene().clear()
         self.graph, self.nodes, self.noodles, self.frame_lines, self._band = graph, {}, [], [], None
         self.colours = theme(self)
@@ -334,6 +396,8 @@ class Canvas(QGraphicsView):
             node.setPos(*(graph.position(i) or places[i]))
             if i in said:
                 node.say(*said[i])
+            if i in self._lit:                             # still running
+                node.set_glow(1.0)
             self.scene().addItem(node)
         for i in self.nodes:
             for name, links in graph.links(i).items():
@@ -399,6 +463,55 @@ class Canvas(QGraphicsView):
     def say(self, node_id, state, text, share=None):
         if node_id in self.nodes:
             self.nodes[node_id].say(state, text, share)
+
+    # ---------------------------------------------------------------- glow and pings, during a run
+    def light(self, node_id, on=True):
+        """The node glows while it runs: fades in, stays, fades out when `on` is False."""
+        if on:
+            self._lit.add(node_id)
+        else:
+            self._lit.discard(node_id)
+        node = self.nodes.get(node_id)
+        if node is None:
+            return
+        self._moving = [m for m in self._moving if m[4] != node_id]       # a fade the other way stops where it is
+        a, b = node.glow, 1.0 if on else 0.0
+        self._tween(FADE_S * abs(b - a) or 0.001, lambda f: node.set_glow(a + (b - a) * f), lambda: None, node_id)
+
+    def ping(self, node_id):
+        """A glowing dot along each noodle out of the node."""
+        for n in [n for n in self.noodles if split(n.link)[0] == node_id]:
+            dot = Ping(n.colour)
+            dot.setPos(n.path.pointAtPercent(0.0))
+            self.scene().addItem(dot)
+            self._tween(PING_S, lambda f, n=n, dot=dot: dot.setPos(n.path.pointAtPercent(f * f * (3 - 2 * f))),
+                       lambda dot=dot: dot.scene() and dot.scene().removeItem(dot))
+
+    def finished(self, node_id, ran=True):
+        """It ended: the glow fades; if it ran, pings go to the nodes after it (which the run starts once they land)."""
+        self.light(node_id, False)
+        if ran:
+            self.ping(node_id)
+
+    def _tween(self, seconds, step, end, tag=None):
+        """tag: the node whose glow it is, so that another fade can take its place."""
+        step(0.0)
+        self._moving.append((time.monotonic(), seconds, step, end, tag))
+        if not self._frames.isActive():
+            self._frames.start()
+
+    def _animate(self):
+        now, going, done = time.monotonic(), [], []
+        for m in self._moving:
+            start, seconds, step = m[:3]
+            f = min(1.0, (now - start) / seconds)
+            step(f)
+            (going if f < 1.0 else done).append(m)
+        self._moving = going
+        for m in done:
+            m[3]()
+        if not self._moving:
+            self._frames.stop()
 
     def fit(self):
         self.fitted = True

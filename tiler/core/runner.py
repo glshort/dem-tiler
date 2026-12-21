@@ -208,10 +208,12 @@ class Run:
     if nothing; it is called in a thread. force: ids that run even if they are up to date, True = all. stop(): ends those that are running. A node that can't run is left out with all that depends on it; the others still run. cancel(id), from any thread: the same for one node,
     whose process its caller ends."""
 
-    def __init__(self, graph, to=None, start=None, at_once=AT_ONCE, force=(), say=info, event=prep_tools.event, stop=lambda: None):
+    def __init__(self, graph, to=None, start=None, at_once=AT_ONCE, force=(), say=info, event=prep_tools.event, stop=lambda: None, pace=0.0):
+        """pace: seconds between a node that ran and the start of those that need it (the app shows a ping going along the noodles)."""
         if to is not None and to not in graph.ids:
             raise GraphError(f"there is no node {to!r}; there are: {', '.join(graph.ids)}")
         self.graph, self.to, self.start, self.at_once, self.say, self.event = graph, to, start, at_once, say, event
+        self.pace, self.landed = pace, {}                  # {id: when the nodes after it may start}
         self.force = set(graph.ids if force is True else force or ())
         wanted = graph.ids if to is None else {to} | graph.before(to)
         self.todo = [i for i in graph.order() if i in wanted and not graph.muted(i)]
@@ -242,13 +244,15 @@ class Run:
                             self.event(event="node", node=i, state="running", text="")
                             running[pool.submit(self.start, i)] = i
                     self._drop(running.values())
+                    due = self._due()
                     if not running:
-                        if self.todo:                      # nodes put on the list again for the ones after them
+                        if self.todo:                      # nodes put on the list again for the ones after them, or waiting for the pace
+                            time.sleep(max(0.0, due - time.monotonic()) if due else 0.0)
                             continue
                         return self.left
                     done, known_of = (), len(self.cancelled)
-                    while not done and len(self.cancelled) == known_of:        # in short waits: Ctrl+C gets through on Windows, too
-                        done, _ = wait(running, timeout=0.3, return_when=FIRST_COMPLETED)
+                    while not done and len(self.cancelled) == known_of and not (due and time.monotonic() >= due):   # in short waits: Ctrl+C gets through on Windows, too
+                        done, _ = wait(running, timeout=min(0.3, max(0.01, due - time.monotonic())) if due else 0.3, return_when=FIRST_COMPLETED)
                     for future in done:
                         i = running.pop(future)
                         self.todo.remove(i)
@@ -258,10 +262,17 @@ class Run:
                             self._leave(i, error, STOPPED if error == STOPPED else "error")
                         else:
                             self.made.append(i)
-                            self.event(event="node", node=i, state="current", text="up to date")
+                            if self.pace:
+                                self.landed[i] = time.monotonic() + self.pace
+                            self.event(event="node", node=i, state="current", text="up to date", ran=True)
             except BaseException:
                 self.stop()                                # before the pool is left, which waits for them
                 raise
+
+    def _due(self):
+        """When the next node held back by the pace may start; None if none is."""
+        now = time.monotonic()
+        return min((t for i in self.todo for d in self.graph.deps(i) if (t := self.landed.get(d, 0)) > now), default=None)
 
     def _leave(self, i, why, state="skipped"):
         self.left[i] = why
@@ -272,6 +283,8 @@ class Run:
         """True if its turn has come and there is something to do. What is done already, or can't be, is taken off the list."""
         g, deps = self.graph, self.graph.deps(i)
         if i in running or i not in self.todo or any(d in self.todo for d in deps if d != i):
+            return False
+        if any(self.landed.get(d, 0) > time.monotonic() for d in deps):     # the ping from it is still on its way
             return False
         if first := next((d for d in deps if d in self.left), None):
             self.todo.remove(i)
@@ -484,9 +497,12 @@ def main():
     ap.add_argument("--downloads-at-once", type=int, default=fetch.AT_ONCE, metavar="N", help=f"files side by side (default {fetch.AT_ONCE})")
     ap.add_argument("--events", action="store_true", help="write status, progress and messages in a form the app can read")
     ap.add_argument("--listen", action="store_true", help="read lines \"stop NODE\" from stdin: that node stops, and what needs it is left out")
+    ap.add_argument("--pace", type=float, default=0.0, metavar="S", help="seconds between a node that ran and the start of the nodes that need it (default 0)")
     a = ap.parse_args()
     if a.at_once < 1 or a.downloads_at_once < 1:
         ap.error("--at-once and --downloads-at-once must be at least 1")
+    if a.pace < 0:
+        ap.error("--pace can't be negative")
     if (a.again or a.find_only or a.tiles is not None) and not a.to:
         ap.error("--again, --find-only and --tiles need --to")
     if a.workers is not None and a.workers < 1:
@@ -509,7 +525,8 @@ def main():
     force = a.force or ({a.to} if a.again else ())
     t0, processes = time.time(), Processes(graph, force, a.overwrite_edits_of, [a.to] if a.find_only else (), a.downloads_at_once, a.events,
                                       {a.to: a.tiles} if a.tiles else {}, a.workers)
-    run = Run(graph, a.to, processes, a.at_once, force if force is True or not a.tiles else {*force, a.to}, say=info if not a.events else lambda text: None, stop=processes.stop)
+    run = Run(graph, a.to, processes, a.at_once, force if force is True or not a.tiles else {*force, a.to}, say=info if not a.events else lambda text: None, stop=processes.stop,
+              pace=a.pace)
     if a.listen:
         def cancel(node_id):
             run.cancel(node_id)                            # first: its process may end at once

@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QDoubleSpin
 from tiler.core.graph import FILE, Graph, GraphError, basics
 from tiler.core.take_in import take_in
 from tiler.ui.by_hand import DownloadsWatch
-from tiler.ui.canvas import Canvas
+from tiler.ui.canvas import PACE, Canvas
 from tiler.ui.node_map import NodeMap, Picture
 from tiler.ui.node_panel import NodePanel
 from tiler.ui.open_file import open_file
@@ -632,7 +632,8 @@ class GraphTab(QWidget):
         self._looked = {}                                           # asked again afterwards, also if it is stopped before anything is done
         self.tiles.view.stop()                                      # it reads files that are about to be replaced
         tab = self.window_.app_tab
-        args = ["--listen", "--at-once", str(tab.stages.value()), "--downloads-at-once", str(tab.downloads.value()), "--workers", str(tab.tiles.value())]
+        args = ["--listen", "--at-once", str(tab.stages.value()), "--downloads-at-once", str(tab.downloads.value()), "--workers", str(tab.tiles.value()),
+                "--pace", str(PACE)]
         args += ["--to", to] if to is not None else []
         args += (["--again"] if again else []) + (["--find-only"] if find else []) + (["--overwrite-edits-of", *replace] if replace else []) + (["--tiles", *tiles] if tiles else [])
         self._queue, self._doing, self._labels = queue, {}, {i: g.label(i) for i in g.ids}
@@ -669,7 +670,10 @@ class GraphTab(QWidget):
         if event["state"] == "running":
             self._doing[i] = ("", None)
             self._queue = [q for q in self._queue if q != i]
+            self.canvas.light(i)
         else:
+            if i in self._doing:                                    # it was running: its glow goes; pings if it made something
+                self.canvas.finished(i, ran=bool(event.get("ran")))
             self._doing.pop(i, None)
             self._queue = [q for q in self._queue if q != i]
             if i in self.graph.ids:
@@ -687,6 +691,8 @@ class GraphTab(QWidget):
 
     def _run_ended(self, ok):
         self._run_.deleteLater()
+        for i in self._doing:                                       # ended without a word about them (stopped, crashed)
+            self.canvas.finished(i, ran=False)
         self._run_, self._queue, self._doing = None, [], {}
         self._say("Done.\n\n" if ok else "Done, with errors (see log).\n\n" if self.trouble else "Done. Some nodes did not run.\n\n")
         self.check()
