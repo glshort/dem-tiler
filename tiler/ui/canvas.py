@@ -7,13 +7,17 @@ from PySide6.QtWidgets import QApplication, QFrame, QGraphicsItem, QGraphicsScen
 from tiler.core.graph import split
 from tiler.core.nodes.base import MENUS, REGISTRY
 
-WIDTH, HEAD, ROW, FOOT = 176.0, 25.0, 21.0, 22.0       # of a box
+WIDTH, HEAD, ROW, FOOT = 176.0, 36.0, 21.0, 22.0       # of a box; the head has the name and, below it, the caption
+TITLE = 22.0                                           # the name's line in the head
 REACH = 11.0                                           # how near to a socket or a noodle counts as on it, on screen
 GRID = 24
 FAINT = 0.22                                           # noodles that have nothing to do with the picked nodes
 COLOURS = {"outline": "#d9a441", "print": "#b58be0", "frame": "#4f9fe0", "mask": "#6dbb6d", "heights": "#c98a5e", "dataset.heights": "#45b8b0",
            "dataset.cover": "#45b8b0", "dataset.water": "#45b8b0", "layer": "#8fb04a", "grid": "#d07ba6", "connectors": "#a0a0a0", "holes": "#a0a0a0",
            "sheet": "#a0a0a0", "paint": "#e0708c", "tiles": "#58b4d8", "info": "#a0a0a0"}
+GROUPS = {"Map": ("Map", "#d9a441"), "Data Sources": ("Data source", "#45b8b0"), "Layers": ("Layer", "#6dbb6d"),     # menu: caption, tint of the head
+          "Terrain": ("Terrain", "#c98a5e"), "Tiles": ("Tiles", "#58b4d8")}
+TINT = 0.28                                            # how much of the group's colour is in the head
 STATES = {"current": "#2e9e4f", "outdated": "#e0a100", "new": "#e0a100", "waiting": "#e0a100", "queued": "#e0a100", "problem": "#d03a3a", "running": "#2f7fd6"}
 DARK = {"back": "#26282c", "dots": "#3a3e44", "box": "#34373c", "head": "#3f434a", "foot": "#2a2d31", "edge": "#15171a", "text": "#e6e6e6", "dim": "#a0a4aa",
         "picked": "#ffffff", "done": "#24507f"}
@@ -23,6 +27,22 @@ LIGHT = {"back": "#eef0f2", "dots": "#d2d6da", "box": "#ffffff", "head": "#dfe3e
 
 def colour_of(kind):
     return QColor(COLOURS.get(kind, "#a0a0a0"))
+
+
+def mix(a, b, share):
+    """a with `share` of b in it."""
+    a, b = QColor(a), QColor(b)
+    return QColor.fromRgbF(*(x + (y - x) * share for x, y in zip(a.getRgbF()[:3], b.getRgbF()[:3])))
+
+
+def caption_of(graph, node_id):
+    """(the dim line under a node's name: its group, and its type when the name isn't the type's; the group's colour or None)"""
+    kind = graph.kind(node_id)
+    if not kind:
+        return f"Unknown type: {graph.raw(node_id).get('type') or '?'}", None
+    group, colour = GROUPS.get(kind.menu, (kind.menu, None))
+    renamed = graph.label(node_id) != kind.label
+    return " · ".join(filter(None, (group, kind.label if renamed else ""))), colour
 
 
 def theme(widget):
@@ -64,6 +84,7 @@ class NodeItem(QGraphicsItem):
         kind = graph.kind(node_id)
         self.id, self.colours = node_id, colours
         self.label, self.muted = graph.label(node_id), graph.muted(node_id)
+        self.caption, self.tint = caption_of(graph, node_id)
         self.badge = bool(kind and kind.needs_frame)
         self.inputs, self.outputs = (kind.inputs, kind.outputs) if kind else ((), ())
         self.state, self.text, self.share = "", "", None
@@ -100,7 +121,7 @@ class NodeItem(QGraphicsItem):
         p.fillPath(shape, QColor(c["box"]))
         p.save()
         p.setClipPath(shape, Qt.ClipOperation.IntersectClip)
-        p.fillRect(QRectF(0, 0, WIDTH, HEAD), QColor(c["head"]))
+        p.fillRect(QRectF(0, 0, WIDTH, HEAD), mix(c["head"], self.tint, TINT) if self.tint else QColor(c["head"]))
         foot = QRectF(0, self.h - FOOT, WIDTH, FOOT)
         p.fillRect(foot, QColor(c["foot"]))
         if self.share is not None:
@@ -118,14 +139,20 @@ class NodeItem(QGraphicsItem):
         p.setFont(bold)
         p.setPen(QColor(c["text"]))
         room = WIDTH - 20 - (24 if self.badge else 0)
-        p.drawText(QRectF(10, 0, room, HEAD), int(middle), QFontMetricsF(bold).elidedText(self.label, Qt.TextElideMode.ElideRight, room))
+        p.drawText(QRectF(10, 2, room, TITLE), int(middle), QFontMetricsF(bold).elidedText(self.label, Qt.TextElideMode.ElideRight, room))
+        caption = QFont(font)
+        caption.setPixelSize(10)
+        p.setFont(caption)
+        p.setPen(QColor(c["dim"]))
+        p.drawText(QRectF(10, TITLE - 1, WIDTH - 20, HEAD - TITLE), int(middle),
+                   QFontMetricsF(caption).elidedText(self.caption, Qt.TextElideMode.ElideRight, WIDTH - 20))
         if self.badge:                                     # gets the frame without a noodle
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(colour_of("frame"))
-            p.drawRoundedRect(QRectF(WIDTH - 26, 5, 17, 15), 3, 3)
+            p.drawRoundedRect(QRectF(WIDTH - 26, 6, 17, 15), 3, 3)
             p.setPen(QPen(QColor("#ffffff"), 1.4))
             p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawRect(QRectF(WIDTH - 22, 9, 9, 7))
+            p.drawRect(QRectF(WIDTH - 22, 10, 9, 7))
         p.setFont(font)
         for out in (False, True):
             for s in self.outputs if out else self.inputs:
