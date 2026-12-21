@@ -38,6 +38,7 @@ from tiler.core.common import utf8_output
 from tiler.core.sources import only_one, shared_folder, try_lock
 
 LIST = "SOURCES.md"
+GRAPH = "graph.toml"               # the settings file of a node project
 LOCKS = ".locks"                   # below the shared folder
 AT_ONCE = 3                        # files downloaded side by side
 LOOK_AGAIN_S = 1                   # how often to see whether another run is done with a file
@@ -158,8 +159,22 @@ COVER_PLAN = "cover_plan.json"     # and what "Collect land cover" picked (see c
 WATER_PLAN = "water_plan.json"     # and what "Collect surface water" picked (see water_catalog)
 
 
+def graph_of(project):
+    """The project's graph, if it is a node project with one that can be read; else None."""
+    if not (Path(project) / GRAPH).is_file():
+        return None
+    from tiler.core.graph import Graph, GraphError         # only here: the nodes need this module
+    try:
+        return Graph.load(project)
+    except GraphError:
+        return None
+
+
 def plan_files(project):
-    """The project's plans that are in use: [(path, its sources and tiles)]. A plan counts if the stage that makes it is on and a stage uses it."""
+    """The project's plans that are in use: [(path, its sources and tiles)]. A plan counts if the stage that makes it is on and a stage uses it; in a
+    node project those of all dataset nodes do."""
+    if graph := graph_of(project):
+        return graph.plans()
     try:
         import tomllib
     except ModuleNotFoundError:    # Python < 3.11
@@ -207,8 +222,10 @@ def planned(project):
 
 
 def listed_datasets(project):
-    """Everything a project lists as its sources (its SOURCES.md and its DEM plan); None if it has neither."""
+    """Everything a project lists as its sources (its SOURCES.md, its plans and what its nodes know themselves); None if it has none of them."""
     listed, plan = read(project), planned(project)
+    if graph := graph_of(project):
+        plan = parse(graph.listing()) + plan
     if listed is None and not plan:
         return None
     out = {ds.path: ds for ds in listed or []}

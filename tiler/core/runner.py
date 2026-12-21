@@ -1,0 +1,393 @@
+"""Runs the nodes of a graph (see graph.py): what is up to date, what has to run and in which order, one process per node and several at once.
+
+Every node has a folder interim/<id>/ with its results and node.json, the record of what they were made from. Stopping is safe at any moment: a
+node that didn't finish counts as not up to date, and its files are not taken for ones edited by hand."""
+import argparse
+import hashlib
+import json
+import multiprocessing
+import multiprocessing.connection
+import os
+import sys
+import threading
+import time
+import traceback
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from pathlib import Path
+
+from tiler.core import fetch, prep_tools
+from tiler.core.common import utf8_output
+from tiler.core.graph import Graph, GraphError, split
+from tiler.core.prep_tools import ByHand, Download, content_id, info, need_files
+
+AT_ONCE = 3                        # nodes side by side
+
+
+# ---------------------------------------------------------------- one node
+class Job:
+    """A node with all it gets, looked at on its own: its signature, and whether its result still fits it."""
+
+    def __init__(self, graph, node_id):
+        self.graph, self.id, self.kind, self.ctx = graph, node_id, graph.kind(node_id), graph.ctx(node_id)
+        self.record = self.ctx.record
+        self.outs = [self.ctx.out(o.file) for o in self.kind.outputs]
+        self.others = [self.ctx.out(f) for f in self.kind.others]
+
+    def content(self, link):
+        """Fingerprint of an input; of one that wasn't kept on disk, what its record says."""
+        path = self.graph.path(link)
+        if path.exists():
+            return content_id(path)
+        return Job(self.graph, split(link)[0]).record.read()["results"][path.name]["content"]
+
+    def signature(self):
+        """Fingerprint of everything the result depends on. Raises Download or ByHand if there are sources missing."""
+        kind, ctx = self.kind, self.ctx
+        paths = kind.sources(ctx)
+        need_files(ctx.base, self.graph.label(self.id), paths)
+        inputs = {}
+        for i in kind.inputs:
+            if i.name not in kind.read_in_params:
+                found = [self.content(x) for x in self.graph.feeding(self.id, i.name)]
+                inputs[i.name] = found if i.ordered else sorted(found)
+        frame = [content_id(ctx.frame.path), ctx.frame.crs.to_wkt(), ctx.frame.scale, ctx.frame.cell_m] if kind.needs_frame else None
+        changed = {s.key: v for s in kind.settings if (v := getattr(ctx.s, s.key)) != s.default}
+        blob = json.dumps({"node": kind.type, "version": kind.version, "settings": changed, "params": kind.params(ctx), "inputs": inputs, "frame": frame,
+                           "sources": [s for p in prep_tools.raw_files(ctx.base, paths) for s in prep_tools._file_stamp(p)]}, sort_keys=True, default=str)
+        return hashlib.sha256(blob.encode()).hexdigest()
+
+    def edited(self):
+        return any(self.record.edited(p) for p in self.outs)
+
+    @property
+    def dropped(self):
+        """Its result was right, but wasn't kept on disk."""
+        return bool(self.record.read().get("dropped"))
+
+    def is_current(self, sig):
+        rec = self.record.read()
+        return rec.get("sig") == sig and (all(p.exists() for p in self.outs + self.others) or bool(rec.get("dropped")))
+
+    def to_bring(self):
+        """What is missing of the files the result names. Raises Download or ByHand, like signature()."""
+        need_files(self.ctx.base, self.graph.label(self.id), self.kind.brings(self.ctx))
+
+    def run(self, force=False, overwrite=False):
+        """Make the result, if it isn't up to date. force: also if it is; overwrite: also over one edited by hand."""
+        label, kind = self.graph.label(self.id), self.kind
+        sig = self.signature()
+        if force or not self.is_current(sig) or not all(p.exists() for p in self.outs):       # the last: not kept on disk, needed again
+            if self.edited() and not overwrite:
+                if kind.editable:
+                    info(f"{label}: out of date, but edited by hand: kept as it is")
+                    return
+                raise SystemExit(f"{label}: its result was edited by hand, and would be replaced. Copy it elsewhere if you need it, then run with "
+                                 f"--overwrite-edits-of {self.id}")
+            self.ctx.folder.mkdir(parents=True, exist_ok=True)
+            kind.run(self.ctx)
+            self.record.done(sig, self.outs)
+        self.to_bring()
+
+    def droppable(self):
+        """Whether its files go once they were used: `keep` is off. Never small files or the border: every look at the nodes after it needs those."""
+        keep = self.graph.raw(self.id).get("keep", self.kind.keep)
+        return not keep and not self.kind.editable and all(p.suffix != ".json" for p in self.outs) and all(o.type != "frame" for o in self.kind.outputs)
+
+    def drop(self):
+        rec = self.record.read()
+        if rec.get("sig") and not self.edited():
+            self.record.write({**rec, "dropped": True})
+            for p in self.outs + self.others:
+                try:
+                    p.unlink(missing_ok=True)
+                except PermissionError:                    # open in another program: next time
+                    pass
+
+
+# ---------------------------------------------------------------- what is up to date
+def look(graph, node_id, stale=()):
+    """One node, nothing changed: {state, text, edited, sig, by_hand}. stale: ids of nodes whose results may still change.
+    state: off (muted), problem (can't run, the text says why), waiting (for another node), new (never finished), outdated, current."""
+    def says(state, text, edited=False, sig=None, by_hand=()):
+        return {"state": state, "text": text, "edited": edited, "sig": sig, "by_hand": list(by_hand)}
+    if graph.muted(node_id):
+        return says("off", "muted")
+    if wrong := graph.problems(node_id):
+        return says("problem", "; ".join(wrong))
+    job = Job(graph, node_id)
+    deps = graph.deps(node_id)
+    for d in deps:
+        other = Job(graph, d) if graph.kind(d) else None
+        if other is None or not other.record.read().get("results") or not (other.dropped or all(p.exists() for p in other.outs)):
+            return says("waiting", f"waiting for {graph.label(d)}")
+    edited, before = job.edited(), "outdated" if job.record.read().get("results") else "new"
+    texts = {"outdated": "out of date", "new": "not run yet"}
+    try:
+        sig = job.signature()
+        if job.is_current(sig):
+            job.to_bring()
+            state, text = "current", "up to date" + (", not kept on disk" if job.dropped else "")
+            first = [graph.label(d) for d in deps if d in stale]
+            text += f" for now ({' and '.join(first)} first)" if first else ""
+        else:
+            state, text = before, texts[before]
+    except Download as e:
+        if first := next((d for d in deps if d in stale), None):
+            return says("waiting", f"waiting for {graph.label(first)}", edited)
+        return says(before, f"{texts[before]}, {e}", edited)
+    except ByHand as e:
+        return says("problem", str(e), edited, by_hand=e.files)
+    except SystemExit as e:
+        return says("problem", str(e), edited)
+    return says(state, text + (", edited by hand" if edited else ""), edited, sig)
+
+
+class known_content:
+    """with known_content(): fingerprints of files are worked out once. forget(folder): those of a node that has run."""
+
+    def __enter__(self):
+        prep_tools._KNOWN_CONTENT = {}
+        return self
+
+    def __exit__(self, *_):
+        prep_tools._KNOWN_CONTENT = None
+
+    def forget(self, folder):
+        for path in [p for p in prep_tools._KNOWN_CONTENT if Path(p).parent == folder]:
+            del prep_tools._KNOWN_CONTENT[path]
+
+
+def status(graph):
+    """What a run would do, without changing anything: look() for every node, with its id, type, label and `after` (whose results it reads)."""
+    out, stale = [], set()
+    with known_content():
+        for i in graph.order():
+            seen = look(graph, i, stale)
+            kept = seen["edited"] and graph.kind(i).editable                         # a run leaves it as it is
+            if seen["state"] not in ("current", "off") and not kept or stale & set(graph.deps(i)):
+                stale.add(i)
+            out.append({"node": i, "type": graph.raw(i).get("type"), "label": graph.label(i), "after": graph.deps(i)} | seen)
+    return out
+
+
+# ---------------------------------------------------------------- a run
+class Run:
+    """All nodes (or `to` and what goes into it), as far as they aren't up to date. start(id): runs one node and returns what went wrong, ""
+    if nothing; it is called in a thread. stop(): ends those that are running. A node that can't run is left out with all that depends on it; the others still run."""
+
+    def __init__(self, graph, to=None, start=None, at_once=AT_ONCE, force=False, say=info, event=prep_tools.event, stop=lambda: None):
+        if to is not None and to not in graph.ids:
+            raise GraphError(f"there is no node {to!r}; there are: {', '.join(graph.ids)}")
+        self.graph, self.to, self.start, self.at_once, self.force, self.say, self.event = graph, to, start, at_once, force, say, event
+        wanted = graph.ids if to is None else {to} | graph.before(to)
+        self.todo = [i for i in graph.order() if i in wanted and not graph.muted(i)]
+        self.wanted = list(self.todo)
+        self.again = set()                                 # up to date, but the file is needed and wasn't kept
+        self.made, self.left = [], {}                      # ids that ran; {id: why not} of those that couldn't
+        self.stop = stop
+
+    def run(self):
+        """{id: why} of the nodes that didn't run or failed."""
+        for i in [i for i in self.todo if i in self.graph.before(i)]:                          # a loop: their turn would never come
+            self.todo.remove(i)
+            self._leave(i, "; ".join(self.graph.problems(i)))
+        running = {}                                       # {future: id}
+        with known_content() as known, ThreadPoolExecutor(self.at_once) as pool:
+            try:
+                while True:
+                    for i in list(self.todo) if len(running) < self.at_once else ():
+                        if len(running) < self.at_once and self._has_to_run(i, running.values()):
+                            self.event(event="node", node=i, state="running", text="")
+                            running[pool.submit(self.start, i)] = i
+                    self._drop(running.values())
+                    if not running:
+                        if self.todo:                      # nodes put on the list again for the ones after them
+                            continue
+                        return self.left
+                    done = ()
+                    while not done:                        # in short waits: Ctrl+C gets through on Windows, too
+                        done, _ = wait(running, timeout=0.3, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        i = running.pop(future)
+                        self.todo.remove(i)
+                        self.again.discard(i)
+                        known.forget(self.graph.interim / i)
+                        if error := future.result():
+                            self._leave(i, error, "error")
+                        else:
+                            self.made.append(i)
+                            self.event(event="node", node=i, state="current", text="up to date")
+            except BaseException:
+                self.stop()                                # before the pool is left, which waits for them
+                raise
+
+    def _leave(self, i, why, state="skipped"):
+        self.left[i] = why
+        self.say(f"{self.graph.label(i)}: {why}")
+        self.event(event="node", node=i, state=state, text=why)
+
+    def _has_to_run(self, i, running):
+        """True if its turn has come and there is something to do. What is done already, or can't be, is taken off the list."""
+        g, deps = self.graph, self.graph.deps(i)
+        if i in running or i not in self.todo or any(d in self.todo for d in deps if d != i):
+            return False
+        if first := next((d for d in deps if d in self.left), None):
+            self.todo.remove(i)
+            self._leave(i, f"left out: it needs {g.label(first)}")
+            return False
+        seen = look(g, i)
+        if seen["state"] in ("problem", "waiting", "off"):
+            self.todo.remove(i)
+            self._leave(i, seen["text"])
+            return False
+        if seen["state"] == "current" and i not in self.again and (not self.force or i in self.made):
+            self.todo.remove(i)
+            return False
+        gone = [d for d in deps if not all(p.exists() for p in Job(g, d).outs)]
+        if gone:                                           # not kept on disk: once more, and then this one
+            self.again.update(gone)
+            self.todo = [x for x in g.order() if x in self.todo or x in gone]
+            return False
+        return True
+
+    def _drop(self, running):
+        """Take away the files that aren't to be kept and that nothing needs any more."""
+        for i in self.wanted:
+            job = Job(self.graph, i) if i != self.to and self.graph.kind(i) else None
+            if job is None or i in self.todo or i in running or i in self.left or not job.droppable() or not job.outs[0].exists():
+                continue
+            users = [u for u in self.graph.ids if not self.graph.muted(u) and i in self.graph.deps(u)]
+            if users and not any(u in self.todo or u in running or u in self.left for u in users):
+                job.drop()
+
+
+# ---------------------------------------------------------------- a process per node
+class _Pipe:
+    """Stands in for a child's stdout: every line goes to the main process, which knows whose it is."""
+    encoding = "utf-8"
+
+    def __init__(self, connection):
+        self.connection, self.rest, self.lock = connection, "", threading.Lock()
+
+    def write(self, text):
+        with self.lock:
+            *lines, self.rest = (self.rest + text).split("\n")
+            for line in lines:
+                self.connection.send(line)
+        return len(text)
+
+    def flush(self):
+        pass
+
+    def isatty(self):
+        return False
+
+
+def _end_with_parent():
+    """A child doesn't notice by itself that the main process was stopped: it would go on, for minutes."""
+    multiprocessing.connection.wait([multiprocessing.parent_process().sentinel])
+    os._exit(1)
+
+
+def _child(connection, folder, node_id, force, overwrite, events, downloads_at_once):
+    threading.Thread(target=_end_with_parent, daemon=True).start()
+    sys.stdout = sys.stderr = _Pipe(connection)
+    prep_tools.EVENTS, prep_tools.DOWNLOAD, prep_tools.DOWNLOADS_AT_ONCE = events, True, downloads_at_once
+    error = ""
+    try:
+        Job(Graph.load(folder), node_id).run(force, overwrite)
+    except SystemExit as e:
+        error = str(e) or "failed"
+    except BaseException as e:
+        traceback.print_exc()
+        error = f"{type(e).__name__}: {e}"
+    if sys.stdout.rest:
+        print(flush=True)
+    connection.send({"error": error})
+    connection.close()
+
+
+class Processes:
+    """start() for a Run: every node in a process of its own, whose lines are passed on with the node's id."""
+
+    def __init__(self, folder, force=False, overwrite=(), downloads_at_once=fetch.AT_ONCE, events=False):
+        self.folder, self.force, self.overwrite, self.downloads_at_once, self.events = str(folder), force, overwrite, downloads_at_once, events
+        self.alive, self.lock, self.stopped = set(), threading.Lock(), False
+
+    def __call__(self, node_id):
+        spawn = multiprocessing.get_context("spawn")
+        reader, writer = spawn.Pipe(duplex=False)
+        process = spawn.Process(target=_child, args=(writer, self.folder, node_id, self.force, node_id in self.overwrite, self.events, self.downloads_at_once))
+        with self.lock:
+            if self.stopped:
+                return "stopped"
+            process.start()
+            self.alive.add(process)
+        writer.close()                                     # the child's end: without this, its death would go unnoticed
+        error = None
+        try:
+            while True:
+                got = reader.recv()
+                if isinstance(got, dict):
+                    error = got["error"]
+                else:
+                    self.pass_on(node_id, got)
+        except (EOFError, OSError):
+            pass
+        process.join()
+        with self.lock:
+            self.alive.discard(process)
+        return f"ended without a word (exit code {process.exitcode})" if error is None else error
+
+    def pass_on(self, node_id, line):
+        if line.startswith("\x1e"):
+            prep_tools.event(**(json.loads(line[1:]) | {"node": node_id}))
+        elif self.events:
+            prep_tools.event(event="text", node=node_id, text=line)
+        elif line.strip():
+            print(f"[{node_id}] {line}", flush=True)
+
+    def stop(self):
+        with self.lock:
+            self.stopped = True
+            for process in self.alive:
+                process.kill()
+
+
+# ---------------------------------------------------------------- command line
+def main():
+    utf8_output()
+    ap = argparse.ArgumentParser(prog="python -m tiler.core.graph", description="Run the nodes of a graph.toml that aren't up to date.")
+    ap.add_argument("folder", help="project folder, or its graph.toml")
+    ap.add_argument("--to", metavar="NODE", help="only this node and what goes into it")
+    ap.add_argument("--status", action="store_true", help="only say which nodes are up to date; changes nothing")
+    ap.add_argument("--force", action="store_true", help="run the nodes even if nothing changed; with --to: all that goes into it, too")
+    ap.add_argument("--overwrite-edits-of", nargs="+", default=[], metavar="NODE", help="replace the results of these nodes even if they were edited by hand")
+    ap.add_argument("--at-once", type=int, default=AT_ONCE, metavar="N", help=f"nodes side by side (default {AT_ONCE})")
+    ap.add_argument("--downloads-at-once", type=int, default=fetch.AT_ONCE, metavar="N", help=f"files side by side (default {fetch.AT_ONCE})")
+    ap.add_argument("--events", action="store_true", help="write status, progress and messages in a form the app can read")
+    a = ap.parse_args()
+    if a.at_once < 1 or a.downloads_at_once < 1:
+        ap.error("--at-once and --downloads-at-once must be at least 1")
+    folder = Path(a.folder).resolve()
+    graph = Graph.load(folder.parent if folder.is_file() else folder)
+    if unknown := [i for i in [*a.overwrite_edits_of, *([a.to] if a.to else [])] if i not in graph.ids]:
+        raise GraphError(f"there is no node {unknown[0]!r}; there are: {', '.join(graph.ids)}")
+    prep_tools.EVENTS = a.events
+    if a.status:
+        found = status(graph)
+        prep_tools.event(event="status", nodes=found)
+        for s in found if not a.events else ():
+            info(f"{s['node']}: {s['text']}")
+        return
+    t0, processes = time.time(), Processes(graph.folder, a.force, a.overwrite_edits_of, a.downloads_at_once, a.events)
+    run = Run(graph, a.to, processes, a.at_once, a.force, say=info if not a.events else lambda text: None, stop=processes.stop)
+    try:
+        left = run.run()
+    except KeyboardInterrupt:
+        raise SystemExit("Stopped. The next run goes on from here.")
+    if not a.events:
+        info(f"{len(run.made)} of {len(run.wanted)} nodes run, {len(run.wanted) - len(run.made) - len(left)} up to date"
+             + (f", {len(left)} not possible" if left else "") + f" ({prep_tools._fmt_dur(time.time() - t0)})")
+    if left:
+        sys.exit(1)

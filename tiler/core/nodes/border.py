@@ -147,6 +147,7 @@ class Border(Node):
     outputs = (Out("frame", "frame", "outer_border.gpkg"),)
     others = ("outer_border_debug.gpkg",)
     editable = True
+    read_in_params = ("print",)       # another printer leaves the border up to date
     settings = (
         Setting("margin_mm", "Coast margin", "number", "0 = land outline is the border; only Outline: settings apply then", "mm", "none (land outline)", 20.0),
         Setting("join_islands_mm", "Outline: island join", "number", "Margin 0 only. Water ≤ 2× this between islands or in bays becomes map. "
@@ -174,7 +175,6 @@ class Border(Node):
         return node.neighbours_listing(ctx.graph.ctx(source)) if hasattr(node, "neighbours_listing") else ""
 
     def params(self, ctx):
-        # of the print only what the border depends on: another printer leaves it up to date
         page = ctx.json("print")
         return {k: page[k] for k in ("size_mm", "axis", "nozzle_mm", "cell_nozzle_ratio")}
 

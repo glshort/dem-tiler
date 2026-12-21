@@ -6,7 +6,7 @@ import geopandas as gpd
 import shapely
 
 from tiler.core import us_states
-from tiler.core.common import parse_crs
+from tiler.core.common import crs_label, parse_crs
 from tiler.core.nodes.base import Node, Out
 from tiler.core.prep_tools import filled_in, info, is_raster, open_path, polys_only, read_sources
 from tiler.core.settings import Setting
@@ -154,6 +154,6 @@ class Region(Node):
         crs = parse_crs(found["crs"])
         for path in self.sources(ctx):
             if not is_raster(path):                        # opens at all, before the nodes after it try
-                open_path({"_PROJECT": ctx.project, "INTERIM_FOLDER": ctx.interim}, path)
+                open_path(ctx.base, path)
         ctx.write_json("outline.json", found)
-        info(f"Region: {us_states.in_words(self.states(ctx)) if ctx.s.template == US_STATES else Path(ctx.s.source).name}, {crs.name}")
+        info(f"Region: {us_states.in_words(self.states(ctx)) if ctx.s.template == US_STATES else Path(ctx.s.source).name}, {crs_label(crs)}")

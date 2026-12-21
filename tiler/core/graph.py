@@ -1,0 +1,436 @@
+"""A node project: graph.toml, its nodes and the links between them. What is in it, what is wrong with it, and changing it.
+
+  python -m tiler.core.graph <folder>                 # run everything that isn't up to date
+  python -m tiler.core.graph <folder> --to dem        # only this node and what goes into it
+  python -m tiler.core.graph <folder> --status        # only say what is up to date; changes nothing
+
+    format = 1
+
+    [nodes.land]                                      # its id: also its folder in interim/
+    type = "land_mask"
+    inputs = { outline = "region" }                   # links are at the receiving end; a list for an input that takes several; "node.socket" for an
+    clip_pad_km = 10                                  # output other than the first. Settings: only those that aren't the default
+    label = "..."                                     # optional, like keep = true / false and muted = true
+
+    [view]                                            # where the boxes are; never puts anything out of date
+    land = [200, 0]
+
+The runner is in runner.py, the node types in nodes/."""
+import json
+import os
+import re
+from pathlib import Path
+from types import SimpleNamespace
+
+import tomlkit
+from tomlkit.exceptions import TOMLKitError
+from tomlkit.items import Whitespace
+
+from tiler.core import nodes, settings
+from tiler.core.nodes.base import REGISTRY, Ctx, Frame
+
+FILE = "graph.toml"
+FORMAT = 1
+OWN_KEYS = ("type", "inputs", "label", "keep", "muted")                # of every node; anything else is a setting
+NOT_IDS = {"unpacked", "con", "prn", "aux", "nul", *(f"{d}{n}" for d in ("com", "lpt") for n in range(1, 10))}     # taken in interim/, or by Windows
+
+
+class GraphError(SystemExit):
+    """The graph can't be read, or not be changed like that; the text says why."""
+
+
+def id_problem(node_id):
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", node_id):
+        return f"{node_id!r} can't be used as a node id: only letters without accents, digits, _ and -"
+    return f"{node_id!r} can't be used as a node id: the name is taken" if node_id.lower() in NOT_IDS else ""
+
+
+def split(link):
+    """'node.socket' -> (node, socket); the socket is None for the first output."""
+    node, _, socket = link.partition(".")
+    return node, socket or None
+
+
+class Graph:
+    def __init__(self, folder, text=f"format = {FORMAT}\n"):
+        self.folder = Path(folder).resolve()
+        self.interim = self.folder / "interim"
+        self.saved = text
+        try:
+            self.doc = tomlkit.parse(text)
+        except TOMLKitError as e:
+            raise GraphError(f"{FILE} can't be read: {e}")
+        if self.doc.get("format") != FORMAT:
+            raise GraphError(f"{FILE} has format {self.doc.get('format')}, this version reads format {FORMAT}")
+        for part in ("nodes", "view"):
+            if not isinstance(self.doc.get(part, {}), dict):
+                raise GraphError(f"{FILE}: {part} has to be a table")
+        for node_id, node in self.doc.get("nodes", {}).items():
+            if not isinstance(node, dict):
+                raise GraphError(f"{FILE}: nodes.{node_id} has to be a table")
+
+    @classmethod
+    def load(cls, folder):
+        path = Path(folder) / FILE
+        try:
+            return cls(folder, path.read_bytes().decode("utf-8-sig"))
+        except FileNotFoundError:
+            raise GraphError(f"there is no {FILE} in {folder}")
+        except (OSError, UnicodeDecodeError) as e:
+            raise GraphError(f"{path} can't be read: {e}")
+
+    def save(self):
+        text = tomlkit.dumps(self.doc)
+        if "\r\n" in self.saved:                            # new lines come with \n alone
+            text = text.replace("\r\n", "\n").replace("\n", "\r\n")
+        path = self.folder / FILE
+        if text == self.saved and path.is_file():
+            return
+        part = path.with_name(FILE + ".part")
+        part.write_bytes(text.encode("utf-8"))
+        os.replace(part, path)
+        self.saved = text
+
+    # ---------------------------------------------------------------- looking
+    @property
+    def ids(self):
+        return list(self.doc.get("nodes", {}))
+
+    def raw(self, node_id):
+        """A node as in the file, in plain Python values."""
+        node = self.doc["nodes"][node_id]
+        return node.unwrap() if hasattr(node, "unwrap") else dict(node)
+
+    def kind(self, node_id):
+        """The node's type (an instance of its class); None if this version doesn't know it."""
+        cls = REGISTRY.get(self.raw(node_id).get("type")) if node_id in self.ids else None
+        return cls and cls()
+
+    def label(self, node_id):
+        kind = self.kind(node_id)
+        return str(self.raw(node_id).get("label") or (kind.label if kind else self.raw(node_id).get("type") or node_id))
+
+    def muted(self, node_id):
+        return self.raw(node_id).get("muted") is True
+
+    def settings(self, node_id):
+        """{key: value} of all its settings, defaults filled in."""
+        raw, out = self.raw(node_id), {}
+        for s in self.kind(node_id).settings:
+            v = raw.get(s.key, s.default)
+            if s.kind in ("number", "whole") and isinstance(v, (int, float)) and not isinstance(v, bool):
+                v = int(v) if s.kind == "whole" and v == int(v) else float(v)       # 20 and 20.0 are the same
+            out[s.key] = v
+        return out
+
+    def links(self, node_id):
+        """{input: [links]} as written; what can't be a link is left out here and named by problems()."""
+        inputs = self.raw(node_id).get("inputs")
+        if not isinstance(inputs, dict):
+            return {}
+        return {name: [x for x in (v if isinstance(v, list) else [v]) if isinstance(x, str)] for name, v in inputs.items()}
+
+    def out(self, link):
+        """The output (nodes.base.Out) a link comes from; None if there is no such thing."""
+        node_id, socket = split(link)
+        kind = self.kind(node_id)
+        outs = kind.outputs if kind else ()
+        return next((o for o in outs if socket in (None, o.name)), None)
+
+    def feeding(self, node_id, name, seen=()):
+        """The links an input really gets: without muted nodes, or, where a muted one is a filter, what goes into that."""
+        out = []
+        for link in self.links(node_id).get(name, []):
+            source = split(link)[0]
+            if source in self.ids and self.muted(source):
+                kind = self.kind(source)
+                if kind and kind.passes_on and kind.inputs and source not in seen:
+                    out += self.feeding(source, kind.inputs[0].name, (*seen, source))
+            else:
+                out.append(link)
+        return out
+
+    def source_of(self, node_id, name):
+        """The id of the node a single input gets its data from; None if there is none."""
+        links = self.feeding(node_id, name)
+        return split(links[0])[0] if links and self.out(links[0]) else None
+
+    def frames(self):
+        """The nodes that make a frame; a graph needs exactly one."""
+        return [i for i in self.ids if not self.muted(i) and (k := self.kind(i)) and any(o.type == "frame" for o in k.outputs)]
+
+    def deps(self, node_id, muting=True):
+        """The nodes whose results it reads, the frame's included. muting=False: as wired, whatever is muted."""
+        kind = self.kind(node_id)
+        if not kind:
+            return []
+        links = [x for i in kind.inputs for x in (self.feeding(node_id, i.name) if muting else self.links(node_id).get(i.name, []))]
+        found = [split(x)[0] for x in links if self.out(x)]
+        if kind.needs_frame:
+            found += self.frames()[:1]
+        return list(dict.fromkeys(found))
+
+    def before(self, node_id, muting=True):
+        """All nodes its result depends on, directly or not. In a loop it is one of them itself."""
+        found, look = set(), self.deps(node_id, muting)
+        while look:
+            i = look.pop()
+            if i not in found:
+                found.add(i)
+                look += self.deps(i, muting)
+        return found
+
+    def order(self):
+        """All ids, every node after those it depends on; nodes in or behind a loop come last."""
+        out, left = [], self.ids
+        while left:
+            ready = [i for i in left if all(d in out for d in self.deps(i))]
+            if not ready:
+                return out + left
+            out += ready
+            left = [i for i in left if i not in ready]
+        return out
+
+    # ---------------------------------------------------------------- what is wrong
+    def problems(self, node_id):
+        """[text] of what keeps a node from running; nothing is changed, and nothing it says stops the graph from being saved."""
+        raw, kind, out = self.raw(node_id), self.kind(node_id), []
+        if bad := id_problem(node_id):
+            out.append(bad)
+        if any(i != node_id and i.lower() == node_id.lower() for i in self.ids):
+            out.append("another node has the same id but for capitals")
+        if not kind:
+            return out + [f"unknown node type: {raw.get('type')!r}"]
+        by_key = {s.key: s for s in kind.settings}
+        for key, value in raw.items():
+            if key in by_key:
+                out.append(settings.problem(by_key[key], value))
+            elif key not in OWN_KEYS:
+                out.append(f"unknown setting: {key}")
+            elif key in ("keep", "muted") and not isinstance(value, bool):
+                out.append(f"{key} must be true or false")
+        wrong_value = any(out)
+        out += self._input_problems(node_id, raw, kind)
+        if kind.needs_frame and not self.frames():
+            out.append("there is no Border node, which sets the map's outline and scale")
+        if node_id in self.frames()[1:]:
+            out.append(f"a graph can have only one {kind.label} node, and there is {self.frames()[0]} already")
+        if node_id in self.before(node_id):
+            out.append("it is part of a loop: its result would depend on itself")
+        if not wrong_value:
+            try:
+                out += kind.problems(self.ctx(node_id))
+            except SystemExit as e:
+                out.append(str(e))
+        return [p for p in out if p]
+
+    def _input_problems(self, node_id, raw, kind):
+        out, by_name = [], {i.name: i for i in kind.inputs}
+        inputs = raw.get("inputs", {})
+        if not isinstance(inputs, dict):
+            return ["inputs has to be a table: { name = \"node\" }"]
+        for name, value in inputs.items():
+            if name not in by_name:
+                out.append(f"unknown input: {name}")
+                continue
+            links = value if isinstance(value, list) else [value]
+            if not all(isinstance(x, str) for x in links):
+                out.append(f"input {name}: a node's id, or a list of them, is needed")
+                continue
+            if len(links) > 1 and not by_name[name].many:
+                out.append(f"input {name} takes one node, not {len(links)}")
+            out += [f"input {name}: {bad}" for x in links if (bad := self._link_problem(x, by_name[name]))]
+        for i in kind.inputs:
+            if i.required and not self.feeding(node_id, i.name):
+                muted = [self.label(split(x)[0]) for x in self.links(node_id).get(i.name, [])]
+                out.append(f"input {i.name} is not connected" if not muted else f"input {i.name}: {', '.join(muted)} is muted")
+        return out
+
+    def _link_problem(self, link, wanted):
+        source, socket = split(link)
+        if source not in self.ids:
+            return f"there is no node {source!r}"
+        if not self.kind(source):
+            return f"{source} is of an unknown type"
+        made = self.out(link)
+        if not made:
+            return f"{source} has no output {socket or ''}".rstrip()
+        return "" if made.type == wanted.type else f"{source} gives {made.type}, {wanted.type} is needed"
+
+    def unreadable(self):
+        """Why it can't be told which source files this project uses; "" if it can."""
+        for i in self.ids:
+            kind = self.kind(i)
+            if not kind:
+                return f"{i} is of an unknown type"
+            for o in kind.outputs:
+                path = self.interim / i / o.file
+                if o.type.startswith("dataset.") and path.exists() and _read_json(path) is None:
+                    return f"{i}: {path.name} can't be read"
+        return ""
+
+    # ---------------------------------------------------------------- what its nodes get
+    def path(self, link):
+        """The file a link stands for."""
+        return self.interim / split(link)[0] / self.out(link).file
+
+    def ctx(self, node_id):
+        kind = self.kind(node_id)
+        inputs = {}
+        for i in kind.inputs:
+            paths = [str(self.path(x)) for x in self.feeding(node_id, i.name) if self.out(x)]
+            if i.many or paths:
+                inputs[i.name] = paths if i.many else paths[0]
+        return Ctx(self.folder, node_id, self.settings(node_id), inputs, self.frame, self.interim, self)
+
+    def frame(self):
+        """The map on the print, from the results of the Border node and of the two that go into it."""
+        node_id = self.frames()[0]
+        ctx = self.ctx(node_id)
+        out = next(o for o in self.kind(node_id).outputs if o.type == "frame")
+        return Frame(ctx.out(out.file), ctx.json("outline")["crs"], SimpleNamespace(**ctx.json("print")))
+
+    def plans(self):
+        """[(path, its sources and tiles)] of all dataset nodes that have found theirs, muted and unconnected ones, too."""
+        found = [self.interim / i / o.file for i in self.ids if (k := self.kind(i)) for o in k.outputs if o.type.startswith("dataset.")]
+        return [(path, plan) for path in found if (plan := _read_json(path)) is not None]
+
+    def listing(self):
+        """The sources its nodes know themselves, as the text of a SOURCES.md; each once."""
+        texts = []
+        for i in self.ids:
+            kind = self.kind(i)
+            wrong = kind is None or any(settings.problem(s, self.raw(i).get(s.key, s.default)) for s in kind.settings)
+            texts.append("" if wrong else kind.listing(self.ctx(i)).strip())
+        return "\n\n".join(t for t in dict.fromkeys(texts) if t) + "\n"
+
+    # ---------------------------------------------------------------- changing it
+    def add(self, kind, node_id=None, at=None, **values):
+        """A new node of this type; returns its id."""
+        if kind not in REGISTRY:
+            raise GraphError(f"unknown node type: {kind!r}")
+        cls, taken = REGISTRY[kind], {i.lower() for i in self.ids}
+        if any(o.type == "frame" for o in cls.outputs) and self.frames():
+            raise GraphError(f"a graph can have only one {cls.label} node, and there is {self.frames()[0]} already")
+        if node_id is None:
+            node_id = next(i for n in range(1, len(taken) + 2) if (i := kind if n == 1 else f"{kind}_{n}") not in taken)
+        elif bad := id_problem(node_id):
+            raise GraphError(bad)
+        elif node_id.lower() in taken:
+            raise GraphError(f"there is a node {node_id} already")
+        if "nodes" not in self.doc:
+            self.doc["nodes"] = tomlkit.table(is_super_table=True)
+        table = tomlkit.table()
+        table["type"] = kind
+        table.add(tomlkit.nl())
+        self.doc["nodes"][node_id] = table
+        for key, value in values.items():
+            self.set(node_id, key, value)
+        if at is not None:
+            self.move(node_id, *at)
+        return node_id
+
+    def remove(self, node_id):
+        """Take a node out, and the links from it. Its results stay on disk."""
+        self._must_be(node_id)
+        for other in self.ids:
+            for name, links in self.links(other).items():
+                left = [x for x in links if split(x)[0] != node_id]
+                if other != node_id and left != links:
+                    self._write_links(other, name, left)
+        del self.doc["nodes"][node_id]
+        if node_id in self.doc.get("view", {}):
+            del self.doc["view"][node_id]
+
+    def connect(self, link, node_id, name, index=None):
+        """A noodle from `link` (a node's id, or node.socket) to an input. An input that takes one node: instead of what was there. index: its place
+        in a list."""
+        self._must_be(node_id)
+        source = split(link)[0]
+        wanted = next((i for i in (self.kind(node_id).inputs if self.kind(node_id) else ()) if i.name == name), None)
+        if not wanted:
+            raise GraphError(f"{node_id} has no input {name}")
+        if bad := self._link_problem(link, wanted):
+            raise GraphError(f"can't connect {link} to {name} of {node_id}: {bad}")
+        links = [x for x in self.links(node_id).get(name, []) if x != link] if wanted.many else []
+        links.insert(len(links) if index is None else index, link)
+        if source == node_id or node_id in self.before(source, muting=False):
+            raise GraphError(f"can't connect {link} to {name} of {node_id}: that would be a loop, {source} already depends on {node_id}")
+        self._write_links(node_id, name, links)
+
+    def disconnect(self, link, node_id, name):
+        self._must_be(node_id)
+        self._write_links(node_id, name, [x for x in self.links(node_id).get(name, []) if x != link])
+
+    def set(self, node_id, key, value):
+        """A setting, or label, keep or muted. The default isn't written."""
+        self._must_be(node_id)
+        kind, node = self.kind(node_id), self.doc["nodes"][node_id]
+        setting = next((s for s in (kind.settings if kind else ()) if s.key == key), None)
+        if setting:
+            default = setting.default
+        elif key in ("label", "keep", "muted"):
+            default = {"label": "", "keep": kind.keep if kind else None, "muted": False}[key]
+        else:
+            raise GraphError(f"{node_id} has no setting {key}")
+        if value == default:
+            node.pop(key, None)
+        elif key in node:
+            node[key] = value
+        else:
+            _insert(node, key, value)
+
+    def move(self, node_id, x, y):
+        self._must_be(node_id)
+        if "view" not in self.doc:
+            self.doc["view"] = tomlkit.table()
+        self.doc["view"][node_id] = [round(x), round(y)]
+
+    def _must_be(self, node_id):
+        if node_id not in self.ids:
+            raise GraphError(f"there is no node {node_id!r}")
+
+    def _write_links(self, node_id, name, links):
+        node, kind = self.doc["nodes"][node_id], self.kind(node_id)
+        many = any(i.name == name and i.many for i in kind.inputs) if kind else len(links) != 1
+        inputs = dict(self.raw(node_id).get("inputs") or {})
+        if links:
+            inputs[name] = links if many else links[0]
+        else:
+            inputs.pop(name, None)
+        table = tomlkit.inline_table()
+        table.update(inputs)
+        if not inputs:
+            node.pop("inputs", None)
+        elif "inputs" in node:
+            node["inputs"] = table
+        else:
+            _insert(node, "inputs", table)
+
+
+def _insert(table, key, value):
+    """A new key after the last one, before the empty lines that end a table."""
+    body, spare = table.value.body, []
+    while body and isinstance(body[-1][1], Whitespace):
+        spare.insert(0, body.pop())
+    table.add(key, value)
+    body += spare
+
+
+def _read_json(path):
+    try:
+        found = json.loads(Path(path).read_text(encoding="utf-8"))
+        return found if isinstance(found, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def is_project(folder):
+    return (Path(folder) / FILE).is_file()
+
+
+assert nodes                       # importing the package is what fills REGISTRY
+
+if __name__ == "__main__":
+    from tiler.core.runner import main
+    main()

@@ -46,7 +46,8 @@ class Node:
     keep = True                    # on disk after the run; a node's own `keep` in graph.toml wins
     needs_frame = False            # gets the graph's one frame without a noodle
     editable = False               # its result is meant to be edited by hand: such a file is kept when the node is out of date
-    muted_as = ""                  # what muting does: "left out" (a layer) or "passes on" (a filter: its first input); "" = can't be muted
+    passes_on = False              # muted: a filter hands on its first input; anything else is left out
+    read_in_params = ()            # inputs of which only the part in params() counts, not the whole file
 
     def __init_subclass__(cls, **kw):
         super().__init_subclass__(**kw)
@@ -114,6 +115,7 @@ class Ctx:
         self.folder = self.interim / node_id
         self.inputs, self._frame, self._made, self._crs, self.graph = inputs or {}, frame, None, None, graph
         self.record = prep_tools.Record(self.folder / "node.json")
+        self.only = {}                                     # {folder of tiles: the files in it that are this node's}, set by sources() or brings()
 
     @property
     def frame(self):
@@ -133,10 +135,15 @@ class Ctx:
         self._crs = crs
 
     @property
+    def base(self):
+        """What prep_tools asks for to find, download and unpack sources."""
+        return {"_PROJECT": self.project, "INTERIM_FOLDER": self.interim, "ONLY": self.only}
+
+    @property
     def C(self):
-        """What prep_tools asks for."""
+        """The same with the map's projection, to read them."""
         crs = self.crs
-        return {"_PROJECT": self.project, "INTERIM_FOLDER": self.interim, "CRS": crs, "RIO_CRS": RioCRS.from_wkt(crs.to_wkt())}
+        return self.base | {"CRS": crs, "RIO_CRS": RioCRS.from_wkt(crs.to_wkt())}
 
     def path(self, setting):
         """A path as written in a setting: relative to the project folder."""

@@ -149,8 +149,18 @@ def unpack(C, packed):
 
 
 def listed(C, folder):
-    """The files of a source folder that are this project's; None = all of them."""
-    return fetch.only_listed(C["_PROJECT"], folder)
+    """The files of a source folder that are this project's, or, for a node that knows its own (C["ONLY"]), the node's; None = all of them."""
+    mine = (C.get("ONLY") or {}).get(str(folder)) if isinstance(C, dict) else None
+    return fetch.only_listed(C["_PROJECT"], folder) if mine is None else mine
+
+
+def wanted(C, path):
+    """fetch.wanted, of a folder only the files that listed() names."""
+    pairs = fetch.wanted(C["_PROJECT"], path)
+    if not isinstance(C, dict) or str(path) not in (C.get("ONLY") or {}):
+        return pairs
+    root, mine = sources.shared_folder(C["_PROJECT"]), C["ONLY"][str(path)]
+    return [(ds, f) for ds, f in pairs if root / f.path in mine]
 
 
 def raster_files(C, sources):
@@ -175,7 +185,7 @@ class ByHand(SystemExit):
 
 def need_files(C, key, paths):
     """need_source for these paths; key: what to call them in messages."""
-    gone = list({f.path: (ds, f) for p in paths for ds, f in fetch.wanted(C["_PROJECT"], p)}.values())
+    gone = list({f.path: (ds, f) for p in paths for ds, f in wanted(C, p)}.values())
     if not gone:
         return
     by_hand = [f for _, f in gone if f.by_hand]
@@ -213,7 +223,7 @@ def download(C, key, pairs, paths):
     if errors:
         first = next(iter(errors.values()))
         raise SystemExit(f"{key}: the download failed: {first}" + (f" (and {len(errors) - 1} more)" if len(errors) > 1 else ""))
-    left = [f for p in paths for f in fetch.not_there(C["_PROJECT"], p)]
+    left = [f.path for p in paths for _, f in wanted(C, p)]
     if left:
         raise SystemExit(f"{key}: {left[0]} is still not there after the download")
 

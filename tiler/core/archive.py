@@ -17,7 +17,6 @@ NOT_OURS = (".part", ".part.from", ".taking")
 CHECKED = ".checked.json"          # below the shared folder: what checking files against their sha256 found
 HIDDEN = (fetch.LOCKS, sources.UNPACKED, CHECKED)
 WRONG = "Error: sha256 mismatch"
-GRAPH = "graph.toml"              # the settings file of a node project (branch nodes-experimental), whose sources can't be read here
 
 
 @dataclass
@@ -43,11 +42,21 @@ def project_folders(projects):
 
 
 def graph_projects(projects):
-    """Names of the node projects in the Projects folder. What they use isn't known here, so nothing can be called unused while there is one."""
+    """Names of the node projects in the Projects folder whose graph can't be read in full (damaged, or with nodes this version doesn't know). What
+    those use isn't known, so nothing can be called unused while there is one."""
+    from tiler.core.graph import Graph, GraphError         # only here: the nodes need this package's fetch
+    out = []
     try:
-        return sorted(p.name for p in Path(projects).iterdir() if (p / GRAPH).is_file())
+        folders = sorted(p for p in Path(projects).iterdir() if (p / fetch.GRAPH).is_file())
     except OSError:
         return []
+    for p in folders:
+        try:
+            if Graph.load(p).unreadable():
+                out.append(p.name)
+        except GraphError:
+            out.append(p.name)
+    return out
 
 
 def inventory(root, projects):

@@ -215,14 +215,14 @@ def test_check_and_remove_in_the_tab(tmp_path, shared_sources):
     tab.remove()
     assert trashed == [shared_sources / "dem" / "2.tif"] and "a, b still use it" in asked[-1][1]
     assert tab.rows["dem/"]["dem/2.tif"].text(3) == "Pending"
-    graph = projects / "nodes" / "graph.toml"                         # a node project: what it uses isn't known here
+    graph = projects / "nodes" / "graph.toml"                         # a node project with a node this version doesn't know: what it uses can't be told
     graph.parent.mkdir()
-    graph.write_text("format = 1\n")
+    graph.write_text('format = 1\n[nodes.new]\ntype = "from_the_future"\n')
     tab.remove_unused()                                               # before the button noticed
     assert len(trashed) == 1 and errors[-1] == "Can't remove unused files"
     tab.refresh()
     assert not tab.unused_button.isEnabled() and "nodes" in tab.unused_button.toolTip()
-    graph.unlink()
+    graph.write_text("format = 1\n")                                   # one that can be read is a project like any other
     tab.refresh()
     assert tab.unused_button.isEnabled()
     tab.remove_unused()

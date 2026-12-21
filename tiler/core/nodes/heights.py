@@ -48,9 +48,12 @@ def tell(found):
 
 
 def files_of(ctx, plan):
-    """The files and folders a heights plan names, in their order (first = wins where they overlap)."""
+    """The files and folders a heights plan names, in their order (first = wins where they overlap). Of the folders only the plan's own tiles count:
+    another Heights data node may have tiles in the same ones."""
     found = json.loads(Path(plan).read_text(encoding="utf-8"))
     root = shared_folder(ctx.project)
+    for s in found["sources"]:
+        ctx.only[str(root / s["folder"])] = {root / t["path"] for t in found["tiles"] if t["source"] == s["name"]}
     return [ctx.path(f) for f in found.get("files", [])] + [str(root / s["folder"]) for s in found["sources"]]
 
 
