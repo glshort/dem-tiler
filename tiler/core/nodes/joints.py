@@ -1,4 +1,5 @@
 """Connectors that join the tiles, and holes to mount them."""
+from pathlib import Path
 from types import SimpleNamespace
 
 import geopandas as gpd
@@ -13,6 +14,12 @@ from tiler.core.prep_tools import info, polys_only, step, warn
 from tiler.core.settings import Setting
 
 WALL_MM = 3.0                      # at least this much plastic between a hole and the edge of its tile
+
+
+def with_grid(node, ctx):
+    """Previews: on the lines of the grid they are made for."""
+    grid = ctx.inputs.get("grid")
+    return [*([("lines", Path(grid))] if grid else []), *Node.preview(node, ctx)]
 
 
 # ---------------------------------------------------------------- connectors
@@ -68,6 +75,9 @@ class Connectors(Node):
         if not all(0 < f < 1 for f in s.smaller):
             out.append("Smaller sizes must be between 0 and 1")
         return out
+
+    def preview(self, ctx):
+        return with_grid(self, ctx)
 
     def run(self, ctx):
         s = ctx.s
@@ -135,6 +145,9 @@ class MountingHoles(Node):
 
     def problems(self, ctx):
         return [f"{name} must be above 0" for name, v in (("Edge distance", ctx.s.edge_mm), ("Max. overhang", ctx.s.overhang_mm)) if not v]
+
+    def preview(self, ctx):
+        return with_grid(self, ctx)
 
     def run(self, ctx):
         connectors = ctx.inputs.get("connectors")

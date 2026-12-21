@@ -16,9 +16,13 @@ from PySide6.QtWidgets import QGraphicsPixmapItem, QGraphicsSimpleTextItem, QLab
 
 from tiler.core.common import parse_crs
 from tiler.core.fetch import size_text
-from tiler.ui.preview import MapView, ShapeItem, _path, _stamp, blocks_of, read_terrain, read_vector
+from tiler.ui.preview import Grid, GridItem, HolesItem, MapView, ShapeItem, Tile, _path, _polygons, _stamp, blocks_of, read_holes, read_terrain, read_vector
 
-LOOKS = {"mask": ("#c9bfa5", ""), "land": ("#e4d9b8", "#8a7a4a"), "outline": ("#cfe3ee", "#1f5f99")}      # fill, line
+LOOKS = {"mask": ("#c9bfa5", ""), "land": ("#e4d9b8", "#8a7a4a"), "outline": ("#cfe3ee", "#1f5f99"),      # fill, line
+         "connectors": ("#c0392b", "#7d1f14"), "lines": ("", "#8a8a8a")}
+LAYERS = {"unmapped_land": ("#c4bfb4", ""), "all_vegetation": ("#a9c77b", ""), "cropland": ("#e3d19b", ""), "forest": ("#4c8a57", ""),      # by the node's type
+          "surface_water": ("#3f7fc4", ""), "glaciers": ("#dcedf7", "#6fa8cc")}
+HOLE = "#7b2d8e"
 THERE, MISSING = ("#8fd0cb", "#1f8f88"), ("#f4e3bd", "#c08a1a")
 PLATE = "plate"                                        # its coordinates are mm, not the map's
 
@@ -30,7 +34,11 @@ class Picture(NamedTuple):
     kind: str                      # as in Node.preview
     path: Path
     ctx: object                    # for land and tiles: the node reads those itself
-    maker: object                  # the node's class
+    maker: object                  # the node
+
+    @property
+    def look(self):
+        return LAYERS.get(self.maker.type) or LOOKS[self.kind]
 
 
 def read(picture, crs):
@@ -62,7 +70,38 @@ def read(picture, crs):
             return [(PLATE, page)], _legend(page)
         if kind == "raster":
             return [("raster", *read_terrain(path, crs))], ""
-        return [("polygons", read_vector(path, crs, bool(LOOKS[kind][1])), *LOOKS[kind])], ""
+        if kind == "grid":
+            return _grid(picture, path)
+        if kind == "holes":
+            places, _ = read_holes(path, crs)
+            radius = getattr(picture.ctx.s, "diameter_mm", 0) / 2 * picture.ctx.frame.scale / 1000
+            return [_border(picture), ("holes", places, radius)], f"{len(places):,}"
+        look, note = picture.look, ""
+        if kind == "connectors":
+            note = f"{len(gpd.read_file(path, ignore_geometry=True)):,}"
+        drawn = ("polygons", read_vector(path, crs, bool(look[1])), *look)
+        return [_border(picture), drawn] if kind == "connectors" else [drawn], note
+
+
+def _border(picture):
+    """The outermost border as a line, under the tiles and what goes with them: it says which parts of the cells are printed."""
+    frame = picture.ctx.frame
+    return ("polygons", read_vector(frame.path, frame.crs, True), "", LOOKS["outline"][1])
+
+
+def _grid(picture, path):
+    """The tiles, green or red, and in words how many there are and which don't fit."""
+    grid, fits, why, names = picture.maker.fits(picture.ctx, path)
+    tiles = []
+    for i, g in grid.geometry.items():
+        if g is not None and not g.is_empty:
+            at = g.centroid if g.contains(g.centroid) else g.representative_point()
+            tiles.append(Tile(_path(_polygons([g])), (at.x, -at.y), names[i], fits.get(i), why.get(i, ""), ""))
+    bad = [f"Tile {names[i]} doesn't fit: {text}" for i, text in why.items()]
+    more = [f"... and {len(bad) - 6} more"] if len(bad) > 7 else []
+    lines = [f"{len(tiles):,} tiles" + ("" if bad else ", all fit the plate"), *(bad[:6] if more else bad), *more]
+    outside = [names[i] for i, f in fits.items() if f is None]
+    return [_border(picture), ("grid", Grid(tiles, ""))], "\n".join([*lines, *([f"Outside the border: {', '.join(outside)}"] if outside else [])])
 
 
 def _number(v):
@@ -128,10 +167,14 @@ class NodeMap(QWidget):
             self._show_caption()
 
     def _there(self, p):
-        """For a list of files: how many of them have come."""
-        if p.kind != "tiles":
+        """What else a picture depends on. A list of files: how many of them have come; tiles: the border and the plate they are checked with."""
+        if p.kind not in ("tiles", "grid", "holes", "connectors"):
             return None
         try:
+            if p.kind != "tiles":
+                g = p.ctx.graph
+                border = g.ctx(g.frames()[0])
+                return tuple(_stamp(x) for x in (border.out(g.kind(border.id).outputs[0].file), border.inputs["print"])), getattr(p.ctx.s, "diameter_mm", None)
             return sum(there for _, there, _ in p.maker.areas(p.ctx))
         except (Exception, SystemExit):                             # the reading says what is wrong
             return None
@@ -182,10 +225,14 @@ class NodeMap(QWidget):
             return [item]
         if kind == PLATE:
             return self._plate(*what)
+        if kind == "grid":
+            return [GridItem(*what)]
+        if kind == "holes":
+            return [HolesItem(*what, HOLE)] if what[0] else []
         blocks, fill, line = what
         pen = QPen(QColor(line), 1.5) if line else QPen(Qt.PenStyle.NoPen)
         pen.setCosmetic(True)
-        return [ShapeItem(blocks, QBrush(QColor(fill)), pen, 0.75)]
+        return [ShapeItem(blocks, QBrush(QColor(fill)) if fill else QBrush(Qt.BrushStyle.NoBrush), pen, 0.75)]
 
     def _plate(self, page):
         """The printer's plate, the part of it for tiles, the prime tower, and the print's size, to scale; in mm."""

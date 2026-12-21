@@ -309,6 +309,33 @@ def test_the_add_menu_follows_the_registry(app):
     assert set(canvas_module.COLOURS) >= {s.type for cls in REGISTRY.values() for s in (*cls.inputs, *cls.outputs)}
 
 
+def test_sizes_from_the_nozzle(tab):
+    """A size that isn't set says what it is, for the nozzle of the Print node; typed in it is a number, back at the lowest it isn't set again."""
+    tab.add("forest", (900, 0))
+    field = tab.panel.fields["close_gaps_mm"]
+    assert field.text().startswith("auto (") and "from the nozzle" in field.toolTip() and "0 = none" in field.toolTip()
+    words = field.text()
+    field.setValue(0.5)
+    assert on_disk(tab).settings("forest")["close_gaps_mm"] == 0.5
+    field.setValue(field.minimum())
+    assert "close_gaps_mm" not in on_disk(tab).raw("forest") and field.text() == words
+    tab.change(lambda g: g.set("print", "nozzle_mm", 0.8))
+    assert tab.panel.fields["close_gaps_mm"].text() not in ("", words)
+
+
+def test_a_file_in_place_of_a_node(tab):
+    """Pulled out of an input: a File node that gives just that; another kind afterwards has another result."""
+    c = tab.canvas
+    tab.add("connectors", (900, 0))
+    tab.add("file", (600, 200), ("connectors", "grid", False))
+    assert on_disk(tab).settings("file")["kind"] == "grid" and on_disk(tab).links("connectors") == {"grid": ["file"]}
+    assert [o.name for o in c.nodes["file"].outputs] == ["grid"] and tab.panel.results == ["grid.gpkg"]
+    kind = tab.panel.fields["kind"]
+    kind.setCurrentIndex(kind.findText("Mask"))
+    until(lambda: tab.panel.results == ["mask.gpkg"], "the panel")
+    assert [o.name for o in c.nodes["file"].outputs] == ["mask"] and "grid is needed" in shown(tab)["connectors"][1]
+
+
 # ---------------------------------------------------------------- runs
 def test_run_status_and_previews(window, tmp_path):
     folder = window.projects_folder / "Made up"
@@ -458,3 +485,50 @@ def test_find_only(window, tmp_path, server, monkeypatch):  # noqa: F811
     tab.run_picked()
     settle(tab)
     assert file.is_file() and shown(tab)["heights"] == ("current", "Up to date") and "all here" in tab.map.caption.text()
+
+
+def test_previews_of_layers_and_tiles(window):
+    folder = window.projects_folder / "Made up"
+    make_project(folder, variant="veg")
+    g = synthetic_graph(folder, margin_mm=4.0)
+    g.remove("dem")
+    g.remove("heights")
+    g.set("print", "size_mm", 500.0)
+    g.add("cover_data", "cover", files=["land_cover.tif"])
+    g.add("forest", classes=[1])
+    g.add("glaciers", source="glaciers.gpkg")
+    for a, b, name in (("land", "cover", "land"), ("cover", "forest", "data"), ("land", "forest", "land"), ("land", "glaciers", "land")):
+        g.connect(a, b, name)
+    g.add("tile_grid", "grid", lines="rectangular")
+    g.add("connectors", "keys")
+    g.add("mounting_holes", "holes")
+    g.add("layout_border", "sheet")
+    g.connect("grid", "keys", "grid")
+    g.connect("grid", "holes", "grid")
+    g.save()
+    window.open_project(folder)
+    tab = window.graph_tab
+    settle(tab)
+    tab.run()
+    settle(tab)
+    assert {s for s, _ in shown(tab).values()} == {"current"}, tab.log.toPlainText()
+    words = {}
+    for i in ("cover", "forest", "glaciers", "grid", "keys", "holes", "sheet"):
+        tab.canvas.pick([i])
+        settle(tab)
+        words[i] = tab.map.caption.text()
+        assert tab.map.items and all(tab.map.items.values()) and "Can't show" not in words[i], (i, words[i])
+    tiles = gpd.read_file(folder / "interim" / "grid" / "tile_grid.gpkg")
+    assert f"{len(tiles)} tiles, all fit the plate" in words["grid"] and words["keys"].split(": ")[1].isdigit() and words["holes"].split(": ")[1].isdigit()
+    tab.canvas.pick(["holes"])
+    settle(tab)
+    assert set(tab.map.items) == {("holes", "lines"), ("holes", "holes")}
+
+    tab.canvas.pick(["grid"])                                                          # moved by hand: which one is too big, and why
+    settle(tab)
+    path = folder / "interim" / "grid" / "tile_grid.gpkg"
+    gpd.GeoDataFrame({"tile_id": [7]}, geometry=[box(*tiles.total_bounds)], crs=tiles.crs).to_file(path, layer="tile_grid", driver="GPKG")
+    os.utime(path, (time.time() + 5, time.time() + 5))
+    tab.look_again()
+    settle(tab)
+    assert "Tile 7 doesn't fit: " in tab.map.caption.text() and "edited by hand" in shown(tab)["grid"][1].lower()

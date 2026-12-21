@@ -7,9 +7,10 @@ from PySide6.QtWidgets import (QCheckBox, QFormLayout, QFrame, QHBoxLayout, QLab
 from tiler.core import us_states
 from tiler.core.common import crs_label, parse_crs
 from tiler.core.graph import split
+from tiler.core.print_sizes import nozzle_size
 from tiler.ui.by_hand import ByHandBox, DropPage
 from tiler.ui.canvas import STATES, colour_of
-from tiler.ui.prep_tab import ChoiceField, make_field
+from tiler.ui.prep_tab import UNSET, ChoiceField, NumberField, make_field
 from tiler.ui.print_settings import TEMPLATE_FILTER, PathField
 from tiler.ui.project import as_setting
 
@@ -17,8 +18,8 @@ from tiler.ui.project import as_setting
 class Values:
     """A node's settings, the way the fields ask a Project for them."""
 
-    def __init__(self, folder, values):
-        self.folder, self.values = folder, values
+    def __init__(self, folder, values, nozzle_mm=0.4):
+        self.folder, self.values, self.nozzle_mm = folder, values, nozzle_mm
 
     def get(self, key, default=None, which=None):
         return self.values.get(key, default)
@@ -148,6 +149,11 @@ def node_field(setting, values, change):
         field.setCurrentIndex(field.findData(value))
         field.currentIndexChanged.connect(lambda: change(field.currentData()))
         return field
+    if setting.kind == "size":                                      # not set = from the nozzle
+        mm = nozzle_size(setting, values.nozzle_mm)
+        field = NumberField(setting, value if isinstance(value, (int, float)) else UNSET, f"auto ({mm:.2g} {setting.unit})" if mm else setting.zero)
+        field.valueChanged.connect(lambda v: change("" if v < 0 else v))
+        return field
     if setting.kind == "template":
         field = PathField(setting.label, TEMPLATE_FILTER)
         field.edit.setPlaceholderText("Built-in (target printer)")
@@ -158,9 +164,24 @@ def node_field(setting, values, change):
         try:
             return make_field(setting, values, change)
         except TypeError:                                           # a value of the wrong type, typed into the file: the node says so
-            return make_field(setting, Values(values.folder, {**values.values, setting.key: setting.default}), change)
+            return make_field(setting, Values(values.folder, {**values.values, setting.key: setting.default}, values.nozzle_mm), change)
     field.changed.connect(change)
     return field
+
+
+def nozzle_of(graph):
+    """The nozzle the map is printed with (mm), of the Print node its border uses, or of any."""
+    linked = [split(x)[0] for i in graph.frames() for x in graph.links(i).get("print", [])]
+    for i in [*linked, *graph.ids]:
+        if i in graph.ids and (kind := graph.kind(i)) and kind.type == "print":
+            value = graph.settings(i)["nozzle_mm"]
+            return value if isinstance(value, (int, float)) and value > 0 else 0.4
+    return 0.4
+
+
+def help_of(setting):
+    """Its tooltip; a size's special values are said here, as the field shows only one of them."""
+    return setting.help + (f"{'. ' if setting.help else ''}Auto = from the nozzle" + (f", 0 = {setting.zero}" if setting.zero else "") if setting.kind == "size" else "")
 
 
 class NodePanel(DropPage):
@@ -221,12 +242,12 @@ class NodePanel(DropPage):
         if kind and kind.settings:
             self.form = QFormLayout()
             self.form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
-            self.values = Values(graph.folder, graph.settings(node_id))
+            self.values = Values(graph.folder, graph.settings(node_id), nozzle_of(graph))
             for s in kind.settings:
                 field = self.fields[s.key] = node_field(s, self.values, lambda value, key=s.key: self._set(key, value))
                 label = QLabel(s.label)
                 for w in (label, field):
-                    w.setToolTip(s.help)
+                    w.setToolTip(help_of(s))
                 self.form.addRow(label, field)
             column.addLayout(self.form)
             self._show_rows()

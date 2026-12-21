@@ -232,9 +232,9 @@ def test_data_found_and_downloaded(tmp_path, server, monkeypatch):  # noqa: F811
 @pytest.mark.parametrize("lines", ["latlon", "rectangular"])
 def test_tiles_like_the_stages(tmp_path, lines):
     """Grid, connectors, holes and layout border on a map of several plates."""
-    make_project(tmp_path, overrides={"print": {"PRINT_SIZE_MM": 700.0}, "paths": {"BOWTIES_PATH": "interim/bowties.gpkg", "MOUNT_POINTS_PATH": "interim/mount_points.gpkg"}})
+    make_project(tmp_path, overrides={"print": {"PRINT_SIZE_MM": 500.0}, "paths": {"BOWTIES_PATH": "interim/bowties.gpkg", "MOUNT_POINTS_PATH": "interim/mount_points.gpkg"}})
     g = with_layers(tmp_path)
-    g.set("print", "size_mm", 700.0)
+    g.set("print", "size_mm", 500.0)
     add(g, "tile_grid", "grid", {}, lines=lines)
     add(g, "connectors", "keys", {"grid": "grid"}, width_mm=16.0, waist_mm=12.0)
     add(g, "mounting_holes", "holes", {"grid": "grid", "connectors": "keys"}, edge_mm=20.0)
@@ -252,26 +252,34 @@ def test_tiles_like_the_stages(tmp_path, lines):
     grid = gpd.read_file(tmp_path / "interim" / "grid" / "tile_grid.gpkg")
     assert len(grid) > 3 and "tile_id" in grid
 
-    if lines == "latlon":
-        return
-    # what fits, for the map; another printer puts the grid out of date; a grid edited by hand is kept, and what follows is made for it
-    g = Graph.load(tmp_path)
+
+def test_a_grid_edited_by_hand(tmp_path):
+    """What fits, for the map; another printer puts the grid out of date; an edited one is kept, and what follows is made for it."""
+    make_project(tmp_path)
+    g = with_layers(tmp_path)
+    g.set("print", "size_mm", 400.0)
+    add(g, "tile_grid", "grid", {}, lines="rectangular")
+    add(g, "connectors", "keys", {"grid": "grid"})
+    add(g, "mounting_holes", "holes", {"grid": "grid"})
+    g.save()
+    run("tiler.core.graph", tmp_path)
     path = tmp_path / "interim" / "grid" / "tile_grid.gpkg"
+    grid = gpd.read_file(path)
     node, ctx = g.kind("grid"), g.ctx("grid")
     _, fits, why, names = node.fits(ctx, path)
     assert set(fits.values()) == {True} and not why and list(names.values()) == [str(i) for i in grid.tile_id]
-    whole = gpd.GeoDataFrame({"tile_id": [1, 2]}, geometry=[grid.geometry.iloc[:2].union_all().envelope, grid.geometry.iloc[2:].union_all().envelope.buffer(5_000)], crs=grid.crs)
+    whole = gpd.GeoDataFrame({"tile_id": [1, 2]}, geometry=[grid.geometry.iloc[:1].union_all().envelope, box(*grid.total_bounds)], crs=grid.crs)
     whole.to_file(path, layer="tile_grid", driver="GPKG")
     os.utime(path, (time.time() + 5, time.time() + 5))
     _, fits, why, _ = node.fits(ctx, path)
     assert False in fits.values() and why
-    g.set("print", "printer", "P1S")
+    g.set("print", "printer", "H2S")
     g.save()
     out = run("tiler.core.graph", tmp_path)
     assert "Tile grid: out of date, but edited by hand: kept as it is" in out and "[keys] " in out and "[holes] " in out, out
     assert len(gpd.read_file(path)) == 2
     out = run("tiler.core.graph", tmp_path, "--to", "grid", "--overwrite-edits-of", "grid")
-    assert "[grid]" in out and len(gpd.read_file(path)) > 4, out
+    assert "[grid]" in out and len(gpd.read_file(path)) == len(grid), out
 
 
 # ---------------------------------------------------------------- files of the user's own

@@ -83,6 +83,8 @@ class Node:
         """What its sizes are on the print and on the ground, for the log."""
         out, frame = [], ctx.frame
         for (name, value), s in zip(self.ground(ctx).items(), (s for s in self.settings if s.kind == "size")):
+            if not value:
+                continue
             mm = getattr(ctx.s, s.key)
             mm = mm if print_sizes.is_set(mm) else print_sizes.nozzle_size(s, frame.page.nozzle_mm)
             out.append(f"{s.label} {mm:.2g} {'mm2 = ' if name.endswith('_km2') else 'mm = '}{value:g} {'km2' if name.endswith('_km2') else 'm'}")
@@ -112,7 +114,7 @@ class Node:
         raise NotImplementedError
 
     def preview(self, ctx):
-        """What to draw: [(kind, path)]. Kind mask, outline or raster: the file itself; grid: tiles that fit the plate or
+        """What to draw: [(kind, path)]. Kind mask, outline, lines, connectors, holes or raster: the file itself; grid: tiles that fit the plate or
         don't, as its fits() says; land, tiles or plate: the node's own land(), areas(), or the print's plate."""
         kinds = {"mask": "mask", "layer": "mask", "frame": "outline", "heights": "raster", "grid": "grid", "connectors": "connectors", "holes": "holes",
                  "sheet": "outline"}

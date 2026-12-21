@@ -268,6 +268,10 @@ class GraphTab(QWidget):
                 other, socket, is_output = end
                 mine = g.kind(made[0]).inputs if is_output else g.kind(made[0]).outputs
                 wanted = next(s.type for s in (g.kind(other).outputs if is_output else g.kind(other).inputs) if s.name == socket)
+                if not is_output:                                   # a node that can give several things: this one
+                    for key, value in g.kind(made[0]).start_with(wanted).items():
+                        g.set(made[0], key, value)
+                    mine = g.kind(made[0]).outputs
                 name = next(s.name for s in mine if s.type == wanted)
                 if is_output:
                     g.connect(f"{other}.{socket}" if g.kind(other).outputs[0].name != socket else other, made[0], name)
@@ -284,7 +288,14 @@ class GraphTab(QWidget):
         self.change(act)
 
     def _set(self, node, key, value):
+        before = self._outputs(node)
         self.change(lambda g: g.set(node, key, value), together=(node, key), check=key != "label", panel=False)
+        if self._outputs(node) != before:                           # a File node of another kind: other buttons. Not now: it is that panel's field that calls
+            QTimer.singleShot(0, self._show_panel)
+
+    def _outputs(self, node):
+        kind = self.graph.kind(node)
+        return [o.file for o in kind.outputs] if kind else []
 
     def _order(self, node, name, links):
         def act(g):
