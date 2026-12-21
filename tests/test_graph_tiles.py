@@ -31,7 +31,7 @@ def tiles_graph(folder, layers=FIXED, beyond=("veg", "water"), size=70.0, **buil
     g.set("print", "size_mm", size)
     g.set("border", "margin_mm", 4.0)
     add(g, "heights_data", "heights", {"extents": "land"}, files=["dem_source.tif"])
-    add(g, "dem", "dem", {"data": "heights", "land": "land"}, fill_max_dist_km=5.0, fill_smoothing=0)
+    add(g, "dem", "dem", {"data": "heights", "extents": "land"}, fill_max_dist_km=5.0, fill_smoothing=0)
     add(g, "unmapped_land", "beyond", {"mapped_land": "land"}, source="neighbour.gpkg", where="name = 'neighbour'", min_island_km2=1.0)
     add(g, "cover_data", "cover", {"extents": "land"}, files=["land_cover.tif"])
     add(g, "water_data", "lakes", {"extents": "land"}, files="lakes.gpkg", where="kind IN ('Lake', 'River')")
@@ -49,7 +49,7 @@ def tiles_graph(folder, layers=FIXED, beyond=("veg", "water"), size=70.0, **buil
     add(g, "layout_border", "sheet", {}, setback_mm=2.0)
     add(g, "mounting_holes", "holes", {"grid": "grid", "connectors": "keys", "sheet": "sheet"}, edge_mm=8.0, diameter_mm=5.0)
     add(g, "paint", "paint", {"layers": list(layers), "unmapped": "beyond"}, land_filament=4, unmapped_filament=8)
-    add(g, "build_tiles", "build", {"heights": "dem", "land": "land", "paint": "paint", "grid": "grid", "connectors": "keys", "holes": "holes", "sheet": "sheet"},
+    add(g, "build_tiles", "build", {"heights": "dem", "mapped_land": "land", "paint": "paint", "grid": "grid", "connectors": "keys", "holes": "holes", "sheet": "sheet"},
         **{"vert_exag": 2.0, **build})
     g.save()
     return g
@@ -185,7 +185,7 @@ def test_what_keeps_tiles_from_being_built(tmp_path):
         g.set("build", key, was)
     assert kind() == []
     two = g.add("build_tiles", vert_exag=3)
-    for name, link in (("heights", "dem"), ("land", "land"), ("paint", "paint"), ("grid", "grid")):
+    for name, link in (("heights", "dem"), ("mapped_land", "land"), ("paint", "paint"), ("grid", "grid")):
         g.connect(link, two, name)
     assert "has the same Output folder" in g.problems(two)[0] and not kind()
     g.set(two, "folder", "small")

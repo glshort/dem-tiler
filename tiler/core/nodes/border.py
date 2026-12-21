@@ -140,7 +140,7 @@ def tell(drawn, line, s, debug_name, note=""):
 
 
 class Border(Node):
-    type, label, menu = "border", "Border", "Map"
+    type, label, menu = "border", "Outer Border", "Map"
     about = ("Map outline: smoothed hull of the land; bridges bays, follows straight borders exactly. Sets the scale (its bounding box = print size). "
              "Hand edits are kept. Sizes in print mm.")
     inputs = (In("outline", "outline"), In("print", "print"))

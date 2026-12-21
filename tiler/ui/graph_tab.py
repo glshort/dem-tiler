@@ -59,8 +59,8 @@ class NewGraphDialog(QDialog):
         self.projects = projects
         self.name = QLineEdit(placeholderText="Folder name")
         self.size = QDoubleSpinBox(minimum=10, maximum=100_000, decimals=0, value=300, singleStep=50, suffix=" mm")
-        self.size.setToolTip("Longer side of the print. Changeable later: Print node")
-        note = QLabel("Starts with the basic nodes, connected. Pick the land in the Region node.")
+        self.size.setToolTip("Longer side of the print. Changeable later: Print Settings node")
+        note = QLabel("Starts with the basic nodes, connected. Pick the land in the Print Region node.")
         note.setWordWrap(True)
         self.problem = QLabel()
         self.problem.setWordWrap(True)

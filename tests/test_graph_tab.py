@@ -194,8 +194,8 @@ def test_noodles(tab):
     c.keyPressEvent(key(Qt.Key.Key_Delete))
     assert on_disk(tab).links("land_mask") == {}
 
-    drag(c, socket(c, "dem", "data"), socket(c, "dem", "land"))                        # onto another type: nothing happens to it
-    assert "mask is needed" in c.bubble.text() and on_disk(tab).links("dem") == {"data": ["heights_data"], "land": ["land_mask"]}
+    drag(c, socket(c, "dem", "data"), socket(c, "dem", "extents"))                        # onto another type: nothing happens to it
+    assert "mask is needed" in c.bubble.text() and on_disk(tab).links("dem") == {"data": ["heights_data"], "extents": ["land_mask"]}
     drag(c, socket(c, "dem", "heights", True), socket(c, "dem", "heights", True) + QPointF(60, 120))
     assert [c.adding.list.item(k).text().strip() for k in range(c.adding.list.count())] == ["Tiles", "Build Tiles"]
     c.adding.close()
@@ -227,7 +227,7 @@ def test_adding_and_removing(tab):
     at = QPointF(100, 330)
     assert not c.node_at(at)
     drag(c, socket(c, "region", "outline", True), at)                                  # into the empty: what fits, connected
-    assert [c.adding.list.item(k).text().strip() for k in range(c.adding.list.count())] == ["Map", "Border", "Mapped Land Mask"]
+    assert [c.adding.list.item(k).text().strip() for k in range(c.adding.list.count())] == ["Map", "Outer Border", "Mapped Land Mask"]
     c.adding.search.setText("land")
     c.adding.search.returnPressed.emit()
     assert on_disk(tab).links("land_mask_2") == {"outline": ["region"]} and c.picked == ["land_mask_2"] and tab.panel.id == "land_mask_2"
@@ -237,11 +237,11 @@ def test_adding_and_removing(tab):
     assert {t for t, _ in c.adding.types} == set(REGISTRY)
     c.adding.close()
     tab.add("border", (0, 400))
-    assert "only one Border node" in c.bubble.text() and "border_2" not in tab.graph.ids
+    assert "only one Outer Border node" in c.bubble.text() and "border_2" not in tab.graph.ids
 
     c.pick(["border", "land_mask_2"])
     c.keyPressEvent(key(Qt.Key.Key_Delete))
-    assert "border" not in on_disk(tab).ids and "There is no Border node" in tab._state("dem")[1]
+    assert "border" not in on_disk(tab).ids and "There is no Outer Border node" in tab._state("dem")[1]
     tab.undo()
     assert {"border", "land_mask_2"} <= set(on_disk(tab).ids) and on_disk(tab).links("border").keys() == {"outline", "print"}
 
@@ -403,14 +403,14 @@ def test_run_status_and_previews(window, tmp_path):
     window.open_project(folder)
     tab = window.graph_tab
     settle(tab)
-    assert shown(tab)["border"] == ("waiting", "Waiting for Region") and "no result yet" in tab.map.caption.text()
+    assert shown(tab)["border"] == ("waiting", "Waiting for Print Region") and "no result yet" in tab.map.caption.text()
     tab.canvas.pick(["border"])
     tab.run_picked()
     until(lambda: tab.running, "the run")
     assert not tab.buttons["all"].isEnabled() and tab.buttons["stop"].isEnabled()
     settle(tab)
     assert {i for i, (state, _) in shown(tab).items() if state == "current"} == {"region", "print", "border"}, tab.log.toPlainText()
-    assert "Border: Map: scale 1 :" in tab.log.toPlainText() and tab.map.items
+    assert "Outer Border: Map: scale 1 :" in tab.log.toPlainText() and tab.map.items
 
     tab.run()
     settle(tab)
@@ -451,7 +451,7 @@ def test_run_status_and_previews(window, tmp_path):
     assert tab.panel.buttons["run"].text() == "Rerun"
     tab.run_picked()
     settle(tab)
-    assert asked[0][0] == "Border: hand-edited." and gpd.read_file(line).total_bounds[0] == pytest.approx(x0 - 500)
+    assert asked[0][0] == "Outer Border: hand-edited." and gpd.read_file(line).total_bounds[0] == pytest.approx(x0 - 500)
     window.ask = lambda *a: True
     tab.run_picked()
     settle(tab)
@@ -513,7 +513,7 @@ def test_one_node_stopped_and_progress(window):
     tab.panel.buttons["stop"].click()
     settle(tab)
     assert shown(tab)["border"] == ("new", "Not run yet") and shown(tab)["region"][0] == "current", tab.log.toPlainText()
-    assert "Border: Stopped." in tab.log.toPlainText() and "Error" not in tab.log.toPlainText() and not tab.panel.buttons["stop"].isEnabled()
+    assert "Outer Border: Stopped." in tab.log.toPlainText() and "Error" not in tab.log.toPlainText() and not tab.panel.buttons["stop"].isEnabled()
     tab.run()
     settle(tab)
     assert {s for s, _ in shown(tab).values()} == {"current"}, tab.log.toPlainText()

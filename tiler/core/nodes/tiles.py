@@ -23,8 +23,9 @@ NOT_COUNTED = {"N_WORKERS", "RESUME", "VERBOSE", "CONFIG_PATH", "OUTPUT_FOLDER",
 class BuildTiles(Node):
     type, label, menu = "build_tiles", "Build Tiles", "Tiles"
     about = "Print files: one per tile, plus connector keys and layout sheets if connected. Pick tiles in the list to build only those."
-    inputs = (In("heights", "heights"), In("land", "mask"), In("paint", "paint"), In("grid", "grid"), In("connectors", "connectors", required=False),
+    inputs = (In("heights", "heights"), In("mapped_land", "mask"), In("paint", "paint"), In("grid", "grid"), In("connectors", "connectors", required=False),
               In("holes", "holes", required=False), In("sheet", "sheet", required=False))
+    was = {"mapped_land": "land"}
     outputs = (Out("tiles", "tiles", "tiles.json"),)
     needs_frame = True
     settings = (
@@ -77,7 +78,7 @@ class BuildTiles(Node):
         holes = {x.key: x.default for x in MountingHoles.settings}
         sheets = template_file("TEMPLATES_BAMBU_TEMPLATE_3MF", "none" if page.template == "none" else "", ctx.project, page.printer, page.slicer)
         v = {**defaults(), **printer_settings(ctx.project, page),
-             "DEM_PATH": ctx.inputs["heights"], "LAND_MASK_PATH": ctx.inputs["land"], "UNMAPPED_PATH": colours.unmapped_path, "GRID_PATH": ctx.inputs["grid"],
+             "DEM_PATH": ctx.inputs["heights"], "LAND_MASK_PATH": ctx.inputs["mapped_land"], "UNMAPPED_PATH": colours.unmapped_path, "GRID_PATH": ctx.inputs["grid"],
              "BORDER_PATH": str(ctx.frame.path), "BOWTIES_PATH": ctx.inputs.get("connectors"), "MOUNT_POINTS_PATH": ctx.inputs.get("holes"),
              "OVERHANG_PATH": ctx.inputs.get("sheet"), "OUTPUT_FOLDER": str(self.folder(ctx)),
              "CRS": ctx.frame.crs, "PRINT_SIZE_MM": page.size_mm, "PRINT_SIZE_AXIS": page.axis, "NOZZLE_MM": page.nozzle_mm, "CELL_NOZZLE_RATIO": page.cell_nozzle_ratio,

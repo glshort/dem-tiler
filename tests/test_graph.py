@@ -57,7 +57,7 @@ inputs = { extents = ["land"] }
 
 [nodes.dem]
 type = "dem"
-inputs = { data = "heights", land = ["land"] }
+inputs = { data = "heights", extents = ["land"] }
 
 [view]
 region = [0, 0]
@@ -85,13 +85,13 @@ def test_saving_leaves_the_file_as_it_is(tmp_path, newline):
 
 
 def test_inputs_under_their_old_names(tmp_path):
-    old = IOWA.replace("inputs = { extents = ", "inputs = { land = ") + '\n[nodes.beyond]\ntype = "unmapped_land"\ninputs = {land = "land"}\n'
+    old = IOWA.replace("extents = ", "land = ") + '\n[nodes.beyond]\ntype = "unmapped_land"\ninputs = {land = "land"}\n'
     g = write(tmp_path, old)
-    assert g.links("heights") == {"extents": ["land"]} and g.links("beyond") == {"mapped_land": ["land"]} and g.links("dem")["land"] == ["land"]
+    assert g.links("heights") == {"extents": ["land"]} and g.links("beyond") == {"mapped_land": ["land"]} and g.links("dem")["extents"] == ["land"]
     assert not g.problems("heights") and not g.problems("beyond")
     g.save()
     saved = (tmp_path / "graph.toml").read_text(encoding="utf-8")
-    assert 'inputs = { extents = ["land"] }' in saved and 'inputs = {mapped_land = "land"}' in saved and 'land = ["land"] }' in saved   # dem keeps "land"
+    assert saved == IOWA + '\n[nodes.beyond]\ntype = "unmapped_land"\ninputs = {mapped_land = "land"}\n'
 
 
 def test_problems_are_named_and_nothing_is_dropped(tmp_path):
@@ -104,8 +104,8 @@ def test_problems_are_named_and_nothing_is_dropped(tmp_path):
     assert "Coast margin must be a number" in found["border"] and "print gives print, outline is needed" in found["land"]
     assert found["dem"] == "input data is not connected" and found["region"] == "not a US state: US-XX"
     g = write(tmp_path, IOWA.replace("[nodes.border]", '[nodes.border2]\ntype = "border"\ninputs = { outline = "region", print = "print" }\n\n[nodes.border]'))
-    assert g.problems("border2") == [] and "only one Border node, and there is border2 already" in g.problems("border")[0]
-    assert "there is no Border node" in write(tmp_path, 'format = 1\n[nodes.a]\ntype = "dem"\n').problems("a")[-1]
+    assert g.problems("border2") == [] and "only one Outer Border node, and there is border2 already" in g.problems("border")[0]
+    assert "there is no Outer Border node" in write(tmp_path, 'format = 1\n[nodes.a]\ntype = "dem"\n').problems("a")[-1]
     assert "can't be used as a node id" in write(tmp_path, 'format = 1\n[nodes.NUL]\ntype = "print"\nsize_mm = 100\n').problems("NUL")[0]
     for bad, why in (("format = 2", "has format 2"), ("format = 1\nnodes = 3", "nodes has to be a table"), ("format = ", "can't be read")):
         with pytest.raises(GraphError, match=why):
@@ -118,7 +118,7 @@ def test_changes_that_are_refused(tmp_path, numbers):
     for change, why in ((lambda: g.connect("land", "border", "outline"), "land gives mask, outline is needed"),
                         (lambda: g.connect("nobody", "border", "outline"), "there is no node 'nobody'"),
                         (lambda: g.connect("region", "border", "print2"), "border has no input print2"),
-                        (lambda: g.add("border"), "only one Border node"), (lambda: g.add("print", "Land"), "there is a node Land already"),
+                        (lambda: g.add("border"), "only one Outer Border node"), (lambda: g.add("print", "Land"), "there is a node Land already"),
                         (lambda: g.add("print", "a b"), "can't be used as a node id"), (lambda: g.add("nothing"), "unknown node type"),
                         (lambda: g.set("land", "size", 3), "land has no setting size")):
         with pytest.raises(GraphError, match=why):
@@ -347,7 +347,7 @@ def synthetic_graph(folder, **border):
     g.connect("land", "heights", "extents")
     g.add("dem", fill_max_dist_km=5.0, fill_smoothing=0)
     g.connect("heights", "dem", "data")
-    g.connect("land", "dem", "land")
+    g.connect("land", "dem", "extents")
     g.save()
     return g
 
@@ -403,7 +403,7 @@ def test_two_of_a_kind(tmp_path):
     g = synthetic_graph(tmp_path, margin_mm=4.0)
     g.add("dem", "rough", resampling="nearest", fill_max_dist_km=5.0)
     g.connect("heights", "rough", "data")
-    g.connect("land", "rough", "land")
+    g.connect("land", "rough", "extents")
     g.save()
     run("tiler.core.graph", tmp_path)
     assert not same_raster(tmp_path / "interim" / "dem" / "dem.tif", tmp_path / "interim" / "rough" / "dem.tif")

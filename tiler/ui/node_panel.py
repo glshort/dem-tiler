@@ -293,7 +293,7 @@ class NodePanel(DropPage):
             frames = graph.frames()
             title = QLabel(f"<span style='color:{colour_of('frame').name()}'>&#9632;</span> frame")
             title.setToolTip("Outline and scale; no noodle needed")
-            form.addRow(title, QLabel(f"{graph.label(frames[0])} (automatic)" if frames else "No Border node"))
+            form.addRow(title, QLabel(f"{graph.label(frames[0])} (automatic)" if frames else "No Outer Border node"))
         column.addLayout(form)
 
     def _order_of(self, graph, name, links, names):

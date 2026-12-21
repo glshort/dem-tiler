@@ -245,7 +245,7 @@ class Graph:
         wrong_value = any(out)
         out += self._input_problems(node_id, raw, kind)
         if kind.needs_frame and not self.frames():
-            out.append("there is no Border node, which sets the map's outline and scale")
+            out.append("there is no Outer Border node, which sets the map's outline and scale")
         if node_id in self.frames()[1:]:
             out.append(f"a graph can have only one {kind.label} node, and there is {self.frames()[0]} already")
         if node_id in self.before(node_id):
@@ -468,7 +468,7 @@ def basics(folder, size_mm=300.0):
     g.add("heights_data", at=(528, 120))
     g.add("dem", at=(792, 192))
     for link, node_id, name in (("region", "border", "outline"), ("print", "border", "print"), ("region", "land_mask", "outline"),
-                                ("land_mask", "heights_data", "extents"), ("heights_data", "dem", "data"), ("land_mask", "dem", "land")):
+                                ("land_mask", "heights_data", "extents"), ("heights_data", "dem", "data"), ("land_mask", "dem", "extents")):
         g.connect(link, node_id, name)
     return g
 

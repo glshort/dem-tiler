@@ -84,7 +84,7 @@ class Outline:
 
 
 class Region(Node):
-    type, label, menu = "region", "Region", "Map"
+    type, label, menu = "region", "Print Region", "Map"
     purpose = "land and coastline"
     about = "Land the map is of, and its projection."
     outputs = (Out("outline", "outline", "outline.json"),)
@@ -204,4 +204,4 @@ class Region(Node):
             if not is_raster(path):                        # opens at all, before the nodes after it try
                 open_path(ctx.base, path)
         ctx.write_json("outline.json", found)
-        info(f"Region: {us_states.in_words(self.states(ctx)) if ctx.s.template == US_STATES else Path(ctx.s.source).name}, {crs_label(crs)}")
+        info(f"Print Region: {us_states.in_words(self.states(ctx)) if ctx.s.template == US_STATES else Path(ctx.s.source).name}, {crs_label(crs)}")

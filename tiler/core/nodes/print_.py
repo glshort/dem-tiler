@@ -14,7 +14,7 @@ TOWER = {k: defaults()[k] for k in ("PRIME_TOWER_AUTOPLACE", "PRIME_TOWER_DEPTH_
 
 
 class Print(Node):
-    type, label, menu = "print", "Print", "Map"
+    type, label, menu = "print", "Print Settings", "Map"
     about = "Print size, printer, nozzle, slicer."
     outputs = (Out("print", "print", "print.json"),)
     settings = (
@@ -76,5 +76,5 @@ class Print(Node):
             "bed_mm": list(template_bed_size(settings, bed["BED_W_MM"], bed["BED_D_MM"])), "tile_zone_mm": [bed["DUAL_W_MM"], bed["DUAL_D_MM"]],
             "tile_zone_from_left_mm": bed["DUAL_X_MM"] or None, "template": s.template or None, "prime_tower_mm": tower and list(tower),
             "rounded_edge": s.rounded_edge})
-        info(f"Print: {s.size_mm:g} mm along the {ALONG[s.axis]}; {s.nozzle_mm:g} mm nozzle; "
+        info(f"Print Settings: {s.size_mm:g} mm along the {ALONG[s.axis]}; {s.nozzle_mm:g} mm nozzle; "
              + (s.printer if s.slicer == "bambu" else f"{SLICERS[s.slicer]}, bed {s.bed_w_mm:g} x {s.bed_d_mm:g} mm"))

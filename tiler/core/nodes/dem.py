@@ -254,7 +254,8 @@ class Dem(Node):
     type, label, menu = "dem", "Elevation Model", "Terrain"
     purpose = "terrain heights"
     about = "Height rasters on one grid; sea 0 m; land holes filled."
-    inputs = (In("data", "dataset.heights"), In("land", "mask", many=True))
+    inputs = (In("data", "dataset.heights"), In("extents", "mask", many=True))
+    was = {"extents": "land"}
     outputs = (Out("heights", "heights", "dem.tif"),)
     others = ("dem_mosaic.tif", "dem_debug.gpkg")
     needs_frame = True
@@ -273,7 +274,7 @@ class Dem(Node):
 
     def run(self, ctx):
         f, out = ctx.frame, ctx.out("dem.tif")
-        build(ctx.C, self.sources(ctx), f.shape, ctx.inputs["land"], f.cell_m, f.scale, ctx.s, NODATA, out, ctx.out("dem_mosaic.tif"),
+        build(ctx.C, self.sources(ctx), f.shape, ctx.inputs["extents"], f.cell_m, f.scale, ctx.s, NODATA, out, ctx.out("dem_mosaic.tif"),
               ctx.out("dem_debug.gpkg"), ctx.put, "the mesh cell")
         if found := relief.suggest(out, f.scale):
             info(f"  suggested exaggeration: {found.text}")
