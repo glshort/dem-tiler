@@ -190,7 +190,7 @@ class NodePanel(DropPage):
             about.setWordWrap(True)
             column.addWidget(about)
 
-        self.buttons, line = {}, QHBoxLayout()
+        self.buttons, lines = {}, (QHBoxLayout(), QHBoxLayout())    # two, as the panel is narrow
         self.others = [o for o in kind.others if o.endswith(".gpkg")] if kind else []
         results = [o.file for o in kind.outputs if not o.file.endswith(".json")] if kind else []
         finds = kind is not None and any(o.type.startswith("dataset.") for o in kind.outputs)
@@ -204,9 +204,10 @@ class NodePanel(DropPage):
                 button = self.buttons[name] = QPushButton(text)
                 button.setToolTip(tip)
                 button.clicked.connect(lambda _=False, action=action: action())
-                line.addWidget(button)
-        line.addStretch(1)
-        column.addLayout(line)
+                lines[name in ("result", "debug")].addWidget(button)
+        for line in lines:
+            line.addStretch(1)
+            column.addLayout(line)
         self.results = results
 
         self.state = QLabel()

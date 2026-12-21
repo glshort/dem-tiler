@@ -138,11 +138,12 @@ class GraphTab(QWidget):
         self.log = QPlainTextEdit(readOnly=True, maximumBlockCount=10_000)
         self.log.setPlaceholderText("Log")
         left, right, split_ = QSplitter(Qt.Orientation.Vertical), QSplitter(Qt.Orientation.Vertical), QSplitter(Qt.Orientation.Horizontal)
-        for splitter, parts, sizes in ((left, (self.side, self.log), (600, 250)), (right, (self.canvas, self.map), (500, 400)), (split_, (left, right), (708, 432))):
+        for splitter, parts, sizes in ((left, (self.side, self.log), (70, 30)), (right, (self.canvas, self.map), (55, 45)),        # %
+                                       (split_, (left, right), (22, 78))):
             for i, part in enumerate(parts):
                 splitter.addWidget(part)
-                splitter.setStretchFactor(i, sizes[i])
-            splitter.setSizes(sizes)
+                splitter.setStretchFactor(i, sizes[i])              # at most 255: Qt cuts off what is above
+            splitter.setSizes([100 * s for s in sizes])
             splitter.setChildrenCollapsible(False)
         column = QVBoxLayout(self)
         column.addLayout(bar)

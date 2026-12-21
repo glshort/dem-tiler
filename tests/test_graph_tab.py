@@ -418,6 +418,7 @@ def test_one_node_stopped_and_progress(window):
     settle(tab)
     tab.canvas.pick(["border"])
     assert not tab.panel.buttons["stop"].isEnabled()
+    assert tab.side.width() / tab.width() == pytest.approx(0.22, abs=0.02) and tab.side.mapTo(tab, tab.side.rect().topRight()).x() < tab.canvas.x() + tab.width() / 4
     tab.run()
     until(lambda: "border" in tab._doing, "the border")
     for done in (30, 60):                                                              # shown everywhere, without picking it again
