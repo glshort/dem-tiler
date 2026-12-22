@@ -128,10 +128,10 @@ class MainWindow(QMainWindow):
                 custom_region.fill(folder, custom, print_mm)
             elif country:
                 countries.fill(folder, country, print_mm, sea_mm, around)
+            elif states:                                            # before region: the dialog names the US states' recipe there too
+                us_states.fill(folder, states, print_mm, sea_mm, around)
             elif region:
                 REGIONS[region].fill(folder, print_mm)
-            elif states:
-                us_states.fill(folder, states, print_mm, sea_mm, around)
             else:
                 save_new(empty(folder, print_mm))
             self._show_graph(folder)

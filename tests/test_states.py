@@ -253,6 +253,27 @@ def test_new_state_project_in_the_window(app, tmp_path):
     w.deleteLater()
 
 
+@pytest.mark.parametrize("codes", [["US-IA"], ["US-IA", "US-MO"], ["GL"], ["NO-21"], ["FR"], []])
+def test_from_the_dialog_to_the_project(app, tmp_path, monkeypatch, codes):
+    """File > New project, picked and accepted: what the dialog says reaches the right recipe."""
+    class Accepted(NewProjectDialog):
+        def exec(self):
+            if codes:
+                self.pick(*codes)
+            self.name.setText("Mine")
+            return self.ok.isEnabled()
+    monkeypatch.setattr("tiler.ui.main_window.NewProjectDialog", Accepted)
+    w = MainWindow(tmp_path / "projects", QSettings(str(tmp_path / "app.ini"), QSettings.Format.IniFormat))
+    w.error = lambda title, text: pytest.fail(text)
+    w.ask_new()
+    assert w.project.name == "Mine" and w.tabs.currentWidget() is w.graph_tab
+    if codes and codes[0].startswith("US-"):
+        assert w.graph_tab.graph.settings("region")["places"] == codes
+    assert (w.project.folder / "SOURCES.md").is_file() == bool(codes)
+    w.graph_tab.stop()
+    w.deleteLater()
+
+
 # ---------------------------------------------------------------- the core
 def test_islands_are_joined_to_the_outline():
     mainland, near, far, speck = box(0, 0, 100, 100), box(103, 40, 110, 60), box(200, 0, 220, 20), box(300, 0, 302, 2)
