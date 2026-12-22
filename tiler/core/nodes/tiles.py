@@ -7,8 +7,8 @@ from tiler.core import prep_tools, relief
 from tiler.core.common import KEYS, LAYOUT
 from tiler.core.config import CURVE_RANGE, PATH_KEYS, defaults, make_config, template_file
 from tiler.core.nodes import paint
-from tiler.core.nodes.base import In, Node, Out
-from tiler.core.nodes.grid import PLATE, printer_settings
+from tiler.core.nodes.base import In, Node, Out, insert_key
+from tiler.core.nodes.grid import base_of, connector_depth, printer_settings
 from tiler.core.nodes.joints import MountingHoles
 from tiler.core.prep_tools import info
 from tiler.core.settings import Setting, slot_setting
@@ -43,10 +43,23 @@ class BuildTiles(Node):
         Setting("mark_id", "Tile number (back)", "toggle", "Inset, own filament", default=False),
         Setting("mark_arrow", "North arrow (back)", "toggle", "Inset, own filament", default=False),
         slot_setting("mark_filament", "Back marks", "Number and arrow", D["MARK_FILAMENT"]),
-        Setting("connector_depth_mm", "Connector depth", "number", "Pocket depth from the back", "mm", default=D["DOVETAIL_HEIGHT_MM"], maximum=PLATE["BASE_MM"]),
-        Setting("connector_gap_mm", "Connector height clearance", "number", "Keys thinner than the pocket is deep", "mm", "none", D["DOVETAIL_HEIGHT_CLEARANCE_MM"], PLATE["BASE_MM"]),
-        Setting("hole_depth_mm", "Mounting hole depth", "number", "From the back", "mm", "= connector depth", maximum=PLATE["BASE_MM"]),
     )
+
+    @classmethod
+    def upgrade_links(cls, node, nodes):
+        """The depths were settings of this node: now of the nodes they come from. A depth of holes left at that of the connectors, on a map without
+        any, is typed in there."""
+        old = {k: node.pop(k) for k in ("connector_depth_mm", "connector_gap_mm", "hole_depth_mm") if k in node}
+        inputs = node.get("inputs") if old else None
+        if not isinstance(inputs, dict):
+            return
+        source = lambda name: nodes.get(link.partition(".")[0]) if isinstance(link := inputs.get(name), str) else None
+        joints, holes = source("connectors"), source("holes")
+        if joints is None and "connector_depth_mm" in old:
+            old.setdefault("hole_depth_mm", old["connector_depth_mm"])
+        for to, key, was in ((joints, "depth_mm", "connector_depth_mm"), (joints, "height_clearance_mm", "connector_gap_mm"), (holes, "hole_depth_mm", "hole_depth_mm")):
+            if isinstance(to, dict) and was in old and key not in to:
+                insert_key(to, key, old[was])
 
     def folder(self, ctx):
         return ctx.folder / MESHES
@@ -56,12 +69,6 @@ class BuildTiles(Node):
         layers = s.coast_step_mm / LAYER_MM
         if abs(layers - round(layers)) > 1e-6:
             out.append(f"Land lift above sea must be whole layers of {LAYER_MM:g} mm, e.g. {max(1, round(layers)) * LAYER_MM:g}")
-        if "connectors" in ctx.inputs and not 0 < s.connector_depth_mm < PLATE["BASE_MM"]:
-            out.append(f"Connector depth must be above 0 and below the base's {PLATE['BASE_MM']:g} mm")
-        elif s.connector_gap_mm and s.connector_gap_mm >= s.connector_depth_mm:
-            out.append("Connector height clearance must be below Connector depth")
-        if s.hole_depth_mm >= PLATE["BASE_MM"]:
-            out.append(f"Mounting hole depth must be below the base's {PLATE['BASE_MM']:g} mm")
         return out
 
     # ---------------------------------------------------------------- the tiler's settings
@@ -69,10 +76,11 @@ class BuildTiles(Node):
         """The tiler's Config. What no node has a setting for is as in configs/defaults.toml; plate, clearances and hole sizes are those the
         grid, the connectors and the holes were made with. plate: an output node's {key: value} for its plates and files; without it, meshes."""
         s, page = ctx.s, ctx.frame.page
+        base = base_of(page)
         layers, colours = paint.load(ctx.inputs["paint"], ctx.project)
         holes = {x.key: x.default for x in MountingHoles.settings}
         sheets = template_file("TEMPLATES_BAMBU_TEMPLATE_3MF", "none" if page.template == "none" else "", ctx.project, page.printer, page.slicer)
-        v = {**defaults(), **printer_settings(ctx.project, page),
+        v = {**defaults(), **printer_settings(ctx.project, page), "BASE_MM": base,
              "DEM_PATH": ctx.inputs["heights"], "LAND_MASK_PATH": ctx.inputs["mapped_land"], "UNMAPPED_PATH": colours.unmapped_path, "GRID_PATH": ctx.inputs["grid"],
              "BORDER_PATH": str(ctx.frame.path), "BOWTIES_PATH": ctx.inputs.get("connectors"), "MOUNT_POINTS_PATH": ctx.inputs.get("holes"),
              "OVERHANG_PATH": ctx.inputs.get("sheet"), "OUTPUT_FOLDER": str(self.folder(ctx)),
@@ -80,9 +88,10 @@ class BuildTiles(Node):
              "TARGET_PRINTER": page.printer, "TEMPLATES_BAMBU_TEMPLATE_3MF": sheets,
              "VERT_EXAG": s.vert_exag or "", "HEIGHT_CURVE": s.height_curve, "HEIGHTS_FROM_LOWEST_LAND": s.reference == LOWEST, "COAST_STEP_MM": s.coast_step_mm,
              "MARK_ID_ENABLED": s.mark_id, "MARK_ARROW_ENABLED": s.mark_arrow, "MARK_FILAMENT": s.mark_filament,
-             "DOVETAIL_HEIGHT_MM": s.connector_depth_mm, "DOVETAIL_HEIGHT_CLEARANCE_MM": s.connector_gap_mm,
+             "DOVETAIL_HEIGHT_MM": connector_depth(ctx.of("connectors", "depth_mm", 0.0), base),
+             "DOVETAIL_HEIGHT_CLEARANCE_MM": ctx.of("connectors", "height_clearance_mm", D["DOVETAIL_HEIGHT_CLEARANCE_MM"]),
              "DOVETAIL_CLEARANCE_MM": ctx.of("connectors", "clearance_mm", 0.0),
-             "MOUNT_HOLE_DIAMETER_MM": ctx.of("holes", "diameter_mm", holes["diameter_mm"]), "MOUNT_HOLE_DEPTH_MM": s.hole_depth_mm or None,
+             "MOUNT_HOLE_DIAMETER_MM": ctx.of("holes", "diameter_mm", holes["diameter_mm"]), "MOUNT_HOLE_DEPTH_MM": ctx.of("holes", "hole_depth_mm") or None,
              "TEMPLATES_MOUNT_HOLE_DIAMETER_MM": ctx.of("holes", "sheet_diameter_mm", holes["sheet_diameter_mm"]),
              "BAMBU_SEA_FILAMENT": colours.sea, "LAND_BASE_FILAMENT": colours.land, "UNMAPPED_FILAMENT": colours.unmapped,
              # the project file's own slots for its layers: a graph's are in PAINT

@@ -21,6 +21,42 @@ PLATE = {k: defaults()[k] for k in ("PRIME_TOWER_AUTOPLACE", "PRIME_TOWER_DEPTH_
                                     "TILE_SHIFT_STEP_MM", "ROTATE_FOR_BALANCE", "ROTATE_MIN_GAIN_MM", "PLATE_MARGIN_MM", "BASE_MM", "BULLNOSE_ROWS", "SIMPLIFY_MM")}
 
 
+LAYER_MM = defaults()["OCEAN_LAYER_MM"]                # of the base: its thickness and the automatic depths are whole ones
+AUTO_DEPTH = 0.74                  # of the base: connector pockets, and holes on a map without connectors
+
+
+def base_of(page):
+    """Thickness of the tiles up to the sea (mm), as Print Settings ran with it; not in a print.json from before it was a setting."""
+    return getattr(page, "base_mm", PLATE["BASE_MM"])
+
+
+def base_set(ctx):
+    """The same as it is set now, for the checks of the nodes after it: known before anything has run."""
+    g = ctx.graph
+    node = g.source_of(g.frames()[0], "print") if g and g.frames() else None
+    base = g.settings(node).get("base_mm") if node else None
+    return base if isinstance(base, float) and base > 0 else PLATE["BASE_MM"]      # a text there is said at Print Settings
+
+
+def connector_depth(depth_mm, base_mm):
+    """How deep the pockets of the connectors are: as set, or by the base."""
+    return depth_mm or round(max(1, round(AUTO_DEPTH * base_mm / LAYER_MM)) * LAYER_MM, 6)
+
+
+def connector_depth_problems(ctx, depth_mm, gap_mm):
+    """What is wrong with a depth and a height clearance of connectors, on this map's base."""
+    base = base_set(ctx)
+    deep = connector_depth(depth_mm, base)
+    if deep >= base:
+        return [f"Depth must be below the base's {base:g} mm (Print Settings), or 0 = automatic"]
+    return [f"Height clearance must be below the depth, {deep:g} mm"] if gap_mm and gap_mm >= deep else []
+
+
+def hole_depth_problems(ctx, depth_mm):
+    base = base_set(ctx)
+    return [f"Hole depth must be below the base's {base:g} mm (Print Settings)"] if depth_mm >= base else []
+
+
 def printer_settings(project, page):
     """The bed, the slicer and what else the Print node says about a plate, under the tiler's names. page: its print.json."""
     (w, d), (tw, td) = page.bed_mm, page.tile_zone_mm
@@ -31,7 +67,7 @@ def printer_settings(project, page):
 
 def plate_settings(project, frame, **more):
     """The print, its printer and the map's scale the way layout.py asks for them."""
-    return SimpleNamespace(**PLATE, CRS=frame.crs, MM_TO_M=frame.scale / 1000.0, **printer_settings(project, frame.page), **more)
+    return SimpleNamespace(**PLATE | {"BASE_MM": base_of(frame.page)}, CRS=frame.crs, MM_TO_M=frame.scale / 1000.0, **printer_settings(project, frame.page), **more)
 
 
 def names_of(grid, column=None):

@@ -6,8 +6,8 @@ import geopandas as gpd
 import rasterio
 
 from tiler.core.nodes.base import Node, Out
-from tiler.core.nodes.grid import fits
-from tiler.core.nodes.joints import MountingHoles
+from tiler.core.nodes.grid import connector_depth_problems, fits, hole_depth_problems
+from tiler.core.nodes.joints import Connectors, MountingHoles
 from tiler.core.prep_tools import info, is_raster, open_path
 from tiler.core.settings import Setting
 
@@ -29,11 +29,12 @@ class File(Node):
         Setting("layer", "Layer", "text", "Empty = first layer", default=""),
         # what the nodes after it have to know about such a file, called as in the node that would make it
         Setting("clearance_mm", "Side clearance", "number", "Pocket oversize, all around, in tiles and layout sheets", "mm", "none (exact fit)", only=("kind", "connectors")),
-        *(s._replace(only=("kind", "holes")) for s in MountingHoles.settings if s.key in ("diameter_mm", "sheet_diameter_mm")),
+        *(s._replace(only=("kind", "connectors")) for s in Connectors.settings if s.key in Connectors.for_others),
+        *(s._replace(only=("kind", "holes")) for s in MountingHoles.settings if s.key in ("diameter_mm", "sheet_diameter_mm", *MountingHoles.for_others)),
         Setting("setback_mm", "Setback", "number", "How far the outline lies inside the outermost border. Mounting holes that get it keep clear of its edge", "mm", "none",
                 only=("kind", "sheet")),
     )
-    for_others = ("clearance_mm", "diameter_mm", "sheet_diameter_mm", "setback_mm")
+    for_others = ("clearance_mm", "diameter_mm", "sheet_diameter_mm", "setback_mm", *Connectors.for_others, *MountingHoles.for_others)
 
     def set_up(self, raw):
         self.outputs = (_out(raw["kind"] if raw.get("kind") in KINDS else "mask"),)
@@ -49,7 +50,9 @@ class File(Node):
             return ["no file set yet"]
         if (s.kind == "heights") != is_raster(ctx.path(s.path)):
             return ["heights have to be a raster" if s.kind == "heights" else f"{KINDS[s.kind].lower()}: a vector file is needed, not a raster"]
-        return []
+        if s.kind == "connectors":
+            return connector_depth_problems(ctx, s.depth_mm, s.height_clearance_mm)
+        return hole_depth_problems(ctx, s.hole_depth_mm) if s.kind == "holes" else []
 
     def sources(self, ctx):
         return [ctx.path(ctx.s.path)]

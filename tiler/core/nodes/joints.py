@@ -10,7 +10,7 @@ from tiler.core.config import defaults
 from tiler.core.layout import EDGE_TOL_MM, Bowtie, bowtie_pockets, grid_clip_box, load_bowties, load_outline, place_bowties
 from tiler.core.mount_holes import place_holes
 from tiler.core.nodes.base import In, Node, Out
-from tiler.core.nodes.grid import names_of, plate_settings
+from tiler.core.nodes.grid import connector_depth_problems, hole_depth_problems, names_of, plate_settings
 from tiler.core.prep_tools import info, polys_only, step, warn
 from tiler.core.settings import Setting
 
@@ -62,10 +62,13 @@ class Connectors(Node):
         Setting("length_mm", "Length", "number", "Across the seam, half per tile", "mm", default=20.0),
         Setting("wall_mm", "Min. wall", "number", "Pocket to map edge", "mm", "none", 3.0),
         Setting("clearance_mm", "Side clearance", "number", "Pocket oversize, all around, in tiles and layout sheets", "mm", "none (exact fit)"),
+        Setting("depth_mm", "Depth", "number", "Pocket depth from the back. 0 = automatic: about 3/4 of the base, in whole layers", "mm", "automatic", maximum=50),
+        Setting("height_clearance_mm", "Height clearance", "number", "Keys thinner than the pocket is deep", "mm", "none", defaults()["DOVETAIL_HEIGHT_CLEARANCE_MM"], 50),
         Setting("smaller", "Smaller sizes", "classes", "Tried in turn on short edges, as fractions of the full size. Empty = none", default=[0.5, 0.25]),
         Setting("two_from_widths", "Two from", "number", "Edges longer than this get two", "× end width", "never", 5.0),
         Setting("two_inset", "Inset of two", "number", "From the ends of the edge, as a fraction of its length", default=0.25, maximum=0.49, minimum=0.01),
     )
+    for_others = ("depth_mm", "height_clearance_mm")       # for the tiles: they don't move the connectors
 
     def problems(self, ctx):
         s, out = ctx.s, []
@@ -75,7 +78,7 @@ class Connectors(Node):
             out.append("Length must be above 0")
         if not all(0 < f < 1 for f in s.smaller):
             out.append("Smaller sizes must be between 0 and 1")
-        return out
+        return out + connector_depth_problems(ctx, s.depth_mm, s.height_clearance_mm)
 
     def preview(self, ctx):
         return with_grid(self, ctx)
@@ -142,11 +145,13 @@ class MountingHoles(Node):
         Setting("diameter_mm", "Hole diameter", "number", "In the tiles", "mm", default=defaults()["MOUNT_HOLE_DIAMETER_MM"], maximum=50, minimum=0.5),
         Setting("sheet_diameter_mm", "Layout hole diameter", "number", "In the layout sheets, cut through", "mm",
                 default=defaults()["TEMPLATES_MOUNT_HOLE_DIAMETER_MM"], maximum=50, minimum=0.5),
+        Setting("hole_depth_mm", "Hole depth", "number", "From the back. 0 = as deep as the connectors", "mm", "= connector depth", maximum=50),
         Setting("connector_wall_mm", "Connector wall", "number", "Hole to connector pocket", "mm", "none", 3.0),
     )
+    for_others = ("hole_depth_mm",)
 
     def problems(self, ctx):
-        return [f"{name} must be above 0" for name, v in (("Edge distance", ctx.s.edge_mm), ("Max. overhang", ctx.s.overhang_mm)) if not v]
+        return [f"{name} must be above 0" for name, v in (("Edge distance", ctx.s.edge_mm), ("Max. overhang", ctx.s.overhang_mm)) if not v] + hole_depth_problems(ctx, ctx.s.hole_depth_mm)
 
     def preview(self, ctx):
         return with_grid(self, ctx)

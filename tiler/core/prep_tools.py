@@ -59,17 +59,20 @@ def _fmt_dur(s):
 
 
 class step:
-    """with step("Reading land polygons"): ...  ->  'Reading land polygons ... done (3s)'"""
+    """with step("Reading land polygons"): ...  ->  'Reading land polygons ... done (3s)'. The app is told when it starts, and gets the line in one
+    piece at the end: an event has to start a line of its own."""
     def __init__(self, text):
         self.text = text
 
     def __enter__(self):
         self.t0 = time.time()
-        print(f"  {self.text} ...", end="", flush=True)
+        event(event="step", text=self.text)
+        if not EVENTS:
+            print(f"  {self.text} ...", end="", flush=True)
         return self
 
     def __exit__(self, exc_type, *_):
-        print(f" done ({_fmt_dur(time.time() - self.t0)})" if exc_type is None else " FAILED", flush=True)
+        print((f"  {self.text} ..." if EVENTS else "") + (f" done ({_fmt_dur(time.time() - self.t0)})" if exc_type is None else " FAILED"), flush=True)
         return False
 
 
@@ -219,6 +222,7 @@ def download(C, key, pairs, paths):
 
     info(f"{key}: downloading {len(pairs)} file{'s' if len(pairs) > 1 else ''} into {root}")
     errors = fetch.Fetch(C["_PROJECT"], root, fetch.only_these(pairs), say, progress, DOWNLOADS_AT_ONCE).run()
+    event(event="step", text="")                           # or the node would go on saying "Downloading" until its next step
     if tty:
         print(flush=True)
     if errors:

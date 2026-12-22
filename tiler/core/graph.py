@@ -24,10 +24,9 @@ from types import SimpleNamespace
 
 import tomlkit
 from tomlkit.exceptions import TOMLKitError
-from tomlkit.items import Whitespace
 
 from tiler.core import nodes, settings
-from tiler.core.nodes.base import REGISTRY, SAME, Ctx, Frame
+from tiler.core.nodes.base import REGISTRY, SAME, Ctx, Frame, insert_key
 from tiler.core.prep_tools import replace_file
 
 FILE = "graph.toml"
@@ -75,6 +74,9 @@ class Graph:
             _rename_inputs(node)
             if cls := REGISTRY.get(node.get("type")):
                 cls.upgrade(node)
+        for node in list(self.doc.get("nodes", {}).values()):
+            if cls := REGISTRY.get(node.get("type")):
+                cls.upgrade_links(node, self.doc["nodes"])
 
     @classmethod
     def load(cls, folder):
@@ -279,7 +281,7 @@ class Graph:
         elif key in table:
             table[key] = value
         else:
-            _insert(table, key, value)
+            insert_key(table, key, value)
 
     def leave_group(self, node_id):
         """Take a node out of its group; a group left empty goes."""
@@ -596,7 +598,7 @@ class Graph:
         elif key in node:
             node[key] = value
         else:
-            _insert(node, key, value)
+            insert_key(node, key, value)
 
     def move(self, node_id, x, y):
         """A node's box, or a collapsed group's."""
@@ -625,7 +627,7 @@ class Graph:
         elif "inputs" in node:
             node["inputs"] = table
         else:
-            _insert(node, "inputs", table)
+            insert_key(node, "inputs", table)
 
 
 def _rename_inputs(node):
@@ -644,15 +646,6 @@ def _rename_inputs(node):
         table = tomlkit.inline_table()
         table.update({old[k] if k in old and old[k] not in inputs else k: v for k, v in inputs.items()})
         node["inputs"] = table
-
-
-def _insert(table, key, value):
-    """A new key after the last one, before the empty lines that end a table."""
-    body, spare = table.value.body, []
-    while body and isinstance(body[-1][1], Whitespace):
-        spare.insert(0, body.pop())
-    table.add(key, value)
-    body += spare
 
 
 def _read_json(path):

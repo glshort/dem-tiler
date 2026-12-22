@@ -545,6 +545,22 @@ def test_events_and_stopping(tmp_path):
     assert r.returncode == 1 and "there is no node 'nobody'; there are: region, print" in r.stderr
 
 
+def test_steps_are_told_when_they_start(capsys, monkeypatch):
+    """Each event starts a line of its own, also inside a step; without --events the line is written in two halves, as before."""
+    monkeypatch.setattr(prep_tools, "EVENTS", True)
+    with prep_tools.step("Outer"):
+        prep_tools.chunk_progress(1, 2, "Tiles")
+        with prep_tools.step("Inner"):
+            pass
+    lines = capsys.readouterr().out.rstrip("\n").split("\n")             # splitlines() would split at \x1e, too
+    assert [json.loads(x[1:]).get("text", "Tiles") for x in lines if x.startswith("\x1e")] == ["Outer", "Tiles", "Inner"]
+    assert [x for x in lines if "\x1e" not in x] == ["  Inner ... done (0s)", "  Outer ... done (0s)"] and len(lines) == 5
+    monkeypatch.setattr(prep_tools, "EVENTS", False)
+    with prep_tools.step("Plain"):
+        assert capsys.readouterr().out == "  Plain ..."
+    assert capsys.readouterr().out == " done (0s)\n"
+
+
 def test_a_node_stopped_while_its_process_starts(tmp_path):
     make_project(tmp_path)
     processes = Processes(synthetic_graph(tmp_path, margin_mm=4.0))

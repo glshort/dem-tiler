@@ -148,6 +148,8 @@ def look(graph, node_id, stale=()):
     except ByHand as e:
         return says("problem", str(e), edited, by_hand=e.files)
     except SystemExit as e:
+        if first := next((d for d in deps if d in stale), None):   # may only be so with the old result of a node that will run again
+            return says("waiting", f"waiting for {graph.label(first)}", edited)
         return says("problem", str(e), edited)
     return says(state, text + (", edited by hand" if edited else ""), edited, sig)
 

@@ -590,6 +590,9 @@ def test_one_node_stopped_and_progress(window):
         tab._heard({"event": "progress", "node": "border", "label": "Downloading", "done": done, "total": 100})
         words = f"Running: Downloading, {done}%"
         assert words in tab.map.caption.text() and tab.panel.state.text() == words and shown(tab)["border"] == ("running", words)
+    for text, words in (("", "Running"), ("Drawing the outline", "Running: Drawing the outline")):       # the download is over: no longer what it says
+        tab._heard({"event": "step", "node": "border", "text": text})
+        assert tab.panel.state.text() == words and shown(tab)["border"] == ("running", words)
     assert tab.panel.buttons["stop"].isEnabled()
     tab.panel.buttons["stop"].click()
     settle(tab)

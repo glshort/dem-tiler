@@ -104,8 +104,9 @@ def files(folder):
 # ---------------------------------------------------------------- against the project file
 @pytest.mark.parametrize("slicer", ["bambu", "prusa"])
 def test_tiles_like_the_project_files(tmp_path, slicer):
-    g = tiles_graph(tmp_path, mark_id=True, coast_step_mm=0.32, connector_depth_mm=6.0, sheet_mm=4.0, reference="lowest", height_curve=0.8, output=f"{slicer}_3mf")
+    g = tiles_graph(tmp_path, mark_id=True, coast_step_mm=0.32, sheet_mm=4.0, reference="lowest", height_curve=0.8, output=f"{slicer}_3mf")
     g.set("print", "rounded_edge", True)
+    g.set("keys", "depth_mm", 6.0)
     bed = {}
     if slicer == "prusa":
         for k, v in (("printer", "other"), ("bed_w_mm", 250.0), ("bed_d_mm", 210.0)):
@@ -182,9 +183,10 @@ def test_order_preview_and_picked_tiles(tmp_path):
 def test_what_keeps_tiles_from_being_built(tmp_path):
     g = tiles_graph(tmp_path)
     kind = lambda: g.problems("build")
-    for node, key, value, why in (("build", "coast_step_mm", 0.2, "whole layers of 0.08 mm"), ("build", "connector_depth_mm", 10.0, "below the base's 10 mm"),
+    for node, key, value, why in (("build", "coast_step_mm", 0.2, "whole layers of 0.08 mm"), ("keys", "depth_mm", 10.0, "below the base's 10 mm"), ("holes", "hole_depth_mm", 10.0, "below the base's 10 mm"),
+                                  ("print", "base_mm", 4.1, "whole layers of 0.2 mm, e.g. 4"),
                                   ("out", "folder", "..", "in the project folder"), ("out", "folder", "interim/x", "outside interim"),
-                                  ("build", "connector_gap_mm", 9.0, "must be below Connector depth")):
+                                  ("keys", "height_clearance_mm", 9.0, "must be below the depth, 7.4 mm")):
         was = g.settings(node)[key]
         g.set(node, key, value)
         assert any(why in p for p in g.problems(node)), (key, g.problems(node))

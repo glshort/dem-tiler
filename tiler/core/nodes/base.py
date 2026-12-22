@@ -8,6 +8,7 @@ from typing import NamedTuple
 
 import geopandas as gpd
 from rasterio.crs import CRS as RioCRS
+from tomlkit.items import Whitespace
 
 from tiler.core import prep_tools, print_sizes
 from tiler.core.common import cell_size_m, parse_crs, print_scale
@@ -68,6 +69,10 @@ class Node:
         """A node as an older graph file has it (tomlkit table) brought up to date, in place: settings in `gone` dropped."""
         for key in cls.gone:
             node.pop(key, None)
+
+    @classmethod
+    def upgrade_links(cls, node, nodes):
+        """The same for settings that moved to other nodes: called after upgrade() of all. nodes: {id: node}, as in the file."""
 
     @property
     def may_drop(self):
@@ -254,6 +259,15 @@ class Ctx:
 
     def write_debug(self, file, layers):
         write_layers(self.out(file), layers, self.crs)
+
+
+def insert_key(table, key, value):
+    """A new key of a node's table, after the last one, before the empty lines that end it."""
+    body, spare = table.value.body, []
+    while body and isinstance(body[-1][1], Whitespace):
+        spare.insert(0, body.pop())
+    table.add(key, value)
+    body += spare
 
 
 def polygons_of(path, crs):

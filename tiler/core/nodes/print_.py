@@ -11,6 +11,7 @@ from tiler.core.settings import Setting
 
 ALONG = {"long": "longer side", "width": "width (east-west)", "height": "height (north-south)"}
 OTHER = "other"                    # a printer that isn't one of Bambu's: the bed typed in, no Studio template (print.json: slicer "prusa", as before)
+BASE_MM, LAYER_MM = defaults()["BASE_MM"], defaults()["OCEAN_LAYER_MM"]
 TOWER = {k: defaults()[k] for k in ("PRIME_TOWER_AUTOPLACE", "PRIME_TOWER_DEPTH_MM", "PRIME_TOWER_GAP_MM")}
 
 
@@ -26,6 +27,8 @@ class Print(Node):
         Setting("nozzle_mm", "Nozzle", "number", "Sets feature sizes", "mm", default=0.4, maximum=5, minimum=0.05),
         Setting("cell_nozzle_ratio", "Mesh cell", "number", "Share of the nozzle", "× nozzle", default=0.67, maximum=4, minimum=0.1),
         Setting("rounded_edge", "Rounded outer edge", "toggle", "Extends slightly past the outermost border and grid; tiles need that much room on the plate", default=False),
+        Setting("base_mm", "Base thickness", "number", f"Solid base below sea level; also the backer's thickness. Whole layers ({LAYER_MM:g} mm)", "mm", default=BASE_MM,
+                minimum=2, maximum=50),
         Setting("template", "Slicer template", "template", "Bambu Studio project; empty = built-in for the target printer, none = none. Sizes the prime tower",
                 default="", only=("printer", "!" + OTHER)),
         Setting("bed_w_mm", "Bed width", "number", "Printable area, x", "mm", "not set", only=("printer", OTHER)),
@@ -49,6 +52,9 @@ class Print(Node):
             check_print_settings(s.size_mm, s.axis, s.nozzle_mm, s.cell_nozzle_ratio)
         except SystemExit as e:
             return [str(e).removeprefix("config: ")]
+        layers = s.base_mm / LAYER_MM
+        if abs(layers - round(layers)) > 1e-6:
+            return [f"Base thickness must be whole layers of {LAYER_MM:g} mm, e.g. {round(layers) * LAYER_MM:g}"]
         if s.printer == OTHER:
             return [] if s.bed_w_mm > 0 and s.bed_d_mm > 0 else ["the bed size is not set: x and y in mm"]
         tpl = self.template(ctx)
@@ -82,7 +88,7 @@ class Print(Node):
             "mesh_cell_mm": round(s.nozzle_mm * s.cell_nozzle_ratio, 4), "slicer": slicer, "printer": s.printer if slicer == "bambu" else None,
             "bed_mm": list(template_bed_size(settings, bed["BED_W_MM"], bed["BED_D_MM"])), "tile_zone_mm": [bed["DUAL_W_MM"], bed["DUAL_D_MM"]],
             "tile_zone_from_left_mm": bed["DUAL_X_MM"] or None, "template": s.template or None, "prime_tower_mm": tower and list(tower),
-            "rounded_edge": s.rounded_edge})
+            "rounded_edge": s.rounded_edge, "base_mm": s.base_mm})
         info(f"Print Settings: {s.size_mm:g} mm along the {ALONG[s.axis]}; {s.nozzle_mm:g} mm nozzle; "
              + (s.printer if slicer == "bambu" else f"other printer, bed {s.bed_w_mm:g} x {s.bed_d_mm:g} mm"))
 

@@ -750,11 +750,14 @@ class GraphTab(QWidget):
             if text := event["text"].strip():
                 self._say(f"{label}: {text.removeprefix(f'{label}: ')}\n")
             return
-        if event["event"] == "progress":
+        if event["event"] in ("progress", "step"):
             if i in self._doing:
-                done, total = event["done"], event["total"]
-                share = done / total if total and done < total else None        # at the end something else follows that can't be measured
-                self._doing[i] = (event["label"] + (f", {100 * done // total}%" if share is not None else ""), share)
+                if event["event"] == "step":                        # the name of what it does now; how far it is can't be measured
+                    self._doing[i] = (event["text"], None)
+                else:
+                    done, total = event["done"], event["total"]
+                    share = done / total if total and done < total else None    # at the end something else follows that can't be measured
+                    self._doing[i] = (event["label"] + (f", {100 * done // total}%" if share is not None else ""), share)
                 if i in self.graph.ids:
                     state, text, share = self._state(i)
                     self.canvas.say(i, state, text, share)
@@ -764,7 +767,7 @@ class GraphTab(QWidget):
             return
         if event["event"] == "tile":
             return self.tiles.told(i, event)
-        if event["event"] != "node":                                # steps between tiles: in the log, too
+        if event["event"] != "node":
             return
         if event["state"] == "running":
             self._doing[i] = ("", None)
