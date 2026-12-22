@@ -427,7 +427,8 @@ class NewProjectDialog(QDialog):
         if kind == MINE:
             t = self.template
             self._suggest(t.name if t else "")
-            self.about.setText(f"The graph as saved, with its own files; region changed in its Print Region node. {t.folder}" if t else "")
+            self.about.setText("The graph as saved, with its own files. Region: change in its Print Region node." if t else "")
+            self.about.setToolTip(str(t.folder) if t else "")
         elif kind == CUSTOM:
             self.about.setText(self._custom_problem or
                                f"Copied into the project as the land source; its outline is the map's edge, every piece kept. "
