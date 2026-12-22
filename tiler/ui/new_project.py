@@ -3,20 +3,22 @@ states / provinces, counties / districts), with its source data and settings fil
 recipe are greyed out. Parts of a place are made when it is first opened (or found by a search): the tree has about 50,000 places."""
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, Qt
+from PySide6.QtCore import QEvent, QFile, Qt
 from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
-                               QLineEdit, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+                               QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from tiler.core.common import crs_label, parse_crs
 from tiler.core.fetch import size_text
+from tiler.core.graph import Graph, GraphError
+from tiler.core.templates import own_templates, templates_in
 from tiler.ui import countries, custom_region, greenland, svalbard, us_states
 from tiler.ui.project import ProjectError, check_name
 from tiler.ui.regions import COUNTRIES, US_STATES, find, path_to, recipe_of, recipes, world
 
 # Recipes for one region each: modules with NAME, CODES, fill(project, print_mm), download_bytes(), bytes_here() and about(left)
 REGIONS = {r.NAME: r for r in (greenland, svalbard)}
-EMPTY, REGION, CUSTOM = range(3)                                    # what the project starts with
+EMPTY, REGION, CUSTOM, MINE = range(4)                              # what the project starts with
 SHOWN_AT_MOST = 500                                                 # search hits put in the tree
 
 
@@ -56,9 +58,28 @@ class NewProjectDialog(QDialog):
         self.name = QLineEdit()
         self.name.setPlaceholderText("Folder name")
         self.kind = QComboBox()
-        self.kind.addItems(["Empty project", "Region template", "Custom region..."])
+        self.kind.addItems(["Empty project", "Region template", "Custom region...", "My template"])
         self.kind.setItemData(CUSTOM, "Land polygons of your own (GeoPackage): the map's edge, projection and scale come from them",
                               Qt.ItemDataRole.ToolTipRole)
+        self.kind.setItemData(MINE, "A project saved with File > Save as template...", Qt.ItemDataRole.ToolTipRole)
+        self.shelf = templates_in(projects)
+        self.mine = QListWidget()
+        self.mine.currentRowChanged.connect(self._template_picked)
+        self.mine.itemActivated.connect(lambda _: self.ok.isEnabled() and self.accept())
+        delete = QPushButton("Delete...")
+        delete.setToolTip("To the Recycle Bin")
+        delete.clicked.connect(self.delete_template)
+        self.mine_part = QWidget()
+        column = QVBoxLayout(self.mine_part)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.addWidget(self.mine, 1)
+        row = QHBoxLayout()
+        row.addWidget(delete)
+        row.addStretch(1)
+        column.addLayout(row)
+        self._templates = []
+        self.confirm = lambda text: QMessageBox.question(self, "Delete template", text) == QMessageBox.StandardButton.Yes       # tests replace these
+        self.trash = lambda path: QFile.moveToTrash(str(path))
         self.custom_path, self._custom_crs, self._custom_problem, self._last_kind = None, None, "", EMPTY
         self.file_label = QLabel()
         self.file_label.setWordWrap(True)
@@ -135,6 +156,7 @@ class NewProjectDialog(QDialog):
         self._top_form = form
         column.addLayout(form)
         column.addWidget(self.places_part, 1)
+        column.addWidget(self.mine_part, 1)
         column.addWidget(self.map_part)
         column.addStretch(0)
         column.addWidget(self.problem)
@@ -150,6 +172,7 @@ class NewProjectDialog(QDialog):
         self.size.valueChanged.connect(self._update)
         self.sea.valueChanged.connect(self._update)
         self.edge.currentIndexChanged.connect(self._update)
+        self._fill_templates()
         self._kind_changed()
 
     def _make(self, parent, node):
@@ -201,9 +224,54 @@ class NewProjectDialog(QDialog):
             self.kind.setCurrentIndex(self._last_kind)                  # no file picked: back to what it was
             return
         self._last_kind = self.kind.currentIndex()
-        self._update()
+        self._template_picked(self.mine.currentRow())
         self.layout().activate()
-        self.resize(520, 640 if self.kind.currentIndex() == REGION else self.minimumSizeHint().height())
+        self.resize(520, 640 if self.kind.currentIndex() == REGION else 480 if self.kind.currentIndex() == MINE else self.minimumSizeHint().height())
+
+    # ---------------------------------------------------------------- templates of one's own
+    def _fill_templates(self):
+        self._templates = own_templates(self.shelf, "project")
+        self.mine.clear()
+        for t in self._templates:
+            item = QListWidgetItem(f"{t.name}" + (f": {t.about}" if t.about else "") + (f"  ({t.saved})" if t.saved else ""))
+            item.setToolTip(str(t.folder))
+            self.mine.addItem(item)
+        if self._templates:
+            self.mine.setCurrentRow(0)
+        self.kind.model().item(MINE).setEnabled(bool(self._templates))
+
+    @property
+    def template(self):
+        """The template of one's own the project is made from, or None."""
+        row = self.mine.currentRow()
+        return self._templates[row] if self.kind.currentIndex() == MINE and 0 <= row < len(self._templates) else None
+
+    def _template_picked(self, row):
+        if 0 <= row < len(self._templates) and self.kind.currentIndex() == MINE:     # its print size
+            t = self._templates[row]
+            try:
+                size = Graph.load(t.folder).settings("print")["size_mm"]
+            except (GraphError, KeyError, TypeError):
+                size = None
+            if size:
+                self.size.setValue(size)
+        self._update()
+
+    def pick_template(self, name):
+        """Start from one's own template of this name (tests)."""
+        self.kind.setCurrentIndex(MINE)
+        self.mine.setCurrentRow(next(k for k, t in enumerate(self._templates) if t.name == name))
+
+    def delete_template(self):
+        t = self.template
+        if t and self.confirm(f"Delete template {t.name}?\n{t.folder}"):
+            if not self.trash(t.folder):
+                self.problem.setText(f"Can't move {t.folder} to the Recycle Bin")
+                return
+            self._fill_templates()
+            if not self._templates:
+                self.kind.setCurrentIndex(EMPTY)
+            self._update()
 
     def choose_file(self):
         """Asks for the land polygons; True if a file was picked."""
@@ -348,14 +416,19 @@ class NewProjectDialog(QDialog):
         kind, states, sea, around, country = self.kind.currentIndex(), self.states, self.sea_mm, self.around, self.country
         self.sea.setEnabled(self._coastal() and not around)
         self.places_part.setVisible(kind == REGION)
-        self.map_part.setVisible(kind in (REGION, CUSTOM))
+        self.mine_part.setVisible(kind == MINE)
+        self.map_part.setVisible(kind in (REGION, CUSTOM, MINE))
         self._top_form.setRowVisible(self.file_part, kind == CUSTOM)
         for row in (self.edge, self.sea):
             self.form.setRowVisible(row, bool(states or country))
         word = "Country" if country else "State"
         self.edge.setItemText(0, f"{word} line" if states else "Border")
         self.edge.setItemText(1, f"{word} + surroundings")
-        if kind == CUSTOM:
+        if kind == MINE:
+            t = self.template
+            self._suggest(t.name if t else "")
+            self.about.setText(f"The graph as saved, with its own files; region changed in its Print Region node. {t.folder}" if t else "")
+        elif kind == CUSTOM:
             self.about.setText(self._custom_problem or
                                f"Copied into the project as the land source; its outline is the map's edge, every piece kept. "
                                f"Projection: {crs_label(parse_crs(self._custom_crs))} ({self._custom_crs}). Heights, land cover, lakes and rivers: "
@@ -385,6 +458,7 @@ class NewProjectDialog(QDialog):
             self.about.setText("Select a place. Recipes: " + "; ".join(f"{r.name} ({len(r.codes)})" if r.several or r.name == COUNTRIES else r.name for r in recipes())
                                + ". Grey = no recipe. US states: multiple selection.")
         problem = ("No place selected" if kind == REGION and not self.codes
+                   else "No template selected" if kind == MINE and not self.template
                    else self._custom_problem or ("No file selected" if not self.custom_path else "") if kind == CUSTOM else "")
         if not problem and self.name.text().strip():
             try:

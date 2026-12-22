@@ -1,6 +1,7 @@
 """The node editor: canvas, side panel, map, saving and undo, and real runs from the window (drawn off screen)."""
 import json
 import os
+import shutil
 import time
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")               # before Qt starts
@@ -315,6 +316,38 @@ def test_groups_in_the_editor(tab):
     while tab._undo:
         tab.undo()
     assert on_disk(tab).text == first
+
+
+def test_templates_of_ones_own(tab, window):
+    c, shelf = tab.canvas, window.projects_folder.parent / "Templates"
+    tab.group(["heights_data", "dem"])
+    window.ask_template = lambda kind, name: (name, "heights") if kind == "group" else ("Mine", "a map")
+    tab.save_group("group")
+    assert (shelf / "Group" / "graph.toml").is_file()
+    window.ask = lambda *a: False                                                      # a name that is taken: not replaced
+    tab.save_group("group")
+    window.ask = lambda *a: pytest.fail("unexpected question")
+    c.ask_add_here()
+    items = [c.adding.list.item(k).text().strip() for k in range(c.adding.list.count())]
+    assert items[-2:] == ["My Groups", "Group"]
+    c.adding.search.setText("Group")
+    c.adding.search.returnPressed.emit()
+    g = on_disk(tab)
+    assert g.groups == ["group", "group_2"] and g.members("group_2") == ["heights_data_2", "dem_2"] and c.picked == ["group_2"]
+    assert g.links("dem_2") == {"data": ["heights_data_2"]}
+    tab.undo()
+    assert on_disk(tab).groups == ["group"]
+
+    window.template_action.trigger()                                                   # File > Save as template...
+    d = NewProjectDialog(window.projects_folder)
+    d.pick_template("Mine")
+    assert d.template.about == "a map" and d.size.value() == 200 and d.name.text() == "Mine" and d.ok.isEnabled()
+    window.new_project("Copy", print_mm=250, template=d.template)
+    assert not window.errors and window.project.name == "Copy" and tab.graph.ids == g.ids[:6]
+    assert on_disk(tab).settings("print")["size_mm"] == 250 and on_disk(tab).groups == ["group"]
+    d.confirm, d.trash = (lambda text: True), (lambda path: shutil.rmtree(path) or True)
+    d.delete_template()
+    assert not (shelf / "Mine").exists() and d.kind.currentIndex() == 0 and not d.kind.model().item(3).isEnabled()
 
 
 def test_moving_onto_the_grid(tab):

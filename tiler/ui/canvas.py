@@ -1,6 +1,7 @@
 """The canvas of the Graph tab: the nodes of a graph as boxes, their links as noodles. It draws a Graph and says what the user wants (move, connect,
 add, remove, ...); it never changes the graph itself, and what may be connected is the Graph's business (Graph.refusal)."""
 import time
+from types import SimpleNamespace
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor, QFont, QFontMetricsF, QPainter, QPainterPath, QPainterPathStroker, QPalette, QPen, QRadialGradient
@@ -25,6 +26,7 @@ GROUPS = {"Map": ("Map", "#d9a441"), "Data Sources": ("Data source", "#45b8b0"),
           "Terrain": ("Terrain", "#c98a5e"), "Tiles": ("Tiles", "#58b4d8")}
 TINT = 0.28                                            # how much of the group's colour is in the head
 GROUP_TINT = "#9aa4b0"                                 # of a group of nodes, collapsed or open
+MY_GROUPS, TEMPLATE = "My Groups", "template:"         # the Add menu's section of one's own group templates; their "type": TEMPLATE + folder
 FRAME_HEAD, FRAME_PAD = 28.0, 16.0                     # of an open group: its head, and room around its nodes
 STATES = {"current": "#2e9e4f", "outdated": "#e0a100", "new": "#e0a100", "waiting": "#e0a100", "queued": "#e0a100", "problem": "#d03a3a", "running": "#2f7fd6"}
 DARK = {"back": "#26282c", "dots": "#3a3e44", "box": "#34373c", "head": "#3f434a", "foot": "#2a2d31", "edge": "#15171a", "text": "#e6e6e6", "dim": "#a0a4aa",
@@ -354,12 +356,13 @@ class AddMenu(QFrame):
     """The node types, by group, with a search field; Enter takes the first or the one picked."""
     chosen = Signal(str)
 
-    def __init__(self, parent, fits=None):
-        """fits: only these types; None = all."""
+    def __init__(self, parent, fits=None, groups=()):
+        """fits: only these types; None = all. groups: group templates of one's own [(name, about, folder)], at the end under My Groups."""
         super().__init__(parent, Qt.WindowType.Popup)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setFrameShape(QFrame.Shape.StyledPanel)
         self.types = [(t, cls) for t, cls in REGISTRY.items() if cls.menu and (fits is None or t in fits)]
+        self.groups = list(groups) if fits is None else []
         self.search = QLineEdit(placeholderText="Search nodes")
         self.list = QListWidget()
         self.list.setMinimumHeight(230)
@@ -379,8 +382,10 @@ class AddMenu(QFrame):
     def _fill(self):
         text = self.search.text().strip().lower()
         self.list.clear()
-        for menu in MENUS:
-            hits = [(t, cls) for t, cls in self.types if cls.menu == menu and text in f"{cls.label} {cls.about}".lower()]
+        mine = [(TEMPLATE + folder, SimpleNamespace(label=name, about=about or "Group template")) for name, about, folder in self.groups]
+        for menu in (*MENUS, MY_GROUPS):
+            hits = [(t, cls) for t, cls in (mine if menu == MY_GROUPS else self.types)
+                    if (menu == MY_GROUPS or cls.menu == menu) and text in f"{cls.label} {cls.about}".lower()]
             if not hits:
                 continue
             title = QListWidgetItem(menu)
@@ -441,6 +446,7 @@ class Canvas(QGraphicsView):
         self._doing, self._from, self._start = None, None, QPointF()       # move, pan, band, noodle
         self._noodle, self._pulled, self._off, self._places = None, None, None, {}
         self.snap = True                                   # nodes go onto the grid
+        self.own_groups = lambda: []                       # group templates of one's own for the Add menu [(name, about, folder)]; set by the tab
         self._band, self._toggle, self._at = None, None, None              # the node pressed on with Ctrl; where nodes on the move are, None = not moved yet
         self.bubble = QLabel(self)
         self.bubble.setStyleSheet("background: #5a2626; color: #ffffff; border: 1px solid #d03a3a; border-radius: 4px; padding: 4px 8px;")
@@ -962,7 +968,7 @@ class Canvas(QGraphicsView):
 
     def ask_add(self, place, at, fits=None, end=None):
         """The Add menu at a place on screen; the node goes to `at` on the canvas, connected to `end` if there is one."""
-        self.adding = menu = AddMenu(self, fits)
+        self.adding = menu = AddMenu(self, fits, self.own_groups() if fits is None else ())
         corner = QPointF(at.x() - (WIDTH if end and not end[2] else 0), at.y() - HEAD / 2)
         corner = on_grid(corner) if self.snap else corner
         menu.chosen.connect(lambda kind: self.add.emit(kind, (corner.x(), corner.y()), end))

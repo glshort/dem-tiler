@@ -13,8 +13,9 @@ from PySide6.QtWidgets import (QCheckBox, QFrame, QHBoxLayout, QLabel, QMenu, QP
 
 from tiler.core.graph import FILE, Graph, GraphError, split
 from tiler.core.take_in import take_in
+from tiler.core.templates import insert_group, own_templates, save_template, templates_in
 from tiler.ui.by_hand import DownloadsWatch
-from tiler.ui.canvas import PACE, Canvas, fitting
+from tiler.ui.canvas import PACE, TEMPLATE, Canvas, fitting
 from tiler.ui.node_map import NodeMap, Picture
 from tiler.ui.node_panel import GroupPanel, NodePanel
 from tiler.ui.open_file import open_file
@@ -128,6 +129,7 @@ class GraphTab(QWidget):
         c.menu.connect(self._node_menu)
         c.toggle.connect(self.toggle_group)
         c.group_.connect(self.group)
+        c.own_groups = self._own_groups
         self._show_running()
 
     # ---------------------------------------------------------------- project
@@ -236,7 +238,9 @@ class GraphTab(QWidget):
         self.canvas.ask_add(button.mapToGlobal(button.rect().bottomLeft()), middle)
 
     def add(self, kind, at, end=None):
-        """A new node; end: (node, socket, is it an output) it is connected to."""
+        """A new node; end: (node, socket, is it an output) it is connected to. kind "template:<folder>": a group template of one's own."""
+        if kind.startswith(TEMPLATE):
+            return self._insert_group(kind.removeprefix(TEMPLATE), at)
         made = []
         box = self.canvas.nodes.get(end[0]) if end else None
         if end and end[0] in self.graph.groups and end[2]:          # out of a collapsed group: out of the node inside it
@@ -356,7 +360,43 @@ class GraphTab(QWidget):
         menu.popup(place)
 
     def save_group(self, group_id):
-        """Filled in with the templates of one's own."""
+        self.save_as_template(group_id)
+
+    @property
+    def templates_folder(self):
+        return templates_in(self.window_.projects_folder)
+
+    def save_as_template(self, group_id=None):
+        """The project, or a group of it, as a template of one's own; asks its name (one that is taken: replace?)."""
+        if not self.graph:
+            return
+        kind = "group" if group_id else "project"
+        answer = self.window_.ask_template(kind, self.graph.group_label(group_id) if group_id else self.graph.folder.name)
+        if not answer:
+            return
+        name, about = answer
+        folder, replace = self.templates_folder, False
+        if any(t.folder.name.casefold() == name.casefold() for t in own_templates(folder)):
+            if not self.window_.ask(f"Template {name} exists.", "Replace it?", "Replace"):
+                return
+            replace = True
+        try:
+            save_template(self.graph, folder, name, about, group_id, replace)
+        except GraphError as e:
+            self.window_.error("Can't save template", capital(str(e)))
+            return
+        self._say(f"Saved as template: {name} ({folder / name}).\n")
+
+    def _own_groups(self):
+        """The group templates of one's own, for the Add menu: [(name, about, folder)]."""
+        return [(t.name, t.about, str(t.folder)) for t in own_templates(self.templates_folder, "group")]
+
+    def _insert_group(self, folder, at):
+        made = []
+        template = next((t for t in own_templates(self.templates_folder, "group") if str(t.folder) == folder), None)
+        if template and self.change(lambda g: made.append(insert_group(g, template, at))):
+            self.canvas.pick(made)
+            self.canvas.setFocus()
 
     # ---------------------------------------------------------------- what is on screen
     @property
