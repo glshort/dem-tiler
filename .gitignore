@@ -225,8 +225,9 @@ __marimo__/
 # The source data of all projects, as downloaded
 /sources/
 
-# Projects are the user's own and normally lie elsewhere (App settings)
+# Projects and templates are the user's own and normally lie elsewhere (App settings)
 /projects/
+/templates/
 *.gpkg
 *.gpkg-shm
 *.gpkg-wal
