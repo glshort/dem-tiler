@@ -16,6 +16,8 @@
     land = [200, 0]
 
 The runner is in runner.py, the node types in nodes/."""
+import copy
+import functools
 import json
 import os
 import re
@@ -51,11 +53,24 @@ def split(link):
     return node, socket or None
 
 
+def remembered(ask):
+    """A method of Graph whose answer only depends on the nodes in the file: worked out once, then kept until the next change (Graph._forget). Its
+    answers are shared: not to be changed by who gets them."""
+    @functools.wraps(ask)
+    def answer(self, *args):
+        key = (ask.__name__, *args)
+        if key not in self._known:
+            self._known[key] = ask(self, *args)
+        return self._known[key]
+    return answer
+
+
 class Graph:
     def __init__(self, folder, text=f"format = {FORMAT}\n"):
         self.folder = Path(folder).resolve()
         self.interim = self.folder / "interim"
         self.saved = text
+        self._known = {}                                    # see remembered(); whatever changes a node in self.doc calls _forget()
         try:
             self.doc = tomlkit.parse(text)
         except TOMLKitError as e:
@@ -108,26 +123,38 @@ class Graph:
         self.saved = text
 
     # ---------------------------------------------------------------- looking
+    def _forget(self):
+        self._known = {}
+
     @property
     def ids(self):
-        return list(self.doc.get("nodes", {}))
+        return list(self._ids())
+
+    @remembered
+    def _ids(self):
+        return tuple(self.doc.get("nodes", {}))
 
     def raw(self, node_id):
         """A node as in the file, in plain Python values."""
+        return copy.deepcopy(self._raw(node_id))
+
+    @remembered
+    def _raw(self, node_id):
         node = self.doc["nodes"][node_id]
         return node.unwrap() if hasattr(node, "unwrap") else dict(node)
 
+    @remembered
     def kind(self, node_id):
         """The node's type (an instance of its class); None if this version doesn't know it."""
-        cls = REGISTRY.get(self.raw(node_id).get("type")) if node_id in self.ids else None
+        cls = REGISTRY.get(self._raw(node_id).get("type")) if node_id in self._ids() else None
         return cls and cls().set_up(self.raw(node_id))
 
     def label(self, node_id):
         kind = self.kind(node_id)
-        return str(self.raw(node_id).get("label") or (kind.label if kind else self.raw(node_id).get("type") or node_id))
+        return str(self._raw(node_id).get("label") or (kind.label if kind else self._raw(node_id).get("type") or node_id))
 
     def muted(self, node_id):
-        return self.raw(node_id).get("muted") is True
+        return self._raw(node_id).get("muted") is True
 
     def settings(self, node_id):
         """{key: value} of all its settings, defaults filled in."""
@@ -141,7 +168,7 @@ class Graph:
 
     def links(self, node_id):
         """{input: [links]} as written; what can't be a link is left out here and named by problems()."""
-        inputs = self.raw(node_id).get("inputs")
+        inputs = self._raw(node_id).get("inputs")
         if not isinstance(inputs, dict):
             return {}
         return {name: [x for x in (v if isinstance(v, list) else [v]) if isinstance(x, str)] for name, v in inputs.items()}
@@ -151,6 +178,7 @@ class Graph:
         node_id, socket = split(link)
         return next((o for o in self.outputs(node_id, seen) if socket in (None, o.name)), None)
 
+    @remembered
     def outputs(self, node_id, seen=()):
         """A node's outputs; one of type SAME gets the type of what comes into its first input: a filter gives a layer for a layer, else a mask."""
         kind = self.kind(node_id)
@@ -323,6 +351,10 @@ class Graph:
 
     def frames(self):
         """The nodes that make a frame; a graph needs exactly one."""
+        return list(self._frames())
+
+    @remembered
+    def _frames(self):
         return [i for i in self.ids if not self.muted(i) and (k := self.kind(i)) and any(o.type == "frame" for o in k.outputs)]
 
     def sizer(self):
@@ -341,6 +373,10 @@ class Graph:
 
     def deps(self, node_id, muting=True):
         """The nodes whose results it reads, the frame's included. muting=False: as wired, whatever is muted."""
+        return list(self._deps(node_id, muting))
+
+    @remembered
+    def _deps(self, node_id, muting):
         kind = self.kind(node_id)
         if not kind:
             return []
@@ -357,6 +393,10 @@ class Graph:
 
     def before(self, node_id, muting=True):
         """All nodes its result depends on, directly or not. In a loop it is one of them itself."""
+        return set(self._before(node_id, muting))
+
+    @remembered
+    def _before(self, node_id, muting):
         found, look = set(), self.deps(node_id, muting)
         while look:
             i = look.pop()
@@ -533,6 +573,7 @@ class Graph:
         table["type"] = kind
         table.add(tomlkit.nl())
         self.doc["nodes"][node_id] = table
+        self._forget()
         for key, value in values.items():
             self.set(node_id, key, value)
         if at is not None:
@@ -549,6 +590,7 @@ class Graph:
                 if other != node_id and left != links:
                     self._write_links(other, name, left)
         del self.doc["nodes"][node_id]
+        self._forget()
         if node_id in self.doc.get("swapped", {}):
             del self.doc["swapped"][node_id]
         if node_id in self.doc.get("view", {}):
@@ -614,14 +656,14 @@ class Graph:
         """One of the notes of its type (Node.notes); "" = none."""
         self._write(self.doc["nodes"][node_id], key, value, "")
 
-    @staticmethod
-    def _write(node, key, value, default):
+    def _write(self, node, key, value, default):
         if value == default:
             node.pop(key, None)
         elif key in node:
             node[key] = value
         else:
             insert_key(node, key, value)
+        self._forget()
 
     def swaps(self, node_id):
         """The node types this one can be replaced with (swap)."""
@@ -652,6 +694,7 @@ class Graph:
         node["type"] = kind
         for key, value in kept.pop(kind, {}).items():
             insert_key(node, key, value)
+        self._forget()
         suited = []
         for other in self.ids:
             k = self.kind(other)
@@ -697,6 +740,7 @@ class Graph:
             node["inputs"] = table
         else:
             insert_key(node, "inputs", table)
+        self._forget()
 
 
 def _rename_inputs(node):

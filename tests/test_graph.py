@@ -627,3 +627,33 @@ def test_refusal_says_why_and_changes_nothing(tmp_path):
     assert g.refusal("region", "land_mask", "outline") == ""
     assert "outline is needed" in g.refusal("print", "land_mask", "outline")
     assert g.refusal("dem", "border", "outline") and g.text == before
+
+
+def test_what_a_graph_remembers_is_never_stale(tmp_path):
+    """Its answers are kept until the next change: after each one they are those of the same file read anew."""
+    g = basics(tmp_path, 200)
+
+    def answers(g):
+        return {i: (g.raw(i), type(g.kind(i)), g.kind(i).outputs, g.label(i), g.settings(i), g.links(i), g.outputs(i), g.deps(i), g.deps(i, muting=False), g.before(i),
+                    g.problems(i)) for i in g.ids}, g.order(), g.frames(), g.sizer()
+
+    def check():
+        assert answers(g) == answers(Graph(tmp_path, g.text))
+    check()
+    land = next(i for i in g.ids if g.raw(i)["type"] == "land_mask")
+    border = g.frames()[0]
+    name, (link, *_) = next(iter(g.links(land).items()))
+    made = []
+    for act in (lambda: g.set(land, "label", "Mine"), lambda: g.set(land, "muted", True), lambda: g.set(land, "muted", False),
+                lambda: g.disconnect(link, land, name), lambda: g.connect(link, land, name),
+                lambda: made.append(g.add("file")), lambda: g.set(made[0], "kind", "heights"), lambda: g.set(made[0], "kind", "mask"),
+                lambda: made.append(g.add("grow")), lambda: g.connect(land, made[1], g.kind(made[1]).inputs[0].name),
+                lambda: g.swap(border, "frame_picker"), lambda: g.swap(border, "border"),
+                lambda: g.note(land, "classes_from", "x"), lambda: g.note(land, "classes_from", ""),
+                lambda: g.remove(land), lambda: g.remove(border)):
+        act()
+        check()
+    g.raw("region")["type"] = "other"                                                  # a copy: changing it changes nothing
+    g.ids.clear()
+    g.deps(made[1]).append("x")
+    check()
