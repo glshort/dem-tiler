@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import geopandas as gpd
 import numpy as np
+import pyogrio
 import shapely
 from shapely.geometry import Polygon
 
@@ -121,9 +122,27 @@ def add_extra(water, extra, cell, min_area=0.0, detail=0.0):
     return polys_only(shapely.union_all([water, *added])), added
 
 
+def big_rivers(path, layer, where, catchment):
+    """The filter `where` (or None) plus that on the catchment: (attribute, km2), None = no limit. Lines without that attribute are all kept."""
+    if not catchment:
+        return where
+    field, km2 = catchment
+    name = next((f for f in pyogrio.read_info(path, layer=layer)["fields"] if f.lower() == field.lower()), None)
+    if name is None:
+        warn(f"River lines: {file_names([path])} has no attribute {field or '(Catchment field is empty)'}: Min. catchment not applied")
+        return where
+    big = f'"{name}" >= {km2!r}'
+    return f"({where}) AND {big}" if where else big
+
+
 def river_lines(C, rivers, land, border, min_length):
-    """The lines of `rivers` (files, layer, where) on land that belong to something at least min_length m long, and how many lines there were."""
-    lines = np.concatenate([read_lines(open_path(C, p), C["CRS"], rivers.layer, rivers.where, touching=border) for p in rivers.files])
+    """The lines of `rivers` (files, layer, where, catchment) on land that belong to something at least min_length m long, and how many lines there were."""
+    found = []
+    for p in rivers.files:
+        path = open_path(C, p)
+        for layer in rivers.layer if isinstance(rivers.layer, list) else [rivers.layer]:
+            found.append(read_lines(path, C["CRS"], layer, big_rivers(path, layer, rivers.where, rivers.catchment), touching=border))
+    lines = np.concatenate(found)
     n = len(lines)
     # a river comes in many pieces, from one confluence to the next: what counts is the length of everything that hangs together
     group = connected(lines)
@@ -138,7 +157,7 @@ def river_lines(C, rivers, land, border, min_length):
 
 def make(C, polygons, rivers, masks, border, cell, s, hints, edit=None):
     """Lake and river polygons -> the big ones, joined up, small pieces and islands dropped, widened so they show on the print.
-    polygons: as from polygons_in; rivers: lines (files, layer, where); either can have no files. cell: that the extra raster is traced on. s: the
+    polygons: as from polygons_in; rivers: lines (files, layer, where, catchment); either can have no files. cell: that the extra raster is traced on. s: the
     sizes on the ground and join_by; hints: what to check when there are no polygons, no lines, too many lines; edit: as in unmapped.make."""
     crs, extra = C["CRS"], polygons.extra
     water, features, lines, n_lines = Polygon(), 0, [], 0
@@ -273,6 +292,11 @@ class SurfaceWater(Node):
         s = ctx.s
         return SimpleNamespace(files=[ctx.path(f) for f in as_list(s.rivers)], layer=s.rivers_layer or None, where=s.rivers_where or None)
 
+    def _catchment(self, ctx):
+        """(attribute, km2) of the smallest river drawn from lines, None = no limit."""
+        s = ctx.s
+        return (s.rivers_catchment_field, catchment_km2(s.rivers_catchment_mm2, ctx.frame.scale)) if s.rivers and s.rivers_catchment_mm2 else None
+
     def sources(self, ctx):
         polygons = self._polygons(ctx)
         return polygons.files + self._rivers(ctx).files + (polygons.extra["paths"] if polygons.extra else [])
@@ -282,14 +306,18 @@ class SurfaceWater(Node):
         return (super().uses(ctx) if "data" in ctx.inputs else []) + ([("rivers drawn as lines", None, lines)] if lines else [])
 
     def params(self, ctx):
-        return {"ground": self.ground(ctx), "extra": EXTRA_VERSION if self._polygons(ctx).extra else None}
+        catchment = self._catchment(ctx)
+        return {"ground": self.ground(ctx), "extra": EXTRA_VERSION if self._polygons(ctx).extra else None, **({"catchment": catchment} if catchment else {})}
 
     def run(self, ctx):
         s, polygons, rivers = self.sized(ctx), self._polygons(ctx), self._rivers(ctx)
         info(f"Surface water from {file_names(polygons.files + rivers.files)}")
         info(self.size_note(ctx))
+        rivers.catchment = self._catchment(ctx)
+        if rivers.catchment:
+            info(f"  river lines: catchment of {rivers.catchment[1]:g} km2 and up ({rivers.catchment[0]})")
         made = make(ctx.C, polygons, rivers, ctx.inputs["extents"], ctx.frame.shape, ctx.frame.mask_cell, s,
-                    ("the water data and Min. source polygon", "River lines, Line filter and Min. line length", "Line filter"))
+                    ("the water data and Min. source polygon", "River lines, Min. catchment, Line filter and Min. line length", "Min. catchment or Line filter"))
         ctx.write_polygons("surface_water.gpkg", made.final)
         ctx.write_debug("debug.gpkg", debug_layers(made, ctx.crs))
         tell(made, s)

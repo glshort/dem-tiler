@@ -385,6 +385,36 @@ def test_several_water_files(tmp_path):
     assert run("tiler.core.graph", tmp_path, "--to", "water").startswith("0 of")
 
 
+def test_small_rivers_are_left_out(tmp_path):
+    """Rivers as lines: only those with the catchment that Min. catchment asks for at this scale, on top of the filter; lines without the attribute all stay."""
+    from tiler.core.nodes.water import catchment_km2
+    g = water_graph(tmp_path, rivers="rivers.gpkg", rivers_where="ok = 1 OR ok = 2", lines_width_mm=0.4)
+    g.remove("lakes")
+    g.save()
+    run("tiler.core.graph", tmp_path, "--to", "land")
+    least = catchment_km2(us_states.RIVER_MM2, g.ctx("water").frame.scale)
+    lines = gpd.GeoDataFrame({"UPLAND_SKM": [least, least * 0.9, least * 2, least * 0.4], "ok": [1, 1, 3, 2]}, crs=CRS, geometry=[
+        shapely.LineString([(CENTRE[0] - 3000, CENTRE[1] + d), (CENTRE[0] + 3000, CENTRE[1] + d)]) for d in (-4000, -1500, 1500, 4000)])
+    lines.to_file(tmp_path / "rivers.gpkg")
+
+    def drawn():
+        out = run("tiler.core.graph", tmp_path, "--to", "water")
+        water = read(tmp_path, "water", "surface_water.gpkg").union_all()
+        return [water.intersects(line) for line in lines.geometry], out
+    assert drawn()[0] == [True, False, False, False]
+    g.set("water", "rivers_catchment_mm2", us_states.RIVER_MM2 / 2)
+    g.save()
+    assert drawn()[0] == [True, True, False, False]
+    g.set("water", "rivers_catchment_mm2", 0)
+    g.save()
+    assert drawn()[0] == [True, True, False, True]
+    g.set("water", "rivers_catchment_mm2", us_states.RIVER_MM2)
+    g.set("water", "rivers_catchment_field", "AREA")
+    g.save()
+    seen, out = drawn()
+    assert seen == [True, True, False, True] and "has no attribute AREA" in out, out
+
+
 def test_several_files_of_rivers_as_lines(tmp_path):
     """Rivers drawn as lines spread over two files give what one file gives."""
     g = water_graph(tmp_path, rivers="rivers.gpkg", lines_width_mm=0.4)
