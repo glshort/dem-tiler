@@ -19,7 +19,6 @@ NAME = "Countries"                 # REGION_TEMPLATE of its projects
 GISCO = "outlines/gisco_countries/CNTR_RG_01M_2024_4326.gpkg"
 GISCO_BYTES = 23_912_448           # as listed 2026-09-25
 SOURCE_SCALE = 1_000_000           # the outlines' own scale
-STAGES = ("all_veg", "forest", "water")
 
 HEAD = """# Sources: {name}
 
@@ -83,18 +82,6 @@ def own_ids(code):
 def others_where(code):
     ids = ", ".join(f"'{i}'" for i in own_ids(code))
     return f"CNTR_ID NOT IN ({ids})"
-
-
-def neighbours(project=None):
-    """The land around the country, for the unmapped stage: the other countries of the same file. [] if the project's country isn't known."""
-    code = country_of(project) if project is not None else None
-    return [(GISCO, others_where(code), None)] if code else []
-
-
-def country_of(project):
-    """The country a project of this recipe is for (REGION_CODE), or None."""
-    code = project.get("REGION_CODE", "", "prep") or ""
-    return code if code in data() else None
 
 
 def sources_list(name, code):

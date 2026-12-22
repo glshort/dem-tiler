@@ -10,11 +10,10 @@ from PySide6.QtWidgets import (QFileDialog, QFormLayout, QGroupBox, QHBoxLayout,
 
 from tiler.core import accounts, fetch
 from tiler.core.sources import home_folder, projects_in, shared_folder
-from tiler.ui.stages import STAGES
 
 FOLDER_KEY = "storage_folder"
 DOWNLOADS_KEY, DOWNLOADS_MOST = "downloads_at_once", 10             # more would be rude to the servers
-STAGES_KEY, STAGES_AT_ONCE = "stages_at_once", 3                    # the biggest stages take several GB of memory each
+STAGES_KEY, STAGES_AT_ONCE, STAGES_MOST = "stages_at_once", 3, 16    # nodes side by side: the biggest take several GB of memory each
 USE_KEY = "login_use_"                                              # + the account's key: "token" (at first) or "login"
 TILES_KEY, TILES_AT_ONCE = "tiles_at_once", 3                      # since a69bd21 all of Alaska builds with 6 in 32 GB (at most 5.6 GB together); an Iowa preview takes about 4 GB
 
@@ -220,8 +219,8 @@ class AppTab(QWidget):
         about = QLabel("Existing files are not moved. Projects elsewhere: File > Open folder.")
         about.setWordWrap(True)
 
-        self.downloads = self._number(DOWNLOADS_KEY, fetch.AT_ONCE, DOWNLOADS_MOST, "Per stage. Applies from the next stage started.")
-        self.stages = self._number(STAGES_KEY, STAGES_AT_ONCE, len(STAGES), "Lower if memory runs out.")
+        self.downloads = self._number(DOWNLOADS_KEY, fetch.AT_ONCE, DOWNLOADS_MOST, "Per node. Applies from the next node started.")
+        self.stages = self._number(STAGES_KEY, STAGES_AT_ONCE, STAGES_MOST, "Lower if memory runs out.")
         self.tiles = self._number(TILES_KEY, TILES_AT_ONCE, max(16, os.cpu_count() or 1), "Tile builds and preview renders. Big tiles: up to 20 GB each "
                                   "(Alaska-size map), previews up to 4 GB. Lower if memory runs out.\nApplies from the next build started.")
 
@@ -230,7 +229,7 @@ class AppTab(QWidget):
         form.addRow("Storage folder", line)
         form.addRow("", self.places)
         form.addRow("", about)
-        for label, field in (("Parallel downloads", self.downloads), ("Parallel prep stages", self.stages),
+        for label, field in (("Parallel downloads", self.downloads), ("Parallel nodes", self.stages),
                              ("Parallel tiles / previews", self.tiles)):
             line = QHBoxLayout()                                    # else the field is as wide as the window
             line.addWidget(field)

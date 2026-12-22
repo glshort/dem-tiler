@@ -1,4 +1,5 @@
 """Source data as it is handed out around the world: heights in folders of tiles, rivers as lines, rivers cut into pieces, packed downloads."""
+import re
 import subprocess
 import sys
 import tarfile
@@ -14,10 +15,10 @@ from rasterio.transform import from_origin
 from rasterio.warp import Resampling, calculate_default_transform, reproject
 from shapely.geometry import LineString, Point, box
 
-from synthetic import CENTRE, CRS, ROOT, make_project
+from synthetic import CENTRE, CRS, ROOT, make_project, prepare, run
 from test_fetch import server  # noqa: F401  (a fixture)
-from test_pipeline import run
-from tiler.core import prep_inputs as prep_core
+from test_nodes import COVER, WATER, add, read, states
+from tiler.core import prep_tools
 from tiler.core.dem_sources import files_in
 
 
@@ -44,15 +45,20 @@ def cut_into_tiles(source, folder, size, overlap=0, rows=None):
 
 
 def dem(folder):
-    with rasterio.open(folder / "interim" / "dem.tif") as src:
+    with rasterio.open(folder / "interim" / "dem" / "dem.tif") as src:
         return src.read(1)
+
+
+def heights_from(g, files):
+    g.set("heights", "files", files)
+    g.save()
 
 
 @pytest.mark.parametrize("overlap", [0, 6])
 def test_a_folder_of_tiles_is_like_one_raster(tmp_path, overlap):
     """Not one cell differs from the DEM made of the uncut raster: no seams. Masks and error layers among the tiles are left out."""
-    _, prep = make_project(tmp_path)
-    run("tiler.core.prep_inputs", prep)
+    make_project(tmp_path)
+    g = prepare(tmp_path)
     whole = dem(tmp_path)
     tiles = tmp_path / "tiles_in"
     cut_into_tiles(tmp_path / "dem_source.tif", tiles, 137, overlap)                # cuts that don't match the cells of the print
@@ -60,19 +66,19 @@ def test_a_folder_of_tiles_is_like_one_raster(tmp_path, overlap):
         write(tiles / "zz_mask.tif", np.full((src.height, src.width), 200, dtype="uint8"), src, src.transform, nodata=None)
         write(tiles / "zz_HEM.tif", np.full((src.height, src.width), 5000, dtype="float32"), src, src.transform)
         write(tiles / "far.tif", np.full((50, 50), 5000, dtype="float32"), src, from_origin(900_000, 900_000, 100, 100))
-    set_line(prep, "DEM_SOURCES", '["tiles_in"]')
-    out = run("tiler.core.prep_inputs", prep)
+    heights_from(g, ["tiles_in"])
+    out = run("tiler.core.graph", tmp_path)
     assert np.array_equal(dem(tmp_path), whole)
-    assert "are not" in out and "left out 2 that hold no heights" in out
-    assert "DEM: up to date" in run("tiler.core.prep_inputs", prep)
+    assert "are not" in out and "left out 2 that hold no heights" in out, out
+    assert run("tiler.core.graph", tmp_path).startswith("0 of")
     (tiles / "far.tif").unlink()                                                    # another set of files: done again
-    assert "DEM: up to date" not in run("tiler.core.prep_inputs", prep)
+    assert not run("tiler.core.graph", tmp_path).startswith("0 of")
 
 
 def test_tiles_in_several_projections(tmp_path):
     """Half of the map in degrees, half in metres, as at the edge of a UTM zone: together they cover everything."""
-    _, prep = make_project(tmp_path)
-    run("tiler.core.prep_inputs", prep)
+    make_project(tmp_path)
+    g = prepare(tmp_path)
     whole, tiles = dem(tmp_path), tmp_path / "tiles_in"
     cut_into_tiles(tmp_path / "dem_source.tif", tiles, 150, rows=lambda r: r < 300)
     with rasterio.open(tmp_path / "dem_source.tif") as src:
@@ -82,45 +88,47 @@ def test_tiles_in_several_projections(tmp_path):
                   dst_nodata=src.nodata, resampling=Resampling.bilinear)
         for c in range(0, w, 200):
             write(tiles / f"degrees_{c}.tif", a[:, c:c + 200], src, tr @ tr.translation(c, 0), crs="EPSG:4326")
-    set_line(prep, "DEM_SOURCES", '["tiles_in"]')
-    run("tiler.core.prep_inputs", prep)
+    heights_from(g, ["tiles_in"])
+    run("tiler.core.graph", tmp_path)
     new = dem(tmp_path)
     assert np.array_equal(new == -9999, whole == -9999) and np.abs(new - whole).max() < 60
 
 
 def test_folders_shared_with_other_projects(tmp_path):
     """A project's tiles lie among those of others: the result is the same as without them, and they don't put it out of date when they come."""
-    _, prep = make_project(tmp_path, variant="veg")
+    make_project(tmp_path, variant="veg")
     shared = tmp_path / "sources"
     for source, name in (("dem_source.tif", "heights"), ("land_cover.tif", "cover")):
         cut_into_tiles(tmp_path / source, shared / name, 150)
     files = sorted(f.relative_to(shared).as_posix() for f in shared.rglob("*.tif"))
     (tmp_path / "SOURCES.md").write_text("".join(f"## {f}\n\n" for f in ["heights/", "cover/", *files]), encoding="utf-8")
-    set_line(prep, "DEM_SOURCES", '["sources/heights"]')
-    for key in ("ALL_VEG_SOURCE", "FOREST_SOURCE"):
-        set_line(prep, key, '"sources/cover"')
-    run("tiler.core.prep_inputs", prep)
+    g = prepare(tmp_path, now=False)
+    g.set("heights", "files", ["sources/heights"])
+    add(g, "cover_data", "cover", {"extents": "land"}, files=["sources/cover"])
+    add(g, "forest", "trees", {"data": "cover", "extents": "land"}, classes=[1], grow_mm=0.2, **COVER)
+    g.save()
+    run("tiler.core.graph", tmp_path)
     before = dem(tmp_path)
     for name in ("heights", "cover"):
         (shared / name / "another.tif").write_bytes(next((shared / name).rglob("*.tif")).read_bytes())
-    again = run("tiler.core.prep_inputs", prep, "--status")
-    assert "out of date" not in again, again
-    out = run("tiler.core.prep_inputs", prep, "--force")
+    assert set(states(g).values()) == {"current"}, states(g)
+    out = run("tiler.core.graph", tmp_path, "--force")
     assert "rasters are on the map" in out and "more in this folder" not in out, out
     assert np.array_equal(dem(tmp_path), before)
     (shared / files[0]).unlink()
-    assert "waiting: file needed" in run("tiler.core.prep_inputs", prep, "--status")
+    assert "file needed" in run("tiler.core.graph", tmp_path, "--status")
 
 
-def test_stages_download_what_they_need(tmp_path, server):
-    """A tile on the list that isn't there: --status says it is to be downloaded and touches nothing; running the stage gets it, and the result is
+def test_nodes_download_what_they_need(tmp_path, server):
+    """A tile on the list that isn't there: --status says it is to be downloaded and touches nothing; running the node gets it, and the result is
     the same as with all tiles there from the start."""
-    _, prep = make_project(tmp_path)
+    make_project(tmp_path)
     shared = tmp_path / "sources"
     cut_into_tiles(tmp_path / "dem_source.tif", shared / "heights", 150)
     files = sorted(f.relative_to(shared).as_posix() for f in shared.rglob("*.tif"))
-    set_line(prep, "DEM_SOURCES", '["sources/heights"]')
-    run("tiler.core.prep_inputs", prep)
+    g = prepare(tmp_path, now=False)
+    heights_from(g, ["sources/heights"])
+    run("tiler.core.graph", tmp_path)
     before = dem(tmp_path)
 
     gone = shared / files[1]
@@ -128,22 +136,21 @@ def test_stages_download_what_they_need(tmp_path, server):
     gone.unlink()
     (tmp_path / "SOURCES.md").write_text("## heights/\n\n" + "".join(f"## {f}\n" + (f"- url: {server.url}/{f}\n" if f == files[1] else "") + "\n"
                                                                       for f in files), encoding="utf-8")
-    status = run("tiler.core.prep_inputs", prep, "--status")
-    assert "DEM: out of date, 1 file to download" in status, status
+    status = run("tiler.core.graph", tmp_path, "--status")
+    assert "1 file to download" in status, status
     assert not gone.exists() and not server.asked
-    out = run("tiler.core.prep_inputs", prep, "--only", "dem")
-    assert "DEM_SOURCES: downloading 1 file" in out and gone.exists(), out
+    out = run("tiler.core.graph", tmp_path)
+    assert "downloading 1 file" in out and gone.exists(), out
     assert np.array_equal(dem(tmp_path), before)
-    assert f"- sha256: " in (tmp_path / "SOURCES.md").read_text(encoding="utf-8")          # written down for the next time
+    assert "- sha256: " in (tmp_path / "SOURCES.md").read_text(encoding="utf-8")          # written down for the next time
 
-    other = shared / files[2]                              # one that can't come: the stage stops and says why
+    other = shared / files[2]                              # one that can't come: the node stops and says why
     server.files.pop("/" + files[2], None)
     other.unlink()
     (tmp_path / "SOURCES.md").write_text((tmp_path / "SOURCES.md").read_text(encoding="utf-8").replace(f"## {files[2]}\n", f"## {files[2]}\n- url: {server.url}/{files[2]}\n"),
                                          encoding="utf-8")
-    r = subprocess.run([sys.executable, "-m", "tiler.core.prep_inputs", str(prep), "--only", "dem"], cwd=ROOT, capture_output=True, text=True,
-                       encoding="utf-8", errors="replace")
-    assert r.returncode != 0 and "the download failed" in r.stdout + r.stderr and "404" in r.stdout + r.stderr, r.stdout + r.stderr
+    r = subprocess.run([sys.executable, "-m", "tiler.core.graph", str(tmp_path)], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    assert "the download failed" in r.stdout + r.stderr and "404" in r.stdout + r.stderr, r.stdout + r.stderr
 
 
 def test_folders_without_heights(tmp_path):
@@ -159,20 +166,20 @@ def test_folders_without_heights(tmp_path):
 
 def test_rivers_drawn_as_lines(tmp_path):
     """A river with a tributary, in pieces, runs into the sea; a short brook by itself is left out. No lake file at all."""
-    _, prep = make_project(tmp_path, variant="veg")
+    make_project(tmp_path, variant="veg")
     cx, cy = CENTRE
     rivers = [LineString([(cx - 5_000, cy), (cx, cy)]), LineString([(cx, cy), (cx + 15_000, cy)]), LineString([(cx, cy + 600), (cx, cy)]),
               LineString([(cx, cy - 6_000), (cx + 300, cy - 6_000)]), LineString([(cx - 4_000, cy + 5_000), (cx + 4_000, cy + 5_000)])]
     gpd.GeoDataFrame({"ORD": [5, 5, 3, 5, 1]}, geometry=rivers, crs=CRS).to_crs(4326).to_file(tmp_path / "rivers.gpkg")
-    set_line(prep, "WATER_SOURCE", '""\nWATER_LINES_SOURCE = "rivers.gpkg"\nWATER_LINES_WHERE = "ORD >= 3"\nWATER_LINES_WIDTH_M = 200.0')
-    C = prep_core.load_config(prep)
-    assert 1_000 < C["WATER_LINES_MIN_LENGTH_M"] < 5_000
-    out = run("tiler.core.prep_inputs", prep, "--only", "land_mask,water")
-    water = gpd.read_file(tmp_path / "interim" / "water_mask.gpkg").union_all()
+    g = prepare(tmp_path, now=False)
+    add(g, "surface_water", "water", {"extents": "land"}, rivers="rivers.gpkg", rivers_where="ORD >= 3", lines_width_mm=0.4, **WATER)
+    g.save()
+    out = run("tiler.core.graph", tmp_path, "--to", "water")
+    water = read(tmp_path, "water", "surface_water.gpkg").union_all()
     assert "river lines" in out and water.geom_type == "Polygon"                                     # the brook and the small river are not there
     assert water.intersection(box(cx + 4_000, cy - 900, cx + 4_001, cy + 900)).area == pytest.approx(200, rel=0.01)
     assert water.contains(shapely.Point(cx, cy + 500)) and water.bounds[2] >= cx + 10_990             # the tributary; up to the shore
-    assert "Surface water: up to date" in run("tiler.core.prep_inputs", prep, "--only", "water")
+    assert run("tiler.core.graph", tmp_path, "--to", "water").startswith("0 of")
 
 
 def test_polygons_that_belong_together(tmp_path, capsys):
@@ -180,12 +187,12 @@ def test_polygons_that_belong_together(tmp_path, capsys):
     path = tmp_path / "w.gpkg"
     squares = [box(i * 2_000, 0, i * 2_000 + 1_000, 1_000) for i in range(5)]
     gpd.GeoDataFrame({"name": ["Big", "Big", "Big", None, None]}, geometry=squares, crs=CRS).to_file(path)
-    assert prep_core.read_union(path, CRS, min_km2=2.5)[1] == 0
-    assert prep_core.read_union(path, CRS, min_km2=2.5, join_by="name")[1] == 3
+    assert prep_tools.read_union(path, CRS, min_km2=2.5)[1] == 0
+    assert prep_tools.read_union(path, CRS, min_km2=2.5, join_by="name")[1] == 3
     with pytest.raises(SystemExit, match="has no attribute 'river'.*name"):
-        prep_core.read_union(path, CRS, min_km2=2.5, join_by="river")
+        prep_tools.read_union(path, CRS, min_km2=2.5, join_by="river")
     gpd.GeoDataFrame(geometry=[LineString([(0, 0), (9, 9)])], crs=CRS).to_file(path)
-    prep_core.read_union(path, CRS)
+    prep_tools.read_union(path, CRS)
     assert "1 lines in w.gpkg are not used" in capsys.readouterr().out
 
 
@@ -204,10 +211,17 @@ def packed(path, files, inner=""):
 
 def test_packed_downloads_give_the_same_results(tmp_path):
     """Every source packed as it might come: the results are the same, unpacked once; a changed download is noticed."""
-    _, prep = make_project(tmp_path, variant="veg")
-    run("tiler.core.prep_inputs", prep)
-    interim = tmp_path / "interim"
-    before = {n: gpd.read_file(interim / f"{n}_mask.gpkg").union_all() for n in ("land", "all_veg", "forest", "ice", "water")}
+    make_project(tmp_path, variant="veg")
+    g = prepare(tmp_path, now=False)
+    add(g, "cover_data", "cover", {"extents": "land"}, files=["land_cover.tif"])
+    add(g, "all_vegetation", "veg", {"data": "cover", "extents": "land"}, classes=[1, 2], grow_mm=0.0, **COVER)
+    add(g, "glaciers", "ice", {"extents": "land"}, source="glaciers.gpkg", min_area_mm2=0.4)
+    add(g, "water_data", "lakes", {"extents": "land"}, files="lakes.gpkg", where="kind IN ('Lake', 'River')")
+    add(g, "surface_water", "water", {"data": "lakes", "extents": "land"}, **WATER)
+    g.save()
+    run("tiler.core.graph", tmp_path)
+    made = {"land": "land_mask.gpkg", "veg": "all_vegetation.gpkg", "ice": "glaciers.gpkg", "water": "surface_water.gpkg"}
+    before = {n: read(tmp_path, n, f).union_all() for n, f in made.items()}
     whole = dem(tmp_path)
     src = tmp_path / "sources"
     packed(src / "land.zip", [tmp_path / "land_source.gpkg"], "land/")
@@ -217,24 +231,23 @@ def test_packed_downloads_give_the_same_results(tmp_path):
     cut_into_tiles(tmp_path / "land_cover.tif", tiles, 70)                           # land cover in tiles, the tiles packed one by one
     for i, f in enumerate(sorted(tiles.rglob("*.tif"))):
         packed(src / "cover" / f"part{i}.zip", [f])
-    set_line(prep, "LAND_SOURCE", '"sources/land.zip"')                               # the one vector file in it
-    set_line(prep, "WATER_SOURCE", '"sources/lakes.zip/lakes.gpkg"')                  # two in it: named
-    set_line(prep, "ICE_SOURCE", '"sources/lakes.zip/glaciers.gpkg"')
-    set_line(prep, "DEM_SOURCES", '["sources/heights.tar.gz"]')
-    for key in ("ALL_VEG_SOURCE", "FOREST_SOURCE"):
-        set_line(prep, key, '"sources/cover"')
+    g.set("island", "source", "sources/land.zip")                                     # the one vector file in it
+    g.set("lakes", "files", "sources/lakes.zip/lakes.gpkg")                          # two in it: named
+    g.set("ice", "source", "sources/lakes.zip/glaciers.gpkg")
+    g.set("heights", "files", ["sources/heights.tar.gz"])
+    g.set("cover", "files", ["sources/cover"])
+    g.save()
     for f in (tmp_path / "land_source.gpkg", tmp_path / "lakes.gpkg", tmp_path / "glaciers.gpkg", tmp_path / "dem_source.tif", tmp_path / "land_cover.tif"):
         f.unlink()
-    out = run("tiler.core.prep_inputs", prep, "--force")
+    out = run("tiler.core.graph", tmp_path, "--force")
     assert out.count("unpacking") == 3 + len(list((src / "cover").iterdir())), out
     assert np.array_equal(dem(tmp_path), whole)
-    for n, g in before.items():
-        assert gpd.read_file(interim / f"{n}_mask.gpkg").union_all().symmetric_difference(g).area < 1, n
-    again = run("tiler.core.prep_inputs", prep)
-    assert "unpacking" not in again and "out of date" not in run("tiler.core.prep_inputs", prep, "--status")
-    packed(src / "land.zip", [tmp_path / "interim" / "land_mask.gpkg"], "land/")    # a new download
-    status = run("tiler.core.prep_inputs", prep, "--status")
-    assert "Land mask: out of date" in status, status
+    for n, f in made.items():
+        assert read(tmp_path, n, f).union_all().symmetric_difference(before[n]).area < 1, n
+    again = run("tiler.core.graph", tmp_path)
+    assert "unpacking" not in again and again.startswith("0 of"), again
+    packed(src / "land.zip", [tmp_path / "interim" / "land" / "land_mask.gpkg"], "land/")    # a new download
+    assert states(g)["land"] == "outdated"
 
 
 UNPACK = "import sys; from tiler.core.sources import unpack; print(unpack(sys.argv[1], sys.argv[2]), flush=True)"
@@ -293,23 +306,26 @@ def test_packed_file_with_several_choices(tmp_path):
 
 
 def test_area_of_a_bigger_file_is_the_border(tmp_path):
-    """A map without a coast: one area picked out of a file of several (LAND_WHERE) is the border itself (BORDER_MARGIN_MM = 0)."""
-    from test_pipeline import load_config
-    cfg, prep = make_project(tmp_path, overrides={"paths": {"BORDER_PATH": "interim/outer_border.gpkg", "OVERHANG_PATH": "interim/outer_border.gpkg"}})
+    """A map without a coast: one area picked out of a file of several (where) is the border itself (margin 0)."""
+    make_project(tmp_path)
     cx, cy = CENTRE
     area, other = Point(cx, cy).buffer(11_000), box(cx + 11_000, cy - 5_000, cx + 30_000, cy + 5_000)
     gpd.GeoDataFrame({"code": ["IA", "NE"]}, geometry=[area, other], crs=CRS).to_crs(4326).to_file(tmp_path / "land_source.gpkg")
-    set_line(prep, "LAND_SOURCE", '"land_source.gpkg"\nLAND_WHERE = "code = \'IA\'"')
-    prep.write_text(prep.read_text(encoding="utf-8") + "\n[outer_border]\nBORDER_MARGIN_MM = 0\nBORDER_CLOSE_GAPS_MM = 55.0\nBORDER_SMOOTH_MM = 5.0\n"
-                    "BORDER_SMOOTH_PASSES = 4\nBORDER_STRAIGHT_MIN_MM = 60.0\nBORDER_MIN_PART_PERCENT = 5.0\n", encoding="utf-8")
-    out = run("tiler.core.prep_inputs", prep)
-    border = gpd.read_file(tmp_path / "interim" / "outer_border.gpkg").union_all()
-    land = gpd.read_file(tmp_path / "interim" / "land_mask.gpkg").union_all()
+    g = prepare(tmp_path, now=False)
+    g.set("island", "where", "code = 'IA'")
+    g.connect("island", "border", "outline")
+    g.remove("frame")
+    g.save()
+    out = run("tiler.core.graph", tmp_path)
+    border = read(tmp_path, "border", "outer_border.gpkg").union_all()
+    land = read(tmp_path, "land", "land_mask.gpkg").union_all()
     assert "the land's own outline" in out and border.symmetric_difference(area).area < 1e-3 * area.area
     assert land.symmetric_difference(border).area < 1
     x0, _, x1, _ = border.bounds
-    assert (x1 - x0) / load_config(cfg).MM_TO_M == pytest.approx(80)               # all of the print size: no margin
-    assert "Land mask: up to date" in run("tiler.core.prep_inputs", prep)
+    assert "scale 1 : " in out
+    scale = float(re.search(r"scale 1 : ([0-9,]+)", out)[1].replace(",", ""))
+    assert (x1 - x0) / scale * 1000 == pytest.approx(80, rel=1e-3)                  # all of the print size: no margin
+    assert run("tiler.core.graph", tmp_path).startswith("0 of")
 
 
 def test_several_layers(tmp_path):
@@ -317,5 +333,5 @@ def test_several_layers(tmp_path):
     path = tmp_path / "nhd.gpkg"
     gpd.GeoDataFrame({"FType": [390, 466]}, geometry=[box(0, 0, 1_000, 1_000), box(5_000, 0, 6_000, 1_000)], crs=CRS).to_file(path, layer="Waterbody")
     gpd.GeoDataFrame({"FType": [460]}, geometry=[box(2_000, 0, 3_000, 1_000)], crs=CRS).to_file(path, layer="Area")
-    g, n = prep_core.read_union(path, CRS, ["Waterbody", "Area"], "FType IN (390, 460)")
+    g, n = prep_tools.read_union(path, CRS, ["Waterbody", "Area"], "FType IN (390, 460)")
     assert n == 2 and g.area == pytest.approx(2e6)

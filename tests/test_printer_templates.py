@@ -7,11 +7,12 @@ import numpy as np
 import pytest
 import shapely
 
-from synthetic import make_project
-from tiler.core.config import PRINTER_TEMPLATES, TEMPLATES, built_in_template, load_config
+from synthetic import make_project, tiler_config
+from tiler.core.config import PRINTER_TEMPLATES, TEMPLATES, built_in_template
 from tiler.core.layout import (clear_shift, exclude_tag, find_prime_tower_spot, template_bed_size, template_exclude, tile_problem,
                                tower_box)
-from tiler.ui.printers import PRINTERS, template_printer
+from tiler.core.config import template_printer
+from tiler.core.printers import PRINTERS
 
 TILES, LAYOUT = TEMPLATES
 
@@ -50,7 +51,7 @@ def test_target_printer_decides(tmp_path):
     def load(printer):
         path, _ = make_project(tmp_path, overrides={"plate_fitting": {"TARGET_PRINTER": printer, "BAMBU_TEMPLATE_3MF": ""},
                                                     "mounting_templates": {"TEMPLATES_BAMBU_TEMPLATE_3MF": ""}})
-        return load_config(path)
+        return tiler_config(path)
     cfg = load("X1 Carbon")
     assert [template_printer(p) for p in (cfg.BAMBU_TEMPLATE_3MF, cfg.TEMPLATES_BAMBU_TEMPLATE_3MF)] == ["X1 Carbon"] * 2
     assert load("").BAMBU_TEMPLATE_3MF == str(TEMPLATES[TILES])                                    # the H2D, like before there were others
@@ -95,7 +96,7 @@ def test_tile_written_off_the_corner(tmp_path):
     from tiler.core.build_tiles import write_tile_project
     path, _ = make_project(tmp_path, overrides={"plate_fitting": {"TARGET_PRINTER": "P1S", "BAMBU_TEMPLATE_3MF": "", "DUAL_W_MM": 256.0, "DUAL_D_MM": 256.0,
                                                                   "ROTATE_FOR_BALANCE": False}})
-    cfg = load_config(path)
+    cfg = tiler_config(path)
     V = np.array([(x, y, z) for z in (0.0, 2.0) for x, y in _square(230, 210)])
     F = np.array([(0, 2, 1), (0, 3, 2), (4, 5, 6), (4, 6, 7), (0, 1, 5), (0, 5, 4), (1, 2, 6), (1, 6, 5), (2, 3, 7), (2, 7, 6), (3, 0, 4), (3, 4, 7)])
     out = tmp_path / "t.3mf"

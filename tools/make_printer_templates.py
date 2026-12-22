@@ -15,7 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from tiler.core.config import PRINTER_TEMPLATES, TEMPLATES, built_in_template  # noqa: E402
-from tiler.ui.printers import PRINTERS  # noqa: E402
+from tiler.core.printers import PRINTERS  # noqa: E402
 
 STUDIO = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Bambu Studio"
 MASTER, SETTINGS = "H2D", "Metadata/project_settings.config"

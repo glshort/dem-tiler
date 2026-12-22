@@ -12,8 +12,8 @@ from tiler.core.common import KEYS, LAYOUT
 from tiler.core.config import FALLBACK_EXAG, PATH_KEYS
 from tiler.ui.filaments import colours_of, in_order
 from tiler.ui.node_map import LAYERS, LOOKS
-from tiler.ui.prep_tab import COLOURS, _dot, capital
-from tiler.ui.preview import _stamp
+from tiler.ui.fields import COLOURS, _dot, capital
+from tiler.ui.map_view import _stamp
 from tiler.ui.tile_view import NOT_READ, READ_FOR, TileProcess, TileView
 
 TO_BUILD = ("new", "outdated", "refit", "failed")                   # states of tiles that a build does something for

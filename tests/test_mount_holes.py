@@ -1,13 +1,15 @@
-"""Where the mounting holes go: the rule on simple shapes, then the prep stage and the tiler on the synthetic map."""
+"""Where the mounting holes go: the rule on simple shapes, then the Mounting Holes node and the tiler on the synthetic map."""
+import os
+import time
+
 import geopandas as gpd
 import pytest
 import shapely
 from shapely.geometry import LineString, MultiPoint, Point, Polygon, box
 
-from synthetic import make_project
-from test_pipeline import run
+from synthetic import make_project, prepare, run, tiler_config
+from test_nodes import add
 from tiler.core.build_tiles import build
-from tiler.core.config import load_config
 from tiler.core.layout import bowtie_pockets, load_bowties
 from tiler.core.mount_holes import place_holes
 
@@ -59,15 +61,21 @@ def test_clear_of_the_connectors():
     assert len(found) == 4 and not any(p.within(key) for p in found) and min(p.distance(Point(30, 30)) for p in found) < 25
 
 
-def test_stage_and_tiler(tmp_path, capsys):
+def test_node_and_tiler(tmp_path, capsys):
     """Made after the grid and the connectors, clear of them, again when they change, never over moved points; the tiler drills them."""
-    path, prep = make_project(tmp_path, variant="stl", overrides={
-        "paths": {"MOUNT_POINTS_PATH": "interim/mount_points.gpkg", "BOWTIES_PATH": "interim/bowties.gpkg"}, "marks": {"MARK_ID_ENABLED": False, "MARK_ARROW_ENABLED": False}})
-    prep.write_text(prep.read_text(encoding="utf-8") + "\n[mount_points]\nMOUNT_EDGE_MM = 8.0\nMOUNT_OVERHANG_MM = 10.0\n"
-                    "\n[bowties]\nBOWTIE_WIDTH_MM = 5.0\nBOWTIE_WAIST_MM = 3.0\nBOWTIE_LENGTH_MM = 5.0\nBOWTIE_WALL_MM = 3.0\n", encoding="utf-8")
-    assert "16 holes in 4 tiles" in run("tiler.core.prep_inputs", prep)
-    assert "Mounting holes: up to date" in run("tiler.core.prep_inputs", prep)
-    cfg, made = load_config(path), tmp_path / "interim" / "mount_points.gpkg"
+    path, _ = make_project(tmp_path, variant="stl", overrides={"marks": {"MARK_ID_ENABLED": False, "MARK_ARROW_ENABLED": False}})
+    g = prepare(tmp_path, connectors=True, now=False)
+    for k, v in (("width_mm", 5.0), ("waist_mm", 3.0), ("length_mm", 5.0), ("wall_mm", 3.0)):
+        g.set("keys", k, v)
+    add(g, "mounting_holes", "holes", {"grid": "grid", "connectors": "keys"}, edge_mm=8.0, overhang_mm=10.0)
+    g.save()
+    out = run("tiler.core.graph", tmp_path)
+    assert "16 holes in 4 tiles" in out, out
+    assert run("tiler.core.graph", tmp_path).startswith("0 of")
+    for node, name, there in (("land", "land_mask.gpkg", "land_mask.gpkg"), ("dem", "dem.tif", "dem.tif")):
+        (tmp_path / "interim" / there).write_bytes((tmp_path / "interim" / node / name).read_bytes())
+    made, keys = tmp_path / "interim" / "holes" / "mounting_holes.gpkg", tmp_path / "interim" / "keys" / "connectors.gpkg"
+    cfg = tiler_config(path, MOUNT_POINTS_PATH=str(made), BOWTIES_PATH=str(keys))
     grid, points = gpd.read_file(cfg.GRID_PATH), gpd.read_file(made)
     assert sorted(points.tile) == sorted([str(t) for t in grid.tile_id] * 4)
     pockets = bowtie_pockets(cfg, grid, load_bowties(cfg))[0]
@@ -78,12 +86,12 @@ def test_stage_and_tiler(tmp_path, capsys):
     assert "4 built" in out and "collide" not in out and "WATERTIGHT" not in out, out
 
     grid.assign(geometry=[g.buffer(-500, join_style="mitre") for g in grid.geometry]).to_file(cfg.GRID_PATH, driver="GPKG")
-    points.iloc[1:].to_file(made, layer="mount_points", driver="GPKG")
-    assert "your hand-edited mount_points.gpkg is kept" in run("tiler.core.prep_inputs", prep)
+    points.iloc[1:].to_file(made, layer="mounting_holes", driver="GPKG")
+    os.utime(made, (time.time() + 5, time.time() + 5))
+    assert "edited by hand: kept" in run("tiler.core.graph", tmp_path)
     assert len(gpd.read_file(made)) == 15
-    run("tiler.core.prep_inputs", prep, "--only", "mount_points", "--overwrite-edits-of", "mount_points")
+    run("tiler.core.graph", tmp_path, "--to", "holes", "--overwrite-edits-of", "holes")
     assert len(gpd.read_file(made)) == 16 and not set(gpd.read_file(made).geometry) <= set(points.geometry)
 
-    text = prep.read_text(encoding="utf-8")
-    prep.write_text(text.replace("MOUNT_EDGE_MM = 8.0", "MOUNT_EDGE_MM = 0"), encoding="utf-8")
-    assert "must be above 0" in run("tiler.core.prep_inputs", prep, "--status")
+    g.set("holes", "edge_mm", 0)
+    assert g.problems("holes")

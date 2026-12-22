@@ -16,6 +16,7 @@ from tiler.core.sources import shared_folder
 
 FILE, US_STATES = "file", "us_states"
 SHARED = "shared:"                 # in outline.json: a path below the shared sources folder
+BAD_BOX = "Only within must be west, south, east, north in degrees"
 
 
 @dataclass
@@ -60,7 +61,7 @@ class Outline:
         if not self.box:
             return land
         if len(self.box) != 4 or not self.box[0] < self.box[2] or not self.box[1] < self.box[3]:
-            raise SystemExit("config: LAND_BOX must be [west, south, east, north] in degrees")
+            raise SystemExit(BAD_BOX)
         ring = shapely.segmentize(shapely.box(*self.box), 0.1)               # edges follow the curves they become in the map's projection
         cut = gpd.GeoSeries([ring], crs=4326).to_crs(crs).iloc[0]
         return polys_only(shapely.intersection(land, shapely.make_valid(cut)))
@@ -129,6 +130,16 @@ class Region(Node):
                 out.append("no land source set yet")
             if not s.crs:
                 out.append("no projection picked yet")
+            if s.source and "{cell}" in s.source and not s.cells:
+                out.append("the source has {cell} in it: set the Cell sizes it comes in, e.g. 90, 30, 15")
+            elif s.source and is_raster(filled_in(ctx.path(s.source), s.cells, None)):
+                if not s.values:
+                    out.append("the source is a raster: set the Raster values that are land, e.g. 1")
+                elif s.where:
+                    out.append("the source is a raster: Filter is for attributes of polygons")
+            b = s.box
+            if b and (len(b) != 4 or not b[0] < b[2] or not b[1] < b[3]):
+                out.append(BAD_BOX)
         if s.crs:
             try:
                 parse_crs(s.crs)

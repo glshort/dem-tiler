@@ -1,9 +1,8 @@
-"""The tile preview in the Generate tab: one tile in 3D, in its filament colours, before it is built. From above where 3D isn't possible.
+"""The tile preview under the canvas of the Graph tab: one tile in 3D, in its filament colours, before it is built. From above where 3D isn't possible.
 
-All tiles are worked out when the tab is opened, a few side by side, and remembered until their files or settings change. Each has a process of its
-own (tiler.core.tile_preview), which can be ended at once when a prep stage wants to replace the files it reads. Colours and vertical
-exaggeration and height curve are put on here, so changing them shows at once, saved or not."""
-import json
+Tiles are worked out a few side by side, and remembered until their files or settings change. Each has a process of its own (tiler.core.tile_preview),
+which can be ended at once when a node wants to replace the files it reads. Colours, vertical exaggeration and height curve are put on here, so
+changing them shows at once. What is read and how, the subclass says (tiles_page.GraphTileView)."""
 import tempfile
 from pathlib import Path
 from typing import NamedTuple
@@ -15,10 +14,8 @@ from PySide6.QtWidgets import QGraphicsItem, QHBoxLayout, QLabel, QPushButton, Q
 
 from tiler.core import tile_preview
 from tiler.core.common import KEYS, LAYOUT
-from tiler.core.config import PATH_KEYS, read_toml
-from tiler.ui.prep_process import PrepProcess
-from tiler.ui.preview import MapView, _stamp
-from tiler.ui.project import FILES
+from tiler.ui.map_view import MapView
+from tiler.ui.process import CoreProcess
 from tiler.ui.solid import LINE_COLOUR, SHEET, SolidView
 
 CACHE_BYTES = 2_000_000_000        # for the tiles remembered, of all projects opened; about 150 big ones
@@ -27,12 +24,10 @@ BIGGEST = tile_preview.MAX_PIXELS ** 2 * 6         # bytes of the biggest there 
 NOT_READ = {"VERT_EXAG", "HEIGHT_CURVE","N_WORKERS", "BAMBU_TEMPLATE_3MF", "OUTPUT_FOLDER", "MARKS_ENABLED", "TEMPLATES_HEIGHT_MM", "OVERHANG_PATH", "TEMPLATES_BAMBU_TEMPLATE_3MF", *tile_preview.MATERIALS}
 # Of those, what counts for the layout (number and arrow are cut through it) and the keys of the connectors (the templates have the size of the plates)
 READ_FOR = {LAYOUT: {"OVERHANG_PATH", "MARKS_ENABLED"}, KEYS: {"OVERHANG_PATH", "BAMBU_TEMPLATE_3MF", "TEMPLATES_BAMBU_TEMPLATE_3MF"}}
-# {setting that counts as it is in the window, saved or not: what it is when left out (a name: as that setting says)}
-NOT_SAVED_YET = {"BULLNOSE_ENABLED": True, "MARK_ID_ENABLED": "MARKS_ENABLED", "MARK_ARROW_ENABLED": "MARKS_ENABLED", "HEIGHTS_FROM_LOWEST_LAND": False}
 BACKGROUND = "#dcdcdc"             # not white, like glaciers and paper-white filament
 
 
-class TileProcess(PrepProcess):
+class TileProcess(CoreProcess):
     module = "tiler.core.tile_preview"
 
 
@@ -69,7 +64,7 @@ class Kept(NamedTuple):
 
 
 class TileView(QWidget):
-    keys_name, waiting_text = "bowties", "Prep running: preview after it finishes."
+    keys_name, waiting_text = "connector keys", "Nodes running: preview after they finish."
     working = Signal()                                              # what works_on() or is_ready() says has changed
 
     def __init__(self, may_read, busy, at_once):
@@ -159,18 +154,9 @@ class TileView(QWidget):
         if self.tile is not None and self.isVisible():
             self._soon.start()
 
-    def _live(self):
-        return {k: (bool(self.project.get(left_out)) if isinstance(left_out, str) else left_out) if (value := self.project.get(k)) is None else value
-                for k, left_out in NOT_SAVED_YET.items()}
-
     def _state(self, tag):
-        """Changes when the tiles have to be read again: the saved settings that count, and the files."""
-        try:
-            settings = read_toml(self.project.folder / FILES["project"]) | self._live()
-            settings = {k: v for k, v in settings.items() if k not in NOT_READ or k in READ_FOR.get(tag, ())}
-        except SystemExit as e:                                     # how the core reports bad settings
-            return str(e)
-        return repr(sorted(settings.items())), tuple(_stamp(Path(settings[k])) for k in PATH_KEYS if settings.get(k))
+        """Changes when the tile has to be read again: the settings that count, and the files."""
+        raise NotImplementedError
 
     # ---------------------------------------------------------------- reading
     def go_on(self):
@@ -196,7 +182,8 @@ class TileView(QWidget):
         self.working.emit()
 
     def _process(self, tag, out):
-        return TileProcess(self.project.folder / FILES["project"], ["--tile", tag, "--out", str(out), "--with", json.dumps(self._live())], self)
+        """The TileProcess that writes the picture of this tile to `out`."""
+        raise NotImplementedError
 
     def _ended(self, tag, ok, out):
         run, tile, error = self._runs[tag], None, ""

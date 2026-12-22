@@ -36,68 +36,48 @@ python -m pytest -n auto --dist worksteal
 `.venv` is not in git and cannot be moved or copied; recreate it with the lines above. `environment.yml` is an optional conda
 alternative (not tested).
 
-## Run (from this folder, environment activated)
+## Run
 
-```
-python -m tiler.core.fetch <project>                        # download the raw sources
-python -m tiler.core.prep_inputs <project>/prep.toml        # raw sources -> interim layers
-python -m tiler.core.build_tiles <project>/project.toml     # interim layers -> one 3MF per tile
-```
-
-`<project>` is the folder of a project, for instance `~/DEM-Tiler/Projects/Alaska`. The repository comes without any: the app makes them.
-
-`fetch` gets what is listed in the project's `SOURCES.md` and isn't there yet, checks it, and says how to get by hand what a program can't
-download (an account is needed, for instance). Stopped downloads go on where they were. `--status` only says what is there, `--only` picks datasets.
-
-All projects share one folder for these downloads, `Sources` next to `Projects`, so each file is kept and downloaded once. A project only uses the files on its
-own list, also where its settings name a whole folder of tiles. If two downloads need the same file at the same time, one gets it and the other waits.
-Before you delete anything in there, look whether another project's `SOURCES.md` lists it.
-
-`prep_inputs` with `--status` only says which stages are out of date.
-
-No outermost border (the outline of the map) or tile grid yet? Two prep stages make them: a smooth line around the land, and a first grid along latitudes
-and longitudes that fits the target printer, to be refined in QGIS. New projects made in the app have both; by hand, copy `[outer_border]` and `[tile_grid]` from
-`configs/prep_optional.toml` and set `BORDER_PATH` and `GRID_PATH` to their results.
-
-To join the tiles, the `[bowties]` stage places bow-tie connectors along the edges they share; the tiler cuts the pockets into their backs and writes a file with the keys to print.
-
-To screw the tiles to a board, the `[mount_points]` stage places a few holes in the back of every tile, in the corners and clear of the connectors
-(`MOUNT_POINTS_PATH`; points of your own work too). To mark where the screws go, the tiler can also make a layout: flat sheets with the same holes cut
-through, one plate per tile in `layout.3mf`. Its outline comes from the `[layout_border]` stage; tick Layout in the app's list of tiles, or run
-`build_tiles` with `--tiles layout`. Its numbers are stencils, so nothing falls out of them. The keys of the connectors are an item of that list too
-(Bowties, or `--tiles bowties`).
-
-For a map of one or more US states (the lower 48 and DC), the app fills in a whole project: New project > US states. It lists the source data each
-state needs, ready to download, and sets the projection, the layers and the rivers to suit the print size. States with a coast can get a strip of sea.
-
-Or use the app: it creates projects, downloads their source data, edits their settings, runs the prep stages and builds the tiles you pick from a list, with a 3D preview of what each one will look like. Double-click
-`DEM Tiler.bat` (Windows) or `DEM Tiler.command` (macOS, and Linux if the file manager runs scripts), or:
+Use the app: it creates projects, downloads their source data, and shows each project as a graph of nodes, from the region and print settings to the
+tiles, with a map of each node's result and a 3D preview of every tile. Double-click `DEM Tiler.bat` (Windows) or `DEM Tiler.command` (macOS, and Linux
+if the file manager runs scripts), or, from this folder with the environment activated:
 
 ```
 python -m tiler.ui
 ```
 
-The app keeps new projects and their sources in a folder called `DEM-Tiler`, with `Projects` and `Sources` in it. It is made in your own (home) folder unless you pick
-another place in the tab App settings; pick this repository's folder to work with the projects in here. How many downloads, stages and tiles run side by side is set
-there, too. The commands above find the sources by themselves: next to the folder the project lies in.
+New project starts from a region template (US states, countries of Europe and the Americas, Greenland, Svalbard, or polygons of your own) and writes the
+whole chain into the project's `graph.toml`, with the sources it needs listed in its `SOURCES.md`. Nothing runs by itself: run a node, or Run all.
 
-`build_tiles --status` says which tiles are built and up to date; `--tiles 3 7` builds only those and leaves the others as they are.
+The app keeps projects and their sources in a folder called `DEM-Tiler`, with `Projects` and `Sources` in it. It is made in your own (home) folder unless
+you pick another place in the tab App settings. How many downloads, nodes and tiles run side by side is set there, too.
 
-If settings or inputs changed since the tiles in `OUTPUT_FOLDER` were built, `build_tiles` without `--tiles` stops. Run it with `--rebuild` to
-delete that whole folder and build every tile again. (`RESUME = false` in `project.toml` does that on every run, without asking.)
+All projects share the `Sources` folder, so each file is kept and downloaded once. A project only uses the files on its own list, also where a node names a
+whole folder of tiles. If two downloads need the same file at the same time, one gets it and the other waits. The Sources tab shows what is there, which
+projects use it, and removes what none of them lists.
+
+The same from the command line (`<project>` is a project's folder, for instance `~/DEM-Tiler/Projects/Iowa`):
+
+```
+python -m tiler.core.graph <project> --status               # the state of every node
+python -m tiler.core.graph <project>                        # run every node that is out of date
+python -m tiler.core.graph <project> --to tiles --tiles 3 7 # up to one node; of Build Tiles, only these tiles
+python -m tiler.core.fetch <project>                        # download what SOURCES.md lists and isn't there
+```
+
+Projects made before the node editor (`project.toml`, `prep.toml`) are listed but not opened; make the project again from a template.
 
 A project folder can be copied to another place or computer (as `Projects/<name>` in a `DEM-Tiler` folder; its sources are downloaded again, or copy
-`Sources/` too). Finished tiles are still recognised; keep the files' modification times
-when copying, or the prep stages run again.
+`Sources/` too). Finished results are still recognised; keep the files' modification times when copying, or the nodes run again.
 
 ## Layout
 
 | Path | Contents |
 |---|---|
-| `tiler/core/` | `sources.py` (where projects and sources are), `fetch.py` (source data), `prep_inputs.py`, `build_tiles.py`, `config.py` (tiler settings), `common.py` (shared rules) |
+| `tiler/core/` | `graph.py` and `runner.py` (the graph and how it runs), `nodes/` (one module per node type), `templates.py` (new projects), `sources.py` (where projects and sources are), `fetch.py` (source data), `build_tiles.py` (the tiler), `config.py` (its settings), `common.py` (shared rules) |
 | `tiler/ui/` | the desktop app (PySide6) |
-| `configs/defaults.toml` | every tiler setting, project-specific ones left empty; what a new project starts with (`prep_defaults.toml`: the same for the prep stages, `prep_optional.toml`: the ones a map may not need) |
+| `configs/defaults.toml` | the tiler's settings that Build Tiles doesn't show |
 | `assets/` | Bambu Studio projects, one per printer, that the tile files take their printer, filament and print settings from, unless a project names its own (`BAMBU_TEMPLATE_3MF`) |
-| `DEM-Tiler/Projects/<name>/`, outside the repository | one project: `project.toml` (tiler settings), `prep.toml` (prep stages), `SOURCES.md` (what it needs from `Sources/`), and its interim layers, masks and tiles |
+| `DEM-Tiler/Projects/<name>/`, outside the repository | one project: `graph.toml` (its nodes and settings), `SOURCES.md` (what it needs from `Sources/`), `interim/<node>/` (each node's results) and its tiles |
 | `DEM-Tiler/Sources/`, outside the repository | the source data of all projects, as downloaded |
 | `tests/` | config checks and end-to-end builds of a small synthetic map (a few minutes) |

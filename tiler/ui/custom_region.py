@@ -15,7 +15,6 @@ from tiler.ui.project import ProjectError
 NAME = "Custom region"
 FILTER = "GeoPackage (*.gpkg)"
 POLYGONS = ("Polygon", "MultiPolygon", "Polygon Z", "MultiPolygon Z", "3D Polygon", "3D MultiPolygon")
-STAGES = ("all_veg", "forest", "water")              # from the land cover and the water the collect stages find
 
 
 def polygon_layers(path):

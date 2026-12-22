@@ -1,7 +1,7 @@
 """Paint and Build Tiles: a graph's tiles, keys and layout against those of a project file with the same inputs, the order of the paint, building some
 of the tiles, and the preview.
 
-DEM_TILER_COMPARE = another checkout of the program (`main`): it builds the project file's tiles, instead of this one."""
+DEM_TILER_COMPARE = a checkout of `main`, which builds the project file's tiles: without it that comparison is skipped."""
 import json
 import os
 import subprocess
@@ -14,8 +14,8 @@ import pytest
 from shapely.geometry import box
 
 from synthetic import CRS, ROOT, make_project
-from test_graph_layers import STAGES_FROM, add, with_layers
-from test_pipeline import run
+from test_graph_layers import add, with_layers
+from synthetic import in_main, run
 from tiler.core import build_tiles, tile_preview
 from tiler.core.graph import Graph
 from tiler.core.nodes.tiles import graph_config
@@ -82,8 +82,7 @@ def build_other(folder, **values):
     away = folder / "graph.away"
     os.rename(folder / "graph.toml", away)
     try:
-        r = subprocess.run([sys.executable, "-m", "tiler.core.build_tiles", str(path), "--tiles", "1", "2", "3", "4", "bowties", "layout"], cwd=STAGES_FROM,
-                           capture_output=True, text=True, encoding="utf-8", errors="replace")
+        r = in_main("tiler.core.build_tiles", path, "--tiles", "1", "2", "3", "4", "bowties", "layout")
     finally:
         os.rename(away, folder / "graph.toml")
         for f in ("project.toml", "prep.toml"):

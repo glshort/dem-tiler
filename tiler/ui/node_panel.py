@@ -11,9 +11,9 @@ from tiler.core.print_sizes import nozzle_size
 from tiler.ui.by_hand import ByHandBox, DropPage
 from tiler.ui.canvas import STATES, colour_of
 from tiler.ui.filaments import SlotField, colours_of, print_node, swatch
-from tiler.ui.prep_tab import UNSET, ChoiceField, NumberField, make_field
-from tiler.ui.print_settings import TEMPLATE_FILTER, PathField
-from tiler.ui.project import as_setting
+from tiler.ui.fields import TEMPLATE_FILTER, UNSET, ChoiceField, NumberField, PathField, make_field
+
+from tiler.core.templates import as_setting
 
 
 class Values:

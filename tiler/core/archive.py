@@ -1,5 +1,5 @@
 """What is in the shared sources folder, for all projects at once: each dataset a project lists, with the projects that use it, what is there and
-what is coming, and the files no project lists. Only looks: downloads are started by the stages that need them (see prep_inputs.need_source).
+what is coming, and the files no project lists. Only looks: downloads are started by the stages that need them (see prep_tools.need_source).
 
 Downloads under way are seen from the files alone (a .part that grew a moment ago), so every process counts, without messages between them."""
 import hashlib

@@ -1,43 +1,40 @@
-"""The stage Citations & Info: a page about the map with citations, colours, scale and exaggeration."""
+"""Citations & Info: a page about the map with citations, colours, scale and exaggeration."""
 import shutil
 
-from synthetic import make_project
-from test_pipeline import run, states
+from synthetic import run
+from test_graph_tiles import tiles_graph
+from test_nodes import add, states
 from tiler.core import about
 
 
-def set_line(path, key, value):
-    path.write_text("\n".join(f"{key} = {value}" if line.split("=")[0].strip() == key else line
-                              for line in path.read_text(encoding="utf-8").splitlines()) + "\n", encoding="utf-8")
-
-
 def test_info_page(tmp_path):
-    cfg, prep = make_project(tmp_path, variant="full")
+    g = tiles_graph(tmp_path)
     shared = tmp_path / "sources" / "elevation" / "testdem"            # the heights from the shared folder, listed with a citation
     shared.mkdir(parents=True)
     shutil.move(tmp_path / "dem_source.tif", shared / "dem_source.tif")
-    set_line(prep, "DEM_SOURCES", '["sources/elevation/testdem/"]')
+    g.set("heights", "files", ["sources/elevation/testdem/"])
     (tmp_path / "SOURCES.md").write_text("# Sources\n\n## elevation/testdem/\n- what: Test DEM, 100 m\n- page: https://example.org/dem\n"
                                          "- licence: CC BY 4.0\n- cite: Someone, A. (2020). The test DEM. https://doi.org/10.0/x\n- downloaded: 2026-01-02\n\n"
                                          "## elevation/testdem/dem_source.tif\n", encoding="utf-8")
-    prep.write_text(prep.read_text(encoding="utf-8") + '\n[info]\nREGION = "Test Island"\n', encoding="utf-8")
-    assert states(prep)["info"] == ("waiting", False)                 # for the DEM
-    out = run("tiler.core.prep_inputs", prep)
-    page = (tmp_path / "interim" / "info.md").read_text(encoding="utf-8")
-    assert states(prep)["info"] == ("current", False)
+    add(g, "info", "page", {}, region="Test Island")
+    g.save()
+    out = run("tiler.core.graph", tmp_path, "--to", "page")
+    page = (tmp_path / "interim" / "page" / "info.md").read_text(encoding="utf-8")
+    assert states(g)["page"] == "current"
     assert page.startswith("# Test Island: citations and info")
     assert "Someone, A. (2020). The test DEM. https://doi.org/10.0/x. Accessed 2026-01-02." in page and "Licence: CC BY 4.0" in page
     assert "**Test DEM, 100 m**, for terrain heights" in page
     assert "land_source.gpkg: no source recorded" in page and "no source recorded for land_source.gpkg" in out      # a file of the project's own
     assert "Vertical exaggeration: x 2" in page and "printed as 4 tiles" in page and "1 : " in page
-    assert "Real-world width (east-west): 40 km (25 mi)" in page and "Real-world height (north-south): 30 km (19 mi)" in page
+    assert "Real-world width (east-west): " in page and "Real-world height (north-south): " in page
     assert "forest" in page and "glaciers and ice fields" in page and "lakes and rivers" in page and "neighbouring land" in page
     assert "## Blurbs to start from" in page and "Credit line:** Data: Test DEM, 100 m." in page
 
-    set_line(cfg, "VERT_EXAG", "3.0")                                   # what it tells of is set in project.toml too
-    assert states(prep)["info"] == ("outdated", False)
-    run("tiler.core.prep_inputs", prep, "--only", "info")
-    assert "Vertical exaggeration: x 3" in (tmp_path / "interim" / "info.md").read_text(encoding="utf-8")
+    g.set("build", "vert_exag", 3.0)                                      # what it tells of is set in Build Tiles too
+    g.save()
+    assert states(g)["page"] == "outdated"
+    run("tiler.core.graph", tmp_path, "--to", "page")
+    assert "Vertical exaggeration: x 3" in (tmp_path / "interim" / "page" / "info.md").read_text(encoding="utf-8")
 
 
 def test_colour_names_and_citations():

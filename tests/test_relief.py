@@ -34,13 +34,13 @@ def test_high_ground_limits_it(tmp_path):
 def test_empty_setting_takes_the_suggestion(tmp_path):
     """VERT_EXAG "" in a project: the suggestion, or 2 while there is no DEM. New projects start with it."""
     from tiler.core.config import FALLBACK_EXAG, suggested_exag
-    from tiler.ui.project import Project
+    from tiler.core import templates
     z = np.full((120, 150), -9999.0)
     z[10:, :] = 0
     z[20:, 20:] = np.linspace(8, 2285, 100 * 130).reshape(100, 130) + 0.01
     assert suggested_exag(dem(tmp_path / "dem.tif", z), 1_860_000) == 4
     assert suggested_exag(tmp_path / "none.tif", 1_860_000) == FALLBACK_EXAG == 2
-    assert Project.create("new", tmp_path).get("VERT_EXAG") == ""
+    assert templates.empty(tmp_path / "new").settings("tiles")["vert_exag"] == 0          # 0 = the suggestion
 
 
 def test_nothing_to_go_by(tmp_path):

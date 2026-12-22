@@ -1,20 +1,19 @@
-"""Runs the prep or the build command as a separate process, the same one as on the command line, and passes on what it says while it runs."""
+"""Runs a command of the core (the node runner, the tile preview) as a separate process, the same one as on the command line, and passes on what it
+says while it runs."""
 import codecs
 import json
-import os
-import signal
 import sys
 
 from PySide6.QtCore import QObject, QProcess, Signal
 
-from tiler.ui.project import ROOT
+from tiler.core.sources import ROOT
 
 
-class PrepProcess(QObject):
-    module = "tiler.core.prep_inputs"
+class CoreProcess(QObject):
+    module = ""                    # python -m this
     mode = QProcess.OpenModeFlag.ReadOnly
     text = Signal(str)             # output as it comes, also half lines ("Reading ..." now, " done (3s)" later)
-    event = Signal(dict)           # what --events adds, see event() in prep_inputs.py
+    event = Signal(dict)           # what --events adds: lines starting with \x1e, then JSON
     ended = Signal(bool)           # True if it ran to the end without an error; not sent after stop()
 
     def __init__(self, config, args, parent=None):
@@ -81,29 +80,3 @@ class PrepProcess(QObject):
             self.output += f"{sys.executable} can't be started: {self._process.errorString()}\n"
             self.text.emit(self.output)
             self.ended.emit(False)
-
-
-class BuildProcess(PrepProcess):
-    """The tiler. It has worker processes of its own, which have to end with it."""
-    module = "tiler.core.build_tiles"
-
-    def __init__(self, config, args, parent=None):
-        self._workers = []
-        super().__init__(config, args, parent)
-
-    def _got(self, event):
-        if event["event"] == "worker":
-            self._workers.append(event["pid"])
-        elif event["event"] == "workers_gone":             # their numbers may go to other programs
-            self._workers.clear()
-        else:
-            super()._got(event)
-
-    def stop(self):
-        was_running = self.running
-        super().stop()
-        for pid in self._workers if was_running else ():   # they also notice by themselves (_end_with_parent), but that can take a while
-            try:
-                os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))      # on Windows, SIGTERM ends it at once, too
-            except OSError:
-                pass                                      # gone already

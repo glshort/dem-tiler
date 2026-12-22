@@ -875,7 +875,7 @@ def main():
 
     def event(**what):
         if a.events:
-            print("\x1e" + json.dumps(what), flush=True)   # as in prep_inputs.py
+            print("\x1e" + json.dumps(what), flush=True)   # as in prep_tools.event
         elif tty and what["event"] == "progress":
             print("\r" + _terminal_line(what)[:width].ljust(width), end="", flush=True)
 

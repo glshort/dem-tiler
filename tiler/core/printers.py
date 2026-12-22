@@ -23,7 +23,7 @@ class Printer:
 
     @property
     def settings(self):
-        """The same as project.toml settings. DUAL_X_MM is left empty when the area is centred on the bed."""
+        """As the tiler's settings (BED_*, DUAL_*). DUAL_X_MM is left empty when the area is centred on the bed."""
         w, d = self.size
         x = "" if self.zone_x is None or self.zone_x == (self.bed_w - w) / 2 else self.zone_x
         return {"BED_W_MM": self.bed_w, "BED_D_MM": self.bed_d, "DUAL_W_MM": w, "DUAL_D_MM": d, "DUAL_X_MM": x}

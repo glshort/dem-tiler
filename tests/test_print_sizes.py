@@ -4,19 +4,10 @@ import pytest
 import shapely
 from shapely.geometry import Point, box
 
-from synthetic import CENTRE, make_project
-from test_pipeline import run
+from synthetic import CENTRE, make_project, prepare, run
+from test_nodes import COVER, add, read
 from tiler.core import print_sizes
-from tiler.core.prep_inputs import close_parts, load_config, widen_narrow
-
-
-def sizes_on_the_print(prep, **values):
-    """Take the sizes on the ground out of a prep.toml; values: sizes to set instead."""
-    ground = tuple(s.ground for sizes in print_sizes.SIZES.values() for s in sizes)
-    lines = [ln for ln in prep.read_text(encoding="utf-8").splitlines() if ln.split(" = ")[0] not in ground]
-    for k, v in values.items():
-        lines.insert(lines.index(f"[{k.split('_')[0].lower()}]") + 1, f"{k} = {v}")
-    prep.write_text("\n".join(lines) + "\n", encoding="utf-8")
+from tiler.core.polygons import close_parts, widen_narrow
 
 
 def test_where_a_size_comes_from():
@@ -56,22 +47,28 @@ def test_close_parts():
 
 
 def test_layers_with_print_sizes(tmp_path):
-    """1 : 400,000 to 500,000, 0.4 mm nozzle: thin channels get the thinnest line's width, the thin land between them goes, specks are dropped."""
-    _, prep = make_project(tmp_path, variant="veg")
+    """1 : 500,000, 0.4 mm nozzle, sizes left to the nozzle: thin channels get the thinnest line's width, the thin land between them goes, specks are
+    dropped."""
+    make_project(tmp_path, variant="veg")
     cx, cy = CENTRE
-    lines = [box(cx - 8_000, cy + y, cx - 1_000, cy + y + 40) for y in (0, 225, 3_000)]        # two channels 185 m apart (too far for WATER_CLOSE_GAPS_MM), one far off
+    lines = [box(cx - 8_000, cy + y, cx - 1_000, cy + y + 40) for y in (0, 225, 3_000)]        # two channels 185 m apart (too far for the gap closing), one far off
     gpd.GeoDataFrame({"kind": ["River"] * 3}, geometry=lines, crs=gpd.read_file(tmp_path / "lakes.gpkg").crs).to_file(tmp_path / "lakes.gpkg")
-    sizes_on_the_print(prep, WATER_MIN_SOURCE_MM2=0, WATER_MIN_AREA_MM2=0, WATER_GROW_MM=0.0)
-    C = load_config(prep)
-    line = 0.25 * C["SCALE"] / 1000
-    assert C["WATER_MIN_WIDTH_M"] == pytest.approx(line, rel=1e-3)
-    out = run("tiler.core.prep_inputs", prep)
-    assert "on the print: WATER_MIN_SOURCE_KM2" in out
-    water, forest, ice = (gpd.read_file(tmp_path / "interim" / f"{n}_mask.gpkg") for n in ("water", "forest", "ice"))
+    g = prepare(tmp_path, now=False)
+    add(g, "water_data", "lakes", {"extents": "land"}, files="lakes.gpkg")
+    add(g, "surface_water", "water", {"data": "lakes", "extents": "land"}, min_source_mm2=0, min_area_mm2=0, grow_mm=0.0)
+    add(g, "cover_data", "cover", {"extents": "land"}, files=["land_cover.tif"])
+    add(g, "forest", "trees", {"data": "cover", "extents": "land"}, classes=[1])
+    add(g, "glaciers", "ice", {"extents": "land"}, source="glaciers.gpkg")
+    g.save()
+    run("tiler.core.graph", tmp_path)
+    scale = 500_000
+    line = 0.25 * scale / 1000
+    water, forest, ice = read(tmp_path, "water", "surface_water.gpkg"), read(tmp_path, "trees", "forest.gpkg"), read(tmp_path, "ice", "glaciers.gpkg")
     strip = water.union_all().intersection(box(cx - 4_000, cy - 2_000, cx - 3_999, cy + 5_000))
     parts = sorted(shapely.get_parts(strip), key=lambda p: p.bounds[1])
     assert len(parts) == 2 and 0.99 * line <= parts[1].area <= 1.3 * line                     # the two close ones are one now
     assert parts[0].area > 225 + 40 + 0.5 * line
-    min_piece = 2 * 0.25 ** 2 * (C["SCALE"] / 1000) ** 2
+    min_piece = 2 * 0.25 ** 2 * (scale / 1000) ** 2
+    forest, ice = forest.explode(), ice.explode()
     assert len(forest) and forest.area.min() >= min_piece and len(ice) and ice.area.min() >= 0.99 * min_piece
-    assert "Surface water: up to date" in run("tiler.core.prep_inputs", prep, "--only", "water")
+    assert run("tiler.core.graph", tmp_path, "--to", "water").startswith("0 of")

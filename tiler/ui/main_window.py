@@ -1,5 +1,4 @@
-"""The main window: a list of the projects, then one project with its tabs; the settings of the app are a tab next to both. New projects are node
-projects (the Graph tab); those with a project.toml open in the Prep and Generate tabs, until these go."""
+"""The main window: a list of the projects, then one project in the Graph tab; the settings of the app and the shared sources are tabs next to both."""
 from pathlib import Path
 
 from PySide6.QtCore import QSettings, Qt, QUrl
@@ -7,15 +6,14 @@ from PySide6.QtGui import QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
                                QPushButton, QTabWidget, QVBoxLayout, QWidget)
 
+from tiler.core.graph import GraphError, is_project
+from tiler.core.templates import empty, save_new
 from tiler.ui import countries, custom_region, us_states
 from tiler.ui.app_tab import AppTab
-from tiler.core.graph import GraphError, is_project
-from tiler.ui.generate_tab import GenerateTab
-from tiler.core.templates import empty, save_new
 from tiler.ui.graph_tab import GraphProject, GraphTab
 from tiler.ui.new_project import REGIONS, NewProjectDialog
-from tiler.ui.prep_tab import PrepTab
-from tiler.ui.project import Project, ProjectError, check_name, list_projects
+from tiler.ui.open_file import KEY as QGIS_KEY, qgis_program
+from tiler.ui.project import ProjectError, check_name, list_projects, not_a_graph
 from tiler.ui.sources_tab import SourcesTab
 
 APP_NAME = "DEM Tiler"
@@ -52,13 +50,6 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.tabs.addTab(self.start, "Projects")                    # this one or those of a project are there, see _show_tabs
         self.sources_tab = SourcesTab(self)                         # for all projects: last, with or without one
-        self.prep_tab = PrepTab(self)
-        self.prep_tab.changed.connect(self._update)
-        self.tabs.addTab(self.prep_tab, "Prep")
-        self.generate_tab = GenerateTab(self)
-        self.generate_tab.changed.connect(self._update)
-        self.prep_tab.ran.connect(self.generate_tab.refresh)
-        self.tabs.addTab(self.generate_tab, "Generate")
         self.graph_tab = GraphTab(self)
         self.tabs.addTab(self.graph_tab, "Graph")
         self.tabs.addTab(self.app_tab, "App settings")
@@ -68,12 +59,11 @@ class MainWindow(QMainWindow):
         menu = self.menuBar().addMenu("&File")
         menu.addAction("&New project...", QKeySequence.StandardKey.New, self.ask_new)
         menu.addAction("&Open folder...", QKeySequence.StandardKey.Open, self.ask_open)
-        self.save_action = menu.addAction("&Save", QKeySequence.StandardKey.Save, self.save)
         menu.addSeparator()
         self.folder_action = menu.addAction("Show project &folder", self.show_folder)
         self.close_action = menu.addAction("&Close project", self.close_project)
         menu.addSeparator()
-        menu.addAction("Set &QGIS path...", self.prep_tab.choose_qgis)
+        menu.addAction("Set &QGIS path...", self.choose_qgis)
         menu.addSeparator()
         menu.addAction("&Quit", QKeySequence.StandardKey.Quit, self.close)
 
@@ -96,7 +86,6 @@ class MainWindow(QMainWindow):
 
     def _refresh_project(self):
         if self.project:
-            self.prep_tab.refresh()
             self.graph_tab.refresh()
 
     def _logins_changed(self):
@@ -146,7 +135,7 @@ class MainWindow(QMainWindow):
             self.error("Can't create project", str(e))
 
     def ask_open(self):
-        folder = QFileDialog.getExistingDirectory(self, "Open project folder (contains graph.toml or project.toml)", str(self.projects_folder))
+        folder = QFileDialog.getExistingDirectory(self, "Open project folder (contains graph.toml)", str(self.projects_folder))
         if folder:
             self.open_project(folder)
 
@@ -154,7 +143,9 @@ class MainWindow(QMainWindow):
         if not self.may_leave():
             return
         try:
-            self._show_graph(folder) if is_project(folder) else self._show_project(Project(folder))
+            if not is_project(folder):
+                raise ProjectError(not_a_graph(folder))
+            self._show_graph(folder)
         except (ProjectError, GraphError) as e:
             self.error("Can't open project", str(e))
 
@@ -162,33 +153,17 @@ class MainWindow(QMainWindow):
         if self.may_leave():
             self._show_start()
 
-    def save(self):
-        """True if everything is saved."""
-        if not self.project or self.graph_tab.graph:                # a graph is saved with every change
-            return True
-        changed = self.project.changed_on_disk()
-        if changed and not self.ask(f"{' and '.join(changed)} changed on disk.",
-                                    "Overwrite with this window's version?", "Overwrite"):
-            return False
-        try:
-            self.project.save()
-        except ProjectError as e:
-            self.error("Can't save project", str(e))
-            return False
-        self._update()
-        self.prep_tab.refresh()
-        self.generate_tab.refresh()
-        self.statusBar().showMessage("Saved", 3000)
-        return True
-
     def show_folder(self):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.project.folder)))
+
+    def choose_qgis(self):
+        path, _ = QFileDialog.getOpenFileName(self, "QGIS path", qgis_program(self.settings) or "")
+        if path:
+            self.settings.setValue(QGIS_KEY, path)
 
     # ---------------------------------------------------------------- what is on screen
     def _show_start(self):
         self.project = None
-        self.prep_tab.show_project(None)
-        self.generate_tab.show_project(None)
         self.graph_tab.show_project(None)
         self._list_projects()
         self._show_tabs(self.start)
@@ -198,87 +173,32 @@ class MainWindow(QMainWindow):
         """Those of a project, or the list of projects, with this one in front. It comes first: hiding the tab in front would open its neighbour."""
         self.tabs.setTabVisible(self.tabs.indexOf(first), True)
         self.tabs.setCurrentWidget(first)
-        kinds = ((self.start,), (self.prep_tab, self.generate_tab), (self.graph_tab,))
-        for tabs in kinds:
-            for tab in tabs:
-                self.tabs.setTabVisible(self.tabs.indexOf(tab), first in tabs)
-
-    def _show_project(self, project):
-        """In the Prep tab, at Print and printer: what a new project needs first."""
-        self.project = project
-        self.graph_tab.show_project(None)
-        self.prep_tab.show_project(project)
-        self.generate_tab.show_project(project)
-        self._show_tabs(self.prep_tab)
-        self._update()
+        for tab in (self.start, self.graph_tab):
+            self.tabs.setTabVisible(self.tabs.indexOf(tab), tab is first)
 
     def _show_graph(self, folder):
         project = GraphProject(folder)
         self.graph_tab.show_project(project)                        # first: it may not be readable, and then all stays as it is
-        self.prep_tab.show_project(None)
-        self.generate_tab.show_project(None)
         self.project = project
         self._show_tabs(self.graph_tab)
         self._update()
 
-    def show_print_settings(self):
-        self.tabs.setCurrentWidget(self.prep_tab)
-        self.prep_tab.list.setCurrentItem(self.prep_tab.items["print"])
-
     def _update(self):
-        self.setWindowTitle(f"{self.project.name}[*] - {APP_NAME}" if self.project else APP_NAME)
-        self.setWindowModified(bool(self.project and self.project.modified))
-        self.save_action.setEnabled(self.isWindowModified())
+        self.setWindowTitle(f"{self.project.name} - {APP_NAME}" if self.project else APP_NAME)
         self.folder_action.setEnabled(self.project is not None)
         self.close_action.setEnabled(self.project is not None)
-        self.prep_tab.show_saved()
-        self.generate_tab.show_saved()
 
-    # ---------------------------------------------------------------- one after the other
     @property
     def running(self):
-        return self.prep_tab.running or self.generate_tab.running or self.graph_tab.running
-
-    # The tiler reads the layers the prep stages make, all the time it runs, and on Windows a file that is being read can't be replaced.
-    def may_prep(self):
-        if self.generate_tab.running:
-            self.error("Prep blocked", "Build running (Generate tab). Wait or stop it.")
-            return False
-        self.generate_tab.stop_check()
-        self.generate_tab.tile_view.stop()
-        return True
-
-    def may_build(self):
-        if self.prep_tab.running:
-            self.error("Build blocked", "Prep stages running.")
-            return False
-        return True
+        return self.graph_tab.running
 
     # ---------------------------------------------------------------- questions
     def may_leave(self):
-        """True if the open project can be left: nothing to save, saved now, or the changes may go; and nothing is running any more."""
-        if self.project and self.project.modified:
-            choice = self.ask_unsaved()
-            if choice != "discard" and not (choice == "save" and self.save()):
-                return False
-        if self.prep_tab.running:
-            if not self.ask("Prep stages running.", "Stop? Finished stages are kept.", "Stop"):
-                return False
-        if self.generate_tab.running:
-            if not self.ask("Build running.", "Stop? Finished tiles are kept; tiles in progress restart.", "Stop"):
-                return False
-        if self.graph_tab.running:
-            if not self.ask("Nodes running.", "Stop? Finished nodes are kept.", "Stop"):
-                return False
-        self.prep_tab.stop()
-        self.generate_tab.stop()
+        """True if the open project can be left: nothing is running any more (a graph is saved with every change)."""
+        if self.graph_tab.running and not self.ask("Nodes running.", "Stop? Finished nodes are kept.", "Stop"):
+            return False
         self.graph_tab.stop()
         return True
-
-    def ask_unsaved(self):
-        b = QMessageBox.StandardButton
-        answer = QMessageBox.question(self, APP_NAME, f"Save the changes to {self.project.name}?", b.Save | b.Discard | b.Cancel, b.Save)
-        return {b.Save: "save", b.Discard: "discard"}.get(answer, "cancel")
 
     def ask(self, text, question, yes):
         box = QMessageBox(QMessageBox.Icon.Warning, APP_NAME, text, QMessageBox.StandardButton.Cancel, self)

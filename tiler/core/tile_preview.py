@@ -1,6 +1,5 @@
 """What a tile will look like, worked out from the tiler's inputs in seconds, without building it.
 
-    python -m tiler.core.tile_preview <project>/project.toml --tile 3 --out tile_03.npz
     python -m tiler.core.tile_preview <node project> --node build_tiles --tile 3 --out tile_03.npz
 
 Only what lies near the tile is read. Heights, coast and the order of the colours follow the tiler's own rules; colour borders are as fine as the
@@ -9,7 +8,6 @@ draws the tile in 3D (tiler.ui.solid), or from above with picture(), so those ca
 
 --tile layout: all sheets of the layout together (LayoutPicture); --tile bowties: the keys of the connectors on their plates (KeysPicture)."""
 import argparse
-import json
 from pathlib import Path
 from typing import NamedTuple
 
@@ -22,7 +20,6 @@ from rasterio.transform import from_origin
 from shapely.geometry import box
 
 from tiler.core.common import KEYS, LAYOUT, utf8_output
-from tiler.core.config import load_config
 from tiler.core.layout import bowtie_pockets, bullnose_levels, load_bowties, mount_circles
 from tiler.core.relief import curve
 
@@ -462,19 +459,15 @@ def load(path):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Work out what a tile will look like, without building it.")
-    ap.add_argument("config", help="project TOML file, or the folder of a node project")
-    ap.add_argument("--node", help="node project: the Build Tiles node")
+    ap.add_argument("folder", help="the folder of a node project")
+    ap.add_argument("--node", required=True, help="its Build Tiles node")
     ap.add_argument("--tile", required=True, help="its name in the grid, or the name of its file (3 or tile_03), or layout, or bowties")
     ap.add_argument("--out", required=True, help="file to write (.npz)")
-    ap.add_argument("--with", dest="settings", default="{}", help="settings to use instead of those in the file, as JSON: {\"BULLNOSE_ENABLED\": true}")
     ap.add_argument("--events", action="store_true", help="accepted like in the other commands; there is nothing to tell")
     a = ap.parse_args(argv)
     utf8_output()
-    if a.node:
-        from tiler.core.nodes.tiles import graph_config                # here: the nodes use this module
-        cfg = graph_config(Path(a.config).resolve(), a.node)
-    else:
-        cfg = load_config(Path(a.config).resolve(), **json.loads(a.settings))
+    from tiler.core.nodes.tiles import graph_config                    # here: the nodes use this module
+    cfg = graph_config(Path(a.folder).resolve(), a.node)
     save(read_layout(cfg) if a.tile == LAYOUT else read_keys(cfg) if a.tile == KEYS else read_tile(cfg, a.tile), a.out)
 
 

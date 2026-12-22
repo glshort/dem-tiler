@@ -11,13 +11,13 @@ from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import QApplication
 from shapely.geometry import Point, box
 
-from synthetic import CENTRE, CRS, make_project
-from test_pipeline import run
-from test_sources import set_line
+from synthetic import CENTRE, CRS, make_project, prepare, run
+from test_graph import synthetic_graph
+from test_nodes import add, read
 from tiler.core import fetch
 from tiler.core.config import read_toml
 from tiler.core.outline import joined_outline, with_sea
-from tiler.core.prep_inputs import load_config, read_union
+from tiler.core.prep_tools import read_union
 from tiler.core.graph import Graph
 from tiler.ui import us_states
 from tiler.ui.main_window import MainWindow
@@ -83,12 +83,12 @@ def test_alaska_and_hawaii(tmp_path):
 
 def test_small_glaciers_are_judged_in_groups():
     """Two specks closer than the thinnest line count as one and stay; a speck alone goes; a big glacier stays."""
-    from tiler.core.prep_inputs import ice_gap_m, ice_groups
-    C = {"NOZZLE_MM": 0.4, "SCALE": 4000.0}                              # the thinnest line, 0.25 mm, is 1 m here
-    assert ice_gap_m(C) == pytest.approx(1.0)
+    from tiler.core.nodes.ice import gap_m, groups
+    gap = gap_m(0.4, 4000.0)                                             # the thinnest line, 0.25 mm, is 1 m here
+    assert gap == pytest.approx(1.0)
     pair, alone, big = [box(0, 0, 1, 1), box(1.8, 0, 2.8, 1)], box(10, 0, 11, 1), box(20, 0, 22, 2)
-    assert ice_groups(C, [*pair, alone, big], 1.5).tolist() == [True, True, False, True]
-    assert ice_groups(C, [box(0, 0, 1, 1), box(2.2, 0, 3.2, 1)], 1.5).tolist() == [False, False]   # 1.2 m apart: each alone
+    assert groups([*pair, alone, big], 1.5, gap).tolist() == [True, True, False, True]
+    assert groups([box(0, 0, 1, 1), box(2.2, 0, 3.2, 1)], 1.5, gap).tolist() == [False, False]   # 1.2 m apart: each alone
 
 
 def test_land_around_the_state(tmp_path):
@@ -140,18 +140,17 @@ def test_unmapped_land_added_later(tmp_path):
 
 def test_a_filter_for_each_file(tmp_path):
     """Unmapped land from two files, each with its own filter (their attributes differ)."""
-    _, prep = make_project(tmp_path)
+    make_project(tmp_path)
     cx, cy = CENTRE
     a = box(cx + 2_000, cy - 3_000, cx + 4_000, cy + 3_000)
     gpd.GeoDataFrame({"state": ["x", "y"]}, geometry=[a, box(cx + 6_000, cy, cx + 7_000, cy + 1_000)], crs=CRS).to_file(tmp_path / "one.gpkg")
     gpd.GeoDataFrame({"country": ["z"]}, geometry=[box(cx - 7_000, cy, cx - 6_000, cy + 1_000)], crs=CRS).to_file(tmp_path / "two.gpkg")
     whole, n = read_union([tmp_path / "one.gpkg", tmp_path / "two.gpkg"], CRS, where=["state = 'x'", ""])
     assert n == 2 and whole.area == pytest.approx(a.area + 1e6)
-    text = prep.read_text(encoding="utf-8")
-    prep.write_text(text + '\n[unmapped]\nUNMAPPED_SOURCE = ["one.gpkg", "two.gpkg"]\nUNMAPPED_WHERE = ["state = \'x\'"]\nUNMAPPED_MIN_ISLAND_KM2 = 0.0\n',
-                    encoding="utf-8")
-    with pytest.raises(SystemExit, match="one per file"):
-        load_config(prep)
+    g = prepare(tmp_path, unmapped=True, now=False)
+    g.set("beyond", "source", ["one.gpkg", "two.gpkg"])
+    g.set("beyond", "where", ["state = 'x'"])
+    assert any("one per file" in p for p in g.problems("beyond")), g.problems("beyond")
 
 
 def test_iowa_as_made_by_hand():
@@ -294,94 +293,91 @@ def test_strip_of_sea():
     assert alone.area == pytest.approx(state.buffer(20).area, rel=0.01)
 
 
-def test_strip_of_sea_in_the_stage(tmp_path):
+def test_strip_of_sea_in_the_node(tmp_path):
     """From the settings to the border: the width on the print, the print size with the sea in it, neighbours from both files."""
-    _, prep = make_project(tmp_path, overrides={"paths": {"BORDER_PATH": "interim/outer_border.gpkg"}})
-    (tmp_path / "outer_border.gpkg").unlink()
+    make_project(tmp_path)
     cx, cy = CENTRE
     mine, theirs, abroad = box(cx - 20_000, cy - 10_000, cx, cy + 10_000), box(cx, cy - 10_000, cx + 20_000, cy + 10_000), box(cx - 60_000, cy - 40_000, cx + 60_000, cy - 10_000)
     gpd.GeoDataFrame({"name": ["mine", "theirs"]}, geometry=[mine, theirs], crs=CRS).to_file(tmp_path / "land_source.gpkg", driver="GPKG")
     world = gpd.GeoDataFrame({"name": ["home", "abroad"]}, geometry=[mine.union(theirs), abroad.segmentize(1_000)], crs=CRS).to_crs(4326)
     world.to_file(tmp_path / "world.gpkg", driver="GPKG")
-    plain = """
-[outer_border]
-BORDER_MARGIN_MM = 0
-BORDER_CLOSE_GAPS_MM = 2.0
-BORDER_SMOOTH_MM = 0.5
-BORDER_SMOOTH_PASSES = 3
-BORDER_STRAIGHT_MIN_MM = 60.0
-BORDER_MIN_PART_PERCENT = 0
-"""
-    text = prep.read_text(encoding="utf-8").replace("[land_mask]", "[land_mask]\nLAND_WHERE = \"name = 'mine'\"") + plain
-    prep.write_text(text, encoding="utf-8")
+    g = synthetic_graph(tmp_path, margin_mm=0, close_gaps_mm=2.0, smooth_mm=0.5, smooth_passes=3, straight_min_mm=60.0, min_part_percent=0)
+    g.set("region", "where", "name = 'mine'")
+    g.save()
 
     def border():
-        run("tiler.core.prep_inputs", prep, "--only", "outer_border")
-        return gpd.read_file(tmp_path / "interim" / "outer_border.gpkg").union_all()
-    assert border().symmetric_difference(mine).area < 1
-    sea = "BORDER_SEA_MM = 5.0\nBORDER_NEIGHBOURS = \"world.gpkg\"\nBORDER_NEIGHBOURS_WHERE = \"name <> 'home'\"\n"
-    prep.write_text(text + sea, encoding="utf-8")
-    g = border()
-    mm = load_config(prep)["SCALE"] / 1000
-    x0, y0, x1, y1 = g.bounds
-    assert max(x1 - x0, y1 - y0) / mm == pytest.approx(80) and (cx - 20_000 - x0) / mm == pytest.approx(5, abs=0.05)
+        out = run("tiler.core.graph", tmp_path, "--to", "border")
+        return read(tmp_path, "border", "outer_border.gpkg").union_all(), out
+    assert border()[0].symmetric_difference(mine).area < 1
+    g.set("border", "sea_mm", 5.0)
+    g.set("region", "neighbours", "world.gpkg")
+    g.set("region", "neighbours_where", "name <> 'home'")
+    g.save()
+    shape, _ = border()
+    x0, y0, x1, y1 = shape.bounds
+    mm = max(x1 - x0, y1 - y0) / 80                                       # 80 mm with the sea
+    assert (cx - 20_000 - x0) / mm == pytest.approx(5, abs=0.05)
     assert (y1 - cy - 10_000) / mm == pytest.approx(5, abs=0.05) and max(x1 - cx, cy - 10_000 - y0) < 0.15 * mm       # half a step of the line half way
-    assert g.intersection(theirs.union(abroad)).area < 0.01 * mm ** 2
-    assert "Outermost border: up to date" in run("tiler.core.prep_inputs", prep, "--only", "outer_border")
+    assert shape.intersection(theirs.union(abroad)).area < 0.01 * mm ** 2
+    assert border()[1].startswith("0 of")
     (tmp_path / "world.gpkg").unlink()
-    assert "world.gpkg" in run("tiler.core.prep_inputs", prep, "--status").split("\n")[1]
+    from tiler.core.runner import status
+    said = {s["node"]: s for s in status(g)}
+    assert "world.gpkg" in said["region"]["text"] + said["border"]["text"], said
 
 
 def test_small_parts_are_judged_at_the_final_scale(tmp_path):
     """A speck far off sets the scale at first and makes a near island look too small; once the speck is left out, the island is big enough."""
-    _, prep = make_project(tmp_path, overrides={"paths": {"BORDER_PATH": "interim/outer_border.gpkg"}})
-    (tmp_path / "outer_border.gpkg").unlink()
+    make_project(tmp_path)
     cx, cy = CENTRE
     main, near, speck = box(cx - 20_000, cy - 10_000, cx, cy + 10_000), box(cx + 5_000, cy, cx + 6_000, cy + 1_000), box(cx + 200_000, cy, cx + 200_100, cy + 100)
     gpd.GeoDataFrame({"name": ["main", "near", "speck"]}, geometry=[main, near, speck], crs=CRS).to_file(tmp_path / "land_source.gpkg", driver="GPKG")
-    prep.write_text(prep.read_text(encoding="utf-8") + """
-[outer_border]
-BORDER_MARGIN_MM = 0
-BORDER_CLOSE_GAPS_MM = 2.0
-BORDER_SMOOTH_MM = 0.5
-BORDER_SMOOTH_PASSES = 3
-BORDER_STRAIGHT_MIN_MM = 60.0
-BORDER_MIN_PART_PERCENT = 0
-BORDER_MIN_PART_MM2 = 1.0
-""", encoding="utf-8")
-    run("tiler.core.prep_inputs", prep, "--only", "outer_border")
-    g = gpd.read_file(tmp_path / "interim" / "outer_border.gpkg").union_all()
+    synthetic_graph(tmp_path, margin_mm=0, close_gaps_mm=2.0, smooth_mm=0.5, smooth_passes=3, straight_min_mm=60.0, min_part_percent=0, min_part_mm2=1.0)
+    run("tiler.core.graph", tmp_path, "--to", "border")
+    g = read(tmp_path, "border", "outer_border.gpkg").union_all()
     assert g.contains(near.centroid) and not g.intersects(speck) and g.bounds[2] == pytest.approx(cx + 6_000)
+
+
+def water_graph(folder, **water):
+    make_project(folder, variant="veg")
+    g = prepare(folder, now=False)
+    add(g, "water_data", "lakes", {"extents": "land"}, files="lakes.gpkg")
+    add(g, "surface_water", "water", {"data": "lakes", "extents": "land"}, **water)
+    g.save()
+    return g
 
 
 def test_several_water_files(tmp_path):
     """Lakes spread over two files, one of them in both, give what one file gives."""
-    _, prep = make_project(tmp_path, variant="veg")
-    run("tiler.core.prep_inputs", prep, "--only", "land_mask,water")
-    whole = gpd.read_file(tmp_path / "interim" / "water_mask.gpkg").union_all()
+    g = water_graph(tmp_path)
+    run("tiler.core.graph", tmp_path, "--to", "water")
+    whole = read(tmp_path, "water", "surface_water.gpkg").union_all()
     lakes = gpd.read_file(tmp_path / "lakes.gpkg")
     lakes.iloc[:2].to_file(tmp_path / "a.gpkg")
     lakes.iloc[1:].to_file(tmp_path / "b.gpkg")
     assert read_union([tmp_path / "a.gpkg", tmp_path / "b.gpkg"], CRS)[1] == len(lakes) + 1
-    set_line(prep, "WATER_SOURCE", '["a.gpkg", "b.gpkg"]')
-    out = run("tiler.core.prep_inputs", prep, "--only", "water")
-    assert "a.gpkg and b.gpkg" in out
-    assert gpd.read_file(tmp_path / "interim" / "water_mask.gpkg").union_all().symmetric_difference(whole).area < 1
-    assert "Surface water: up to date" in run("tiler.core.prep_inputs", prep, "--only", "water")
+    g.set("lakes", "files", ["a.gpkg", "b.gpkg"])
+    g.save()
+    out = run("tiler.core.graph", tmp_path, "--to", "water")
+    assert "a.gpkg and b.gpkg" in out, out
+    assert read(tmp_path, "water", "surface_water.gpkg").union_all().symmetric_difference(whole).area < 1
+    assert run("tiler.core.graph", tmp_path, "--to", "water").startswith("0 of")
 
 
 def test_several_files_of_rivers_as_lines(tmp_path):
     """Rivers drawn as lines spread over two files give what one file gives."""
-    _, prep = make_project(tmp_path, variant="veg")
+    g = water_graph(tmp_path, rivers="rivers.gpkg", lines_width_mm=0.4)
+    g.remove("lakes")
+    g.save()
     lines = gpd.GeoDataFrame({"UPLAND_SKM": [5000, 5000]}, geometry=[shapely.LineString([(CENTRE[0] - 3000, CENTRE[1] + d), (CENTRE[0] + 3000, CENTRE[1] + d)])
                                                                      for d in (-2000, 2000)], crs=CRS)
     lines.to_file(tmp_path / "rivers.gpkg")
     lines.iloc[:1].to_file(tmp_path / "r1.gpkg")
     lines.iloc[1:].to_file(tmp_path / "r2.gpkg")
-    set_line(prep, "WATER_SOURCE", '""\nWATER_LINES_SOURCE = "rivers.gpkg"\nWATER_LINES_WIDTH_M = 200.0')
-    run("tiler.core.prep_inputs", prep, "--only", "land_mask,water")
-    whole = gpd.read_file(tmp_path / "interim" / "water_mask.gpkg").union_all()
+    run("tiler.core.graph", tmp_path, "--to", "water")
+    whole = read(tmp_path, "water", "surface_water.gpkg").union_all()
     assert len(shapely.get_parts(whole)) == 2
-    set_line(prep, "WATER_LINES_SOURCE", '["r1.gpkg", "r2.gpkg"]')
-    assert "r1.gpkg and r2.gpkg" in run("tiler.core.prep_inputs", prep, "--only", "water")
-    assert gpd.read_file(tmp_path / "interim" / "water_mask.gpkg").union_all().symmetric_difference(whole).area < 1
+    g.set("water", "rivers", ["r1.gpkg", "r2.gpkg"])
+    g.save()
+    assert "r1.gpkg and r2.gpkg" in run("tiler.core.graph", tmp_path, "--to", "water")
+    assert read(tmp_path, "water", "surface_water.gpkg").union_all().symmetric_difference(whole).area < 1

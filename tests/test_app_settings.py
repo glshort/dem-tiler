@@ -121,6 +121,6 @@ def test_numbers_side_by_side(make_window):
     assert [f.value() for f in (tab.downloads, tab.stages, tab.tiles)] == [3, 3, 3]
     for field, n in ((tab.downloads, 5), (tab.stages, 2), (tab.tiles, 6)):
         field.setValue(n)
-    assert w.generate_tab.tile_view.at_once() == 6
+    assert w.app_tab.tiles.value() == 6
     again = make_window().app_tab
     assert [f.value() for f in (again.downloads, again.stages, again.tiles)] == [5, 2, 6]

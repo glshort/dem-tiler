@@ -6,21 +6,6 @@ from tiler.core.us_states import *  # noqa: F401,F403  (the app and its other re
 NAME = "US states"
 
 
-def states_of(project):
-    """The states an old project of this template is for: from LAND_WHERE, or Alaska alone with the DNR coastline; [] if neither says."""
-    import re
-    where = project.get("LAND_WHERE", "", "prep") or ""
-    if m := re.search(r"STUSPS\s+(?:IN\s*\(([^)]*)\)|=\s*('[A-Z]{2}'))", where, re.I):
-        return [s for s in re.findall(r"'([A-Z]{2})'", m[1] or m[2]) if s in data()["states"]]
-    return ["AK"] if str(project.get("LAND_SOURCE", "", "prep") or "").endswith(DNR) else []
-
-
-def neighbours(project):
-    """For the unmapped stage added to an old project of this template."""
-    states = states_of(project)
-    return land_around(states) if states else []
-
-
 def graph(folder, states, print_mm, sea_mm=0, around=False):
     """The graph of a new project for these states (not saved). sea_mm: width of a strip of sea along the coasts, 0 = none. around: the map goes on
     past the state line, with the land around in one plain colour and sea all round (the Outer Border's own margin); sea_mm then counts for nothing."""

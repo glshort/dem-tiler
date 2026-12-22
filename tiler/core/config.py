@@ -1,4 +1,4 @@
-"""The tiler's settings: load_config(project.toml) -> Config, checked, with defaults and derived values filled in.
+"""The tiler's settings: make_config(values) -> Config, checked, with defaults and derived values filled in. The values come from the graph (nodes/tiles.py).
 
 Config is read-only and is passed to every function (and sent to every worker process) that needs a setting: cfg.BASE_MM etc.
 Attribute names are the keys of the TOML file. configs/defaults.toml explains what each one does."""
@@ -30,7 +30,7 @@ REQUIRED_KEYS = (
 )
 UNUSED_KEYS = (                    # still accepted, but no longer do anything
     "COMBINED_3MF", "KEYS_PLATE_WIDTH_MM", "TEMPLATES_3MF",
-    "DOVETAIL_ENABLED", "DOVETAIL_WIDTH_MM", "DOVETAIL_WAIST_MM", "DOVETAIL_LENGTH_MM", "DOVETAIL_EDGE_MARGIN_MM",         # now the prep stage bowties
+    "DOVETAIL_ENABLED", "DOVETAIL_WIDTH_MM", "DOVETAIL_WAIST_MM", "DOVETAIL_LENGTH_MM", "DOVETAIL_EDGE_MARGIN_MM",         # now the node Connectors
     "DOVETAIL_TWO_KEY_RATIO", "DOVETAIL_TWO_KEY_INSET", "DOVETAIL_FALLBACK_SCALES",
 )
 OPTIONAL_KEYS = (                  # may be omitted in the file -> None (or the default given in _fill_defaults)
@@ -276,29 +276,20 @@ def suggested_exag(dem_path, scale, from_lowest=False, power=1.0):
     return float(found.factor) if found else FALLBACK_EXAG
 
 
-def load_config(path, **instead):
-    """Config of the project file `path`. Reads the outermost border too when SCALE has to be worked out from PRINT_SIZE_MM.
-    instead: other values than those in the file, e.g. BORDER_PATH=a copy."""
-    path = Path(path).resolve()
-    v = read_toml(path)
-    v.update(instead)
-    return make_config(v, path)
-
-
 def make_config(v, path):
     """Config of these values (every key there, None = left out). path: the file they come from. PAINT among them = the layers and their order,
     instead of those of the ..._PATH settings."""
     v["CONFIG_PATH"] = path
     v["IGNORED_KEYS"] = [k for k in UNUSED_KEYS if v[k] is not None]
 
-    # projection and print scale (rules shared with prep_inputs.py)
+    # projection and print scale (rules in common.py)
     v["CRS"] = parse_crs(v["CRS"])
     check_print_settings(v["PRINT_SIZE_MM"], v["PRINT_SIZE_AXIS"], v["NOZZLE_MM"], v["CELL_NOZZLE_RATIO"])
     v["SCALE_FROM_SIZE"] = v["SCALE"] is None
     if v["SCALE_FROM_SIZE"]:
         if not v["BORDER_PATH"] or not Path(v["BORDER_PATH"]).is_file():
             raise SystemExit(f"There is no outermost border yet, and the scale depends on it (BORDER_PATH: {v['BORDER_PATH'] or 'not set'}). "
-                             f"Run the prep stage Outermost border first, or set BORDER_PATH to a file of your own.")
+                             f"Run the node Outer Border first.")
         v["SCALE"] = print_scale(v["BORDER_PATH"], v["CRS"], v["PRINT_SIZE_MM"], v["PRINT_SIZE_AXIS"])
     elif not v["SCALE"] > 0:
         raise SystemExit("config: SCALE must be > 0 (or omit it to work it out from PRINT_SIZE_MM)")

@@ -1,5 +1,4 @@
 """The tile preview: the same land, heights and colours as the tile that is built."""
-import json
 import subprocess
 import sys
 import zipfile
@@ -8,17 +7,16 @@ from xml.etree import ElementTree
 import numpy as np
 import pytest
 
-from synthetic import ROOT, make_project
+from synthetic import ROOT, project as prepared, run, tiler_config
+from test_graph_tiles import tiles_graph
 from tiler.core import build_tiles, tile_preview
-from tiler.core.config import load_config
+from tiler.core.nodes.tiles import graph_config
 from tiler.core.tile_preview import MATERIALS, picture, read_tile
 
 
 @pytest.fixture(scope="module")
 def project(tmp_path_factory):
-    build, prep = make_project(tmp_path_factory.mktemp("map"), variant="full")
-    subprocess.run([sys.executable, "-m", "tiler.core.prep_inputs", str(prep)], cwd=ROOT, check=True, capture_output=True)
-    return build
+    return prepared(tmp_path_factory.mktemp("map"), variant="full")
 
 
 def at(tile, cfg, dx, dy, east=True, north=True):
@@ -31,7 +29,7 @@ def at(tile, cfg, dx, dy, east=True, north=True):
 
 
 def test_every_colour_is_in_its_place(project):
-    cfg = load_config(project)
+    cfg = tiler_config(project)
     tile = read_tile(cfg, "4")                                       # north-east
     for place, what in (((500, 500), "SURFACE_ICE_FILAMENT"), ((4_000, 3_000), "SURFACE_WATER_FILAMENT"), ((6_000, 500), "ALL_VEG_FILAMENT"),
                         ((1_000, 9_000), "LAND_BASE_FILAMENT"), ((14_000, 10_000), "BAMBU_SEA_FILAMENT")):
@@ -51,8 +49,8 @@ def test_layers_drawn_on_unmapped_land(project, tmp_path):
     cx, cy = CENTRE
     ice = box(cx + 13_000, cy - 5_000, cx + 17_000, cy - 1_000)
     gpd.GeoDataFrame(geometry=[ice], crs=CRS).to_file(tmp_path / "ice.gpkg", driver="GPKG")
-    off = load_config(project, SURFACE_ICE_PATH=str(tmp_path / "ice.gpkg"))
-    on = load_config(project, SURFACE_ICE_PATH=str(tmp_path / "ice.gpkg"), ICE_IN_UNMAPPED=True)
+    off = tiler_config(project, SURFACE_ICE_PATH=str(tmp_path / "ice.gpkg"))
+    on = tiler_config(project, SURFACE_ICE_PATH=str(tmp_path / "ice.gpkg"), ICE_IN_UNMAPPED=True)
     assert at(read_tile(off, "2"), off, 15_000, -3_000, north=False) == "UNMAPPED_FILAMENT"
     tile = read_tile(on, "2")
     assert at(tile, on, 15_000, -3_000, north=False) == "SURFACE_ICE_FILAMENT"
@@ -64,12 +62,12 @@ def test_layers_drawn_on_unmapped_land(project, tmp_path):
     assert build_tiles.unmapped_paint(on, unmapped, {"ICE": ice}).equals(unmapped.difference(ice))
     assert build_tiles.unmapped_paint(on, unmapped, {"ICE": None, "WATER": ice}) is unmapped      # WATER_IN_UNMAPPED is off
     assert build_tiles.tile_signature(off) != build_tiles.tile_signature(on)
-    assert build_tiles.tile_signature(off) == build_tiles.tile_signature(load_config(project, SURFACE_ICE_PATH=str(tmp_path / "ice.gpkg"),
+    assert build_tiles.tile_signature(off) == build_tiles.tile_signature(tiler_config(project, SURFACE_ICE_PATH=str(tmp_path / "ice.gpkg"),
                                                                                     WATER_IN_UNMAPPED=False))
 
 
 def test_as_high_and_as_wide_as_the_tile_that_is_built(project):
-    cfg = load_config(project)
+    cfg = tiler_config(project)
     tile = read_tile(cfg, "4")
     build_tiles.build(cfg, tiles=["4"])
     V, F, _, paint = build_tiles.read_tile_3mf(build_tiles.output_path(cfg, "tile_04"))
@@ -85,7 +83,7 @@ def test_as_high_and_as_wide_as_the_tile_that_is_built(project):
 def test_the_shape_in_3d(project, rounded):
     """Sides, rounded edge, walls and sea, as the app draws them, against the tile that is built."""
     solid = pytest.importorskip("tiler.ui.solid")
-    cfg = load_config(project, BULLNOSE_ENABLED=rounded, OUTPUT_FOLDER=str(project.parent / f"tiles_{rounded}"))
+    cfg = tiler_config(project, BULLNOSE_ENABLED=rounded, OUTPUT_FOLDER=str(project.parent / f"tiles_{rounded}"))
     tile = read_tile(cfg, "4")
     build_tiles.build(cfg, tiles=["4"])
     V, F, _, _ = build_tiles.read_tile_3mf(build_tiles.output_path(cfg, "tile_04"))
@@ -161,7 +159,7 @@ def across_openings(tile):
 
 def test_pockets_are_open_at_the_side(project):
     from shapely.geometry import Polygon
-    cfg = load_config(project)
+    cfg = tiler_config(project)
     assert [across_openings(read_tile(cfg, name)) for name in "1234"] == [0] * 4
     # a slanted seam, where the corners of a pocket can't lie exactly on it
     tile = Polygon([(0, 0), (100, 7), (93, 61), (-3, 55)])
@@ -174,9 +172,9 @@ def test_pockets_are_open_at_the_side(project):
 
 def test_drawn_by_the_graphics_card(project, layout_border, tmp_path):
     """In a process of its own, with the system's real screen: the other tests run without one."""
-    tile_preview.save(read_tile(load_config(project), "4"), tmp_path / "t.npz")
-    tile_preview.save(tile_preview.read_layout(load_config(project, OVERHANG_PATH=layout_border)), tmp_path / "l.npz")
-    tile_preview.save(tile_preview.read_keys(load_config(project, OVERHANG_PATH=layout_border)), tmp_path / "k.npz")
+    tile_preview.save(read_tile(tiler_config(project), "4"), tmp_path / "t.npz")
+    tile_preview.save(tile_preview.read_layout(tiler_config(project, OVERHANG_PATH=layout_border)), tmp_path / "l.npz")
+    tile_preview.save(tile_preview.read_keys(tiler_config(project, OVERHANG_PATH=layout_border)), tmp_path / "k.npz")
     code = """
 import sys
 from PySide6.QtWidgets import QApplication
@@ -254,7 +252,7 @@ v.show_tile(None, None, 0)
 
 def test_light_and_exaggeration(project):
     """Lit from the north-west; with another exaggeration only the slopes change."""
-    cfg = load_config(project)
+    cfg = tiler_config(project)
     colours = {m: (100, 100, 100) for m in MATERIALS}
     bright = {}
     for name in "23":                                               # south-east and north-west of the summit
@@ -270,7 +268,7 @@ def test_light_and_exaggeration(project):
 
 def test_the_other_tiles_as_lines(project):
     """The outermost border (80 x 60 mm) and the edges between the tiles, without what belongs to this one."""
-    cfg = load_config(project)
+    cfg = tiler_config(project)
     for name, west, south in (("4", 0, 0), ("1", -40, -30)):         # where this tile's south-west corner lies from the middle of the map
         tile = read_tile(cfg, name)
         left, bottom = (tile.size_mm[0] - 40 if west else 0), (tile.size_mm[1] - 30 if south else 0)           # the rounded edge lies further out
@@ -289,7 +287,7 @@ def test_the_other_tiles_as_lines(project):
 def layout_border(project):
     """2 mm inside the outermost border."""
     import geopandas as gpd
-    cfg = load_config(project)
+    cfg = tiler_config(project)
     sea = gpd.read_file(cfg.BORDER_PATH).to_crs(cfg.CRS)
     path = project.parent / "layout_border_of_test.gpkg"
     sea.geometry.buffer(-2 * cfg.MM_TO_M, join_style=2).to_file(path)
@@ -311,7 +309,7 @@ def volumes(path):
 def test_the_keys_of_the_connectors(project, layout_border):
     """As many, as big and as thick as those in the file, on plates; those that go with the layout next to them."""
     solid = pytest.importorskip("tiler.ui.solid")
-    cfg = load_config(project, OVERHANG_PATH=layout_border, OUTPUT_FOLDER=str(project.parent / "tiles_keys"))
+    cfg = tiler_config(project, OVERHANG_PATH=layout_border, OUTPUT_FOLDER=str(project.parent / "tiles_keys"))
     keys = tile_preview.read_keys(cfg)
     build_tiles.build(cfg, tiles=["bowties"])
     built = volumes(build_tiles.output_path(cfg, "bowties"))
@@ -329,14 +327,14 @@ def test_the_keys_of_the_connectors(project, layout_border):
     assert solid_volume(keys, 0.0) == pytest.approx(sum(built), rel=1e-3)
     assert solid_volume(keys, 3.0) - solid_volume(keys, 0.0) == pytest.approx(3 * one * keys.layout_keys, rel=1e-3)
     assert keys.faces[..., 0].max() < 350 < 350 * 1.2 < keys.layout_faces[..., 0].min()          # each on its own plate
-    assert tile_preview.read_keys(load_config(project, OVERHANG_PATH="")).layout_keys == 0
+    assert tile_preview.read_keys(tiler_config(project, OVERHANG_PATH="")).layout_keys == 0
     assert (tile_preview.layout_picture(keys, (150, 150, 150), (20, 20, 20))[..., 3] > 0).any()
 
 
 def test_the_layout(project, layout_border):
     """All sheets where they belong, with the shapes of the layout that is built, under the lines of all tiles."""
     solid = pytest.importorskip("tiler.ui.solid")
-    cfg = load_config(project, OVERHANG_PATH=layout_border, MARK_ID_ENABLED=True, MARK_ARROW_ENABLED=True, OUTPUT_FOLDER=str(project.parent / "tiles_layout"))
+    cfg = tiler_config(project, OVERHANG_PATH=layout_border, MARK_ID_ENABLED=True, MARK_ARROW_ENABLED=True, OUTPUT_FOLDER=str(project.parent / "tiles_layout"))
     layout = tile_preview.read_layout(cfg)
     assert layout.sheets == 4 and layout.size_mm == pytest.approx((80, 60), abs=0.3)
     assert layout.faces.min(axis=(0, 1)) == pytest.approx([2, 2], abs=0.2) and layout.faces.max(axis=(0, 1)) == pytest.approx([78, 58], abs=0.2)
@@ -351,9 +349,9 @@ def test_the_layout(project, layout_border):
     build_tiles.build(cfg, tiles=["layout"])
     built = sorted((v / cfg.TEMPLATES_HEIGHT_MM for v in volumes(build_tiles.output_path(cfg, "layout"))), reverse=True)[:4]          # the rest are the keys
     assert sorted(map(quarter, range(4)), reverse=True) == pytest.approx(built, rel=0.002)
-    plain = tile_preview.read_layout(load_config(project, OVERHANG_PATH=layout_border, MARK_ID_ENABLED=False, MARK_ARROW_ENABLED=False))
+    plain = tile_preview.read_layout(tiler_config(project, OVERHANG_PATH=layout_border, MARK_ID_ENABLED=False, MARK_ARROW_ENABLED=False))
     assert area(plain.faces) > area(layout.faces) + 10               # number and arrow are cut through
-    alone = {key: area(tile_preview.read_layout(load_config(project, OVERHANG_PATH=layout_border, **{key: True, other: False})).faces)
+    alone = {key: area(tile_preview.read_layout(tiler_config(project, OVERHANG_PATH=layout_border, **{key: True, other: False})).faces)
              for key, other in (("MARK_ID_ENABLED", "MARK_ARROW_ENABLED"), ("MARK_ARROW_ENABLED", "MARK_ID_ENABLED"))}
     assert all(area(layout.faces) + 1 < a < area(plain.faces) - 1 for a in alone.values())       # each switch on its own
     cut = area(plain.faces) - area(layout.faces)
@@ -373,21 +371,26 @@ def test_the_layout(project, layout_border):
 
 
 def test_one_filament_without_painting(project):
-    tile = read_tile(load_config(project, OUTPUT_FORMAT="stl"), "4")
+    tile = read_tile(tiler_config(project, OUTPUT_FORMAT="stl"), "4")
     assert set(np.unique(tile.material)) <= {0, tile_preview.SEA, tile_preview.UNPAINTED} and tile.highest_m > 0
     assert MATERIALS[tile_preview.UNPAINTED] == MATERIALS[tile_preview.SEA] and MATERIALS[tile_preview.UNMAPPED] == "UNMAPPED_FILAMENT"
 
 
-def test_command_line(project, layout_border, tmp_path):
+def test_command_line(tmp_path):
+    """For a Build Tiles node of a graph, from the results of the nodes before it."""
+    tiles_graph(tmp_path)
+    for node in ("paint", "dem", "holes"):                              # all that Build Tiles reads, but not itself
+        run("tiler.core.graph", tmp_path, "--to", node)
     out = tmp_path / "t.npz"
-    run = [sys.executable, "-m", "tiler.core.tile_preview", str(project), "--out", str(out), "--tile"]
-    subprocess.run([*run, "4"], cwd=ROOT, check=True, capture_output=True)
-    a, b = tile_preview.load(out), read_tile(load_config(project), "4")
+    cmd = [sys.executable, "-m", "tiler.core.tile_preview", str(tmp_path), "--node", "build", "--out", str(out), "--tile"]
+    subprocess.run([*cmd, "4"], cwd=ROOT, check=True, capture_output=True)
+    cfg = graph_config(tmp_path, "build")
+    a, b = tile_preview.load(out), read_tile(cfg, "4")
     assert all((x == y).all() if isinstance(x, np.ndarray) else x == y for x, y in zip(a, b)) and isinstance(a.pixel_mm, float)
-    subprocess.run([*run, "layout", "--with", json.dumps({"OVERHANG_PATH": layout_border})], cwd=ROOT, check=True, capture_output=True)
-    a, b = tile_preview.load(out), tile_preview.read_layout(load_config(project, OVERHANG_PATH=layout_border))
+    subprocess.run([*cmd, "layout"], cwd=ROOT, check=True, capture_output=True)
+    a, b = tile_preview.load(out), tile_preview.read_layout(cfg)
     assert isinstance(a, tile_preview.LayoutPicture) and all((x == y).all() if isinstance(x, np.ndarray) else x == y for x, y in zip(a, b))
-    subprocess.run([*run, "bowties"], cwd=ROOT, check=True, capture_output=True)
+    subprocess.run([*cmd, "bowties"], cwd=ROOT, check=True, capture_output=True)
     assert isinstance(tile_preview.load(out), tile_preview.KeysPicture)
-    bad = subprocess.run([*run, "9"], cwd=ROOT, capture_output=True, text=True)
+    bad = subprocess.run([*cmd, "9"], cwd=ROOT, capture_output=True, text=True)
     assert bad.returncode and "There is no tile '9'" in bad.stderr

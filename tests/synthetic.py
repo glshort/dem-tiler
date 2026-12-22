@@ -194,6 +194,81 @@ def make_project(folder, n_workers=1, variant="basic", overrides=None, fine_pain
     return build, prep
 
 
+def run(module, *args):
+    """python -m module args, from the repository; its output (stops the test if it fails)."""
+    import subprocess
+    r = subprocess.run([sys.executable, "-m", module, *map(str, args)], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    assert r.returncode == 0, r.stdout + r.stderr
+    return r.stdout
+
+
+def in_main(module, *args):
+    """python -m module args in the checkout of `main` that DEM_TILER_COMPARE names (it still has the prep stages and project files); the test is
+    skipped without one. Returns the finished process."""
+    import os
+    import subprocess
+    import pytest
+    main = os.environ.get("DEM_TILER_COMPARE")
+    if not main:
+        pytest.skip("DEM_TILER_COMPARE is not set: no checkout of main to compare with")
+    return subprocess.run([sys.executable, "-m", module, *map(str, args)], cwd=main, capture_output=True, text=True, encoding="utf-8", errors="replace")
+
+
+def tiler_config(path, **instead):
+    """The tiler's Config of a project.toml as make_project writes it (a graph's comes from its Build Tiles node: nodes/tiles.py)."""
+    from tiler.core.config import make_config, read_toml
+    path = Path(path).resolve()
+    v = read_toml(path)
+    v.update(instead)
+    return make_config(v, path)
+
+
+def prepare(folder, unmapped=False, connectors=False, now=True):
+    """The inputs make_project's project.toml takes from interim/, made by a graph: land mask and DEM, inside the box of outer_border.gpkg;
+    unmapped land (variant full) and connectors on its tile cells if asked for. Returns the graph. now=False: saved, not run."""
+    from tiler.core.graph import Graph
+    folder = Path(folder)
+    g = Graph(folder)
+    g.add("region", "frame", source="outer_border.gpkg", crs="EPSG:3338")
+    g.add("region", "island", source="land_source.gpkg", crs="EPSG:3338")
+    g.add("print", size_mm=80.0)
+    g.add("border", margin_mm=0.0)
+    g.connect("frame", "border", "outline")
+    g.connect("print", "border", "print")
+    g.add("land_mask", "land")
+    g.connect("island", "land", "outline")
+    g.add("heights_data", "heights", files=["dem_source.tif"])
+    g.connect("land", "heights", "extents")
+    g.add("dem", fill_max_dist_km=5.0, fill_smoothing=0)
+    g.connect("heights", "dem", "data")
+    g.connect("land", "dem", "extents")
+    made = {"land": ("land_mask.gpkg", "land_mask.gpkg"), "dem": ("dem.tif", "dem.tif")}
+    if unmapped:
+        g.add("unmapped_land", "beyond", source="neighbour.gpkg", where="name = 'neighbour'", min_island_km2=1.0)
+        g.connect("land", "beyond", "mapped_land")
+        g.connect("beyond", "dem", "extents")
+        made["beyond"] = ("unmapped_land.gpkg", "unmapped_mask.gpkg")
+    if connectors:
+        g.add("file", "grid", kind="grid", path="tiles.gpkg")
+        g.add("connectors", "keys", **{k.removeprefix("BOWTIE_").lower(): v for k, v in BOWTIES.items()})
+        g.connect("grid", "keys", "grid")
+        made["keys"] = ("connectors.gpkg", "bowties.gpkg")
+    g.save()
+    if not now:
+        return g
+    run("tiler.core.graph", folder)
+    for node, (name, there) in made.items():
+        (folder / "interim" / there).write_bytes((folder / "interim" / node / name).read_bytes())
+    return g
+
+
+def project(folder, **kw):
+    """make_project with its inputs prepared; returns the path of its project.toml."""
+    build, _ = make_project(folder, **kw)
+    prepare(folder, unmapped=kw.get("variant") == "full", connectors=kw.get("variant") == "full")
+    return build
+
+
 if __name__ == "__main__":
     for p in make_project(sys.argv[1], variant=sys.argv[2] if len(sys.argv) > 2 else "basic"):
         print(p)

@@ -1,8 +1,6 @@
 """New projects for the countries of Europe, North and South America (the basic Countries recipe), and LAND_BOX, which leaves out a country's
 far-off parts."""
 import os
-import subprocess
-import sys
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")               # before Qt starts
 
@@ -12,9 +10,9 @@ from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
 from shapely.geometry import Point
 
-from synthetic import CENTRE, CRS, ROOT, make_project
-from test_pipeline import run
-from test_sources import set_line
+from synthetic import CENTRE, CRS, make_project, run
+from test_graph import synthetic_graph
+from test_nodes import read
 from tiler.core import fetch
 from tiler.core.graph import Graph
 from tiler.ui import countries, regions
@@ -74,7 +72,7 @@ def test_recipe(tmp_path, edge):
 def test_world_file_in_a_utm_zone(tmp_path):
     """Countries on the other side of the world come out of a UTM zone with infinite coordinates: they are cut to the area first, or left out."""
     from shapely.geometry import box
-    from tiler.core.prep_inputs import read_union
+    from tiler.core.prep_tools import read_union
     path = tmp_path / "world.gpkg"
     gpd.GeoDataFrame({"CNTR_ID": ["LU", "BE", "NZ", "RU"]}, geometry=[box(5.7, 49.4, 6.5, 50.2), box(2.5, 49.5, 5.7, 51.5), box(166, -47, 178, -34),
                                                                      box(19, 41, 180, 82)], crs=4326).to_file(path)
@@ -90,26 +88,23 @@ def test_scale_warning():
 
 
 def test_land_box(tmp_path):
-    """One feature, two parts far apart: LAND_BOX keeps only the one inside it, for the border (and so the scale) and the land mask."""
-    from test_pipeline import load_config as load_build
-    cfg, prep = make_project(tmp_path, overrides={"paths": {"BORDER_PATH": "interim/outer_border.gpkg", "OVERHANG_PATH": "interim/outer_border.gpkg"}})
+    """One feature, two parts far apart: Only within (LAND_BOX) keeps only the one inside it, for the border (and so the scale) and the land mask."""
+    make_project(tmp_path)
     cx, cy = CENTRE
     main, far = Point(cx, cy).buffer(11_000), Point(cx + 300_000, cy).buffer(8_000)
     gpd.GeoDataFrame({"code": ["X"]}, geometry=[main.union(far)], crs=CRS).to_crs(4326).to_file(tmp_path / "land_source.gpkg")
     w, s, e, n = gpd.GeoSeries([main.buffer(5_000)], crs=CRS).to_crs(4326).total_bounds
-    set_line(prep, "LAND_SOURCE", f'"land_source.gpkg"\nLAND_BOX = [{w}, {s}, {e}, {n}]')
-    prep.write_text(prep.read_text(encoding="utf-8") + "\n[outer_border]\nBORDER_MARGIN_MM = 0\nBORDER_CLOSE_GAPS_MM = 55.0\nBORDER_SMOOTH_MM = 5.0\n"
-                    "BORDER_SMOOTH_PASSES = 4\nBORDER_STRAIGHT_MIN_MM = 60.0\nBORDER_MIN_PART_PERCENT = 5.0\n", encoding="utf-8")
-    run("tiler.core.prep_inputs", prep)
-    border = gpd.read_file(tmp_path / "interim" / "outer_border.gpkg").union_all()
-    land = gpd.read_file(tmp_path / "interim" / "land_mask.gpkg").union_all()
+    g = synthetic_graph(tmp_path, margin_mm=0, close_gaps_mm=55.0, smooth_mm=5.0, smooth_passes=4, straight_min_mm=60.0, min_part_percent=5.0)
+    g.set("region", "box", [w, s, e, n])
+    g.save()
+    out = run("tiler.core.graph", tmp_path, "--to", "land")
+    border = read(tmp_path, "border", "outer_border.gpkg").union_all()
+    land = read(tmp_path, "land", "land_mask.gpkg").union_all()
     assert border.symmetric_difference(main).area < 1e-3 * main.area and land.symmetric_difference(main).area < 1e-3 * main.area
     x0, _, x1, _ = border.bounds
-    assert (x1 - x0) / load_build(cfg).MM_TO_M == pytest.approx(80)
-    set_line(prep, "LAND_BOX", "[1, 2, 0, 3]")
-    r = subprocess.run([sys.executable, "-m", "tiler.core.prep_inputs", str(prep)], cwd=ROOT, capture_output=True, text=True, encoding="utf-8",
-                       errors="replace")
-    assert r.returncode != 0 and "LAND_BOX must be" in r.stdout + r.stderr
+    assert f"1 : {(x1 - x0) / 80 * 1000:,.0f}" in out, out                       # 80 mm across the part kept
+    g.set("region", "box", [1, 2, 0, 3])
+    assert g.problems("region") == ["Only within must be west, south, east, north in degrees"]
 
 
 def test_dialog_and_window(app, tmp_path):

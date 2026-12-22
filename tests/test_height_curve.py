@@ -1,14 +1,10 @@
 """HEIGHT_CURVE: heights bent by a power, the map's highest land left where it is, the same rule for every tile and the preview."""
-import subprocess
-import sys
-
 import numpy as np
 import pytest
 
-from synthetic import ROOT, make_project
+from synthetic import make_project, project as prepared, tiler_config
 from test_heights_from import high_dem
 from tiler.core import build_tiles, relief
-from tiler.core.config import load_config
 from tiler.core.tile_preview import read_tile
 
 
@@ -25,7 +21,7 @@ def test_the_curve():
 def test_off_unless_set(tmp_path, monkeypatch):
     high_dem(tmp_path / "dem.tif")
     project, _ = make_project(tmp_path / "p")
-    off, one, half = (load_config(project, DEM_PATH=str(tmp_path / "dem.tif"), **more) for more in ({}, {"HEIGHT_CURVE": 1}, {"HEIGHT_CURVE": 0.5}))
+    off, one, half = (tiler_config(project, DEM_PATH=str(tmp_path / "dem.tif"), **more) for more in ({}, {"HEIGHT_CURVE": 1}, {"HEIGHT_CURVE": 0.5}))
     assert off.HEIGHT_CURVE == 1.0
     z = np.array([0, 100, 800], dtype=np.float32)
     assert build_tiles.bend(off, z) is z and build_tiles.map_top(half) == pytest.approx(800)
@@ -34,13 +30,13 @@ def test_off_unless_set(tmp_path, monkeypatch):
     assert build_tiles.tile_signature(off) == build_tiles.tile_signature(one) != build_tiles.tile_signature(half)
     for wrong in (0, 3, "x", True):
         with pytest.raises(SystemExit, match="HEIGHT_CURVE"):
-            load_config(project, HEIGHT_CURVE=wrong)
+            tiler_config(project, HEIGHT_CURVE=wrong)
 
 
 def test_from_the_lowest_land_the_top_is_measured_from_there(tmp_path):
     high_dem(tmp_path / "dem.tif")
     project, _ = make_project(tmp_path / "p")
-    cfg = load_config(project, DEM_PATH=str(tmp_path / "dem.tif"), HEIGHTS_FROM_LOWEST_LAND=True, HEIGHT_CURVE=0.5)
+    cfg = tiler_config(project, DEM_PATH=str(tmp_path / "dem.tif"), HEIGHTS_FROM_LOWEST_LAND=True, HEIGHT_CURVE=0.5)
     assert build_tiles.map_top(cfg) == pytest.approx(800 - 600 + cfg.MIN_LAND_ELEV_M)
 
 
@@ -53,13 +49,11 @@ def test_the_suggestion_follows_the_curve(tmp_path):
 
 @pytest.fixture(scope="module")
 def project(tmp_path_factory):
-    build, prep = make_project(tmp_path_factory.mktemp("map"), variant="full")
-    subprocess.run([sys.executable, "-m", "tiler.core.prep_inputs", str(prep)], cwd=ROOT, check=True, capture_output=True)
-    return build
+    return prepared(tmp_path_factory.mktemp("map"), variant="full")
 
 
 def test_the_preview_bends_as_the_tile_is_built(project):
-    cfg = load_config(project, HEIGHT_CURVE=0.5)
+    cfg = tiler_config(project, HEIGHT_CURVE=0.5)
     straight = read_tile(cfg, "4")
     assert straight.curve == 1.0 and straight.top_m > 0
     tile = straight.bent(0.5)

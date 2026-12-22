@@ -88,7 +88,7 @@ def test_tab_with_and_without_a_project(tmp_path, shared_sources):
     assert [tab.items["dem/"].text(c) for c in (1, 2, 3)] == ["2.0 MB", "a, b", "Pending, 1/3 remaining"]
     assert tab.items["old/"].text(3) == "No project lists it" and str(shared_sources) in tab.summary.text()
     tab.list.setCurrentItem(tab.items["ice/"])
-    assert "the stage's panel in the Prep tab says how" in tab.details.toPlainText() and "Used by: b" in tab.details.toPlainText()
+    assert "the node's panel says how" in tab.details.toPlainText() and "Used by: b" in tab.details.toPlainText()
     tab.list.setCurrentItem(tab.items["old/"])
     assert "old/arcticdem.tif" in tab.details.toPlainText()
 

@@ -10,13 +10,14 @@ from rasterio.features import rasterize
 from rasterio.transform import from_origin
 from shapely.geometry import box
 
-from synthetic import CENTRE, CRS, make_project
+from synthetic import CENTRE, CRS
 from test_fetch import server  # noqa: F401  (a fixture)
-from test_pipeline import run
-from test_sources import set_line
+from synthetic import run
+from test_nodes import read
+from test_states import water_graph
 from test_water_collect import INDEX
 from tiler.core import dem_catalog, water_catalog
-from tiler.core.prep_inputs import add_extra_water
+from tiler.core.nodes.water import add_extra as add_extra_water
 
 
 class Fake:
@@ -84,11 +85,13 @@ def test_extra_water_is_added_where_the_polygons_have_none():
     assert add_extra_water(lake, box(500, 500, 505, 505), cell, min_area=100.0)[0].equals(lake)   # too small
 
 
-def test_the_stage_reads_it_from_the_plan(tmp_path):
-    _, prep = make_project(tmp_path, variant="veg")
-    run("tiler.core.prep_inputs", prep)
+def test_the_node_reads_it_from_the_plan(tmp_path):
+    g = water_graph(tmp_path)
+    g.set("lakes", "where", "kind IN ('Lake', 'River')")                 # as the plan below has it
+    g.save()
+    run("tiler.core.graph", tmp_path, "--to", "water")
     interim = tmp_path / "interim"
-    before = gpd.read_file(interim / "water_mask.gpkg").area.sum()
+    before = read(tmp_path, "water", "surface_water.gpkg").area.sum()
 
     shared = tmp_path / "sources"
     (shared / "water" / "test").mkdir(parents=True)
@@ -109,13 +112,11 @@ def test_the_stage_reads_it_from_the_plan(tmp_path):
             "extra": {"source": "raster", "values": [1]}, "warnings": [],
             "tiles": [{"path": "water/test/lakes.gpkg", "url": "", "size": None, "source": "test"},
                       {"path": "land_cover/test/water.tif", "url": "", "size": None, "source": "raster"}]}
-    (interim / "water_plan.json").write_text(json.dumps(plan), encoding="utf-8")
-    set_line(prep, "WATER_SOURCE", '""')
-    prep.write_text(prep.read_text(encoding="utf-8") + '[water_collect]\nWATER_PROVIDER = "automatic"\n', encoding="utf-8")
+    (interim / "lakes" / "plan.json").write_text(json.dumps(plan), encoding="utf-8")          # as if Surface Water Data had found these
 
-    out = run("tiler.core.prep_inputs", prep, "--only", "water")
+    out = run("tiler.core.graph", tmp_path, "--to", "water")
     assert "1 pieces of water added from Test raster" in out, out
-    added = gpd.read_file(interim / "water_mask_debug.gpkg", layer="extra_added")
+    added = gpd.read_file(interim / "water" / "debug.gpkg", layer="extra_added")
     assert len(added) == 1 and abs(added.area.sum() / 1e6 - 2.0) < 0.1
-    after = gpd.read_file(interim / "water_mask.gpkg").area.sum()
+    after = read(tmp_path, "water", "surface_water.gpkg").area.sum()
     assert 1.9e6 < after - before < 2.6e6, (after - before) / 1e6           # the pond, widened a little; the lakes as they were

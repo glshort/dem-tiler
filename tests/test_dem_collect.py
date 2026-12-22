@@ -1,5 +1,5 @@
-"""The stage "Collect source DEMs": which sources the rule picks, and the whole way on the synthetic map, with a server on this computer standing in
-for Copernicus."""
+"""Finding heights (Elevation Data on automatic): which sources the rule picks; seams between sources in the Elevation Model. The whole way with a
+stand-in server: test_graph.test_heights_found_and_downloaded."""
 import json
 
 import numpy as np
@@ -8,10 +8,8 @@ import rasterio
 from rasterio.transform import from_origin
 from rasterio.warp import Resampling, reproject
 
-from synthetic import make_project
-from test_fetch import server  # noqa: F401  (a fixture)
-from test_pipeline import run
-from test_sources import dem, set_line
+from synthetic import make_project, prepare, run
+from test_sources import dem
 from tiler.core import dem_catalog
 from tiler.core.dem_catalog import BARE, SURFACE, Source, copernicus, usgs
 
@@ -94,8 +92,8 @@ def test_overlapping_survey_projects(monkeypatch):
 def test_seams_between_sources(tmp_path):
     """A second source, about 50 m higher (another datum) and tilted by 1 m a km, fills the east half: it is shifted down to meet the first, and
     near the seam the two are blended, so there is no step there."""
-    _, prep = make_project(tmp_path)
-    run("tiler.core.prep_inputs", prep)
+    make_project(tmp_path)
+    g = prepare(tmp_path)
     before = dem(tmp_path)
     with rasterio.open(tmp_path / "dem_source.tif") as src:
         a, profile = src.read(1), src.profile
@@ -105,8 +103,9 @@ def test_seams_between_sources(tmp_path):
     for name, data in (("west.tif", west), ("high.tif", high)):
         with rasterio.open(tmp_path / name, "w", **profile) as dst:
             dst.write(data, 1)
-    set_line(prep, "DEM_SOURCES", '["west.tif", "high.tif"]')
-    out = run("tiler.core.prep_inputs", prep, "--only", "dem")
+    g.set("heights", "files", ["west.tif", "high.tif"])
+    g.save()
+    out = run("tiler.core.graph", tmp_path, "--to", "dem")
     shift = float(out.split("high.tif: ")[-1].split(" m to meet west.tif")[0])
     assert -59 > shift > -61, out                          # 50 m + the median tilt of the west half (x = 0 to 20 km), where both have data
     change, land = dem(tmp_path) - before, before > 0
@@ -127,39 +126,3 @@ def tile_from(folder, south, west, cells=600):
                        nodata=-32767.0) as dst:
         dst.write(a, 1)
     return path.read_bytes()
-
-
-def test_collected_and_used(tmp_path, server, monkeypatch):
-    """The plan names the one tile the island lies in; the stage downloads it, the DEM stage uses it. --status never asks the server."""
-    monkeypatch.setenv(dem_catalog.STAND_IN, server.url)
-    _, prep = make_project(tmp_path)
-    run("tiler.core.prep_inputs", prep)
-    before = dem(tmp_path)
-    name = copernicus.SOURCES[1].tile_name(50, -154)                       # 1 : 500,000: bare ground, but only Copernicus is there; 30 m
-    url = f"/copernicus-dem-30m.s3.amazonaws.com/{name}/{name}.tif"
-    server.files[url] = tile_from(tmp_path, 50, -154)
-    set_line(prep, "DEM_SOURCES", "[]")
-    prep.write_text(prep.read_text(encoding="utf-8") + '[dem_collect]\nDEM_KIND = "automatic"\n', encoding="utf-8")
-
-    status = run("tiler.core.prep_inputs", prep, "--status")
-    assert "Collect source DEMs: not run yet" in status and "DEM: waiting for Collect source DEMs" in status and not server.asked, status
-    out = run("tiler.core.prep_inputs", prep)
-    assert "bare ground (automatic" in out and "Copernicus DEM GLO-30 (30 m, surface): 1 tiles" in out, out
-    shared = tmp_path / "sources"
-    assert (shared / "elevation" / "copernicus_glo30" / f"{name}.tif").read_bytes() == server.files[url]
-    plan = json.loads((tmp_path / "interim" / "dem_plan.json").read_text(encoding="utf-8"))
-    assert [t["path"] for t in plan["tiles"]] == [f"elevation/copernicus_glo30/{name}.tif"] and plan["kind"] == BARE
-    land = before > 0
-    assert np.median(np.abs(dem(tmp_path)[land] - before[land])) < 15         # twice resampled, at another cell size
-
-    server.asked.clear()
-    status = run("tiler.core.prep_inputs", prep, "--status")
-    assert "Collect source DEMs: up to date" in status and "DEM: up to date" in status and not server.asked, status
-    (shared / "elevation" / "copernicus_glo30" / f"{name}.tif").unlink()     # gone: the DEM stage gets it again
-    assert "DEM: out of date, 1 file to download" in run("tiler.core.prep_inputs", prep, "--status")
-    run("tiler.core.prep_inputs", prep, "--only", "dem")
-    assert (shared / "elevation" / "copernicus_glo30" / f"{name}.tif").exists()
-
-    set_line(prep, "DEM_SOURCES", '["dem_source.tif"]')                     # rasters of its own: the stage is off
-    status = run("tiler.core.prep_inputs", prep, "--status")
-    assert "Collect source DEMs: not used: the DEM stage has height rasters of its own" in status, status

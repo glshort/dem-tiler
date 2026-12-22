@@ -1,6 +1,6 @@
 """The nodes for unmapped land, data, layers, tile grid, connectors, holes and files, against the prep stages.
 
-DEM_TILER_COMPARE = another checkout of the program (`main`): the stages are run from there instead of from this one."""
+DEM_TILER_COMPARE = a checkout of `main`, which still has the stages: without it the comparisons are skipped."""
 import json
 import os
 import subprocess
@@ -15,15 +15,12 @@ from synthetic import CENTRE, CRS, ROOT, W_M, make_project
 from test_cover_collect import worldcover_tile
 from test_fetch import server  # noqa: F401  (a fixture)
 from test_graph import same_raster, synthetic_graph
-from test_pipeline import run
+from synthetic import in_main, run
 from test_water_collect import osm_zip, region
 from tiler.core import archive, dem_catalog, fetch, prep_tools
 from tiler.core.graph import Graph
 from tiler.core.nodes.base import MENUS, REGISTRY
 from tiler.core.runner import status
-
-STAGES_FROM = os.environ.get("DEM_TILER_COMPARE") or ROOT
-
 
 def stages(folder, tables, only, **project):
     """Runs prep stages on the map of a graph that has been run: its border, and `tables` (TOML text) as their settings."""
@@ -42,8 +39,7 @@ def stages(folder, tables, only, **project):
     away = folder / "graph.away"
     os.rename(folder / "graph.toml", away)                             # as `main` sees it
     try:
-        r = subprocess.run([sys.executable, "-m", "tiler.core.prep_inputs", str(folder / "prep.toml"), "--only", only], cwd=STAGES_FROM,
-                           capture_output=True, text=True, encoding="utf-8", errors="replace")
+        r = in_main("tiler.core.prep_inputs", folder / "prep.toml", "--only", only)
     finally:
         os.rename(away, folder / "graph.toml")
     assert r.returncode == 0, r.stdout + r.stderr

@@ -18,9 +18,9 @@ from tiler.ui.canvas import PACE, Canvas
 from tiler.ui.node_map import NodeMap, Picture
 from tiler.ui.node_panel import NodePanel
 from tiler.ui.open_file import open_file
-from tiler.ui.prep_process import PrepProcess
-from tiler.ui.prep_tab import add_text, capital
-from tiler.ui.preview import _stamp
+from tiler.ui.process import CoreProcess
+from tiler.ui.fields import add_text, capital
+from tiler.ui.map_view import _stamp
 from tiler.ui.tiles_page import TilesPage
 
 TOGETHER_S = 1.5                                       # changes of one field that follow each other this fast are one step for Undo
@@ -28,7 +28,7 @@ CHECK_AFTER_MS = 400                                   # after a change: while s
 STEPS = 200                                            # to undo
 
 
-class GraphProcess(PrepProcess):
+class GraphProcess(CoreProcess):
     module = "tiler.core.graph"
     mode = QProcess.OpenModeFlag.ReadWrite                          # written to: a node to stop
 

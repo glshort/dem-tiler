@@ -16,7 +16,7 @@ from shapely.geometry import box
 from synthetic import ROOT, make_project
 from test_dem_collect import tile_from
 from test_fetch import server  # noqa: F401  (a fixture)
-from test_pipeline import run
+from synthetic import in_main, run
 from tiler.core import archive, dem_catalog, fetch, prep_tools, templates
 from tiler.core.dem_catalog import copernicus
 from tiler.core.graph import Graph, GraphError
@@ -388,15 +388,19 @@ def test_same_results_as_the_stages(tmp_path, margin):
     keys = {"margin_mm": "BORDER_MARGIN_MM", "close_gaps_mm": "BORDER_CLOSE_GAPS_MM", "smooth_mm": "BORDER_SMOOTH_MM", "straight_min_mm": "BORDER_STRAIGHT_MIN_MM"}
     prep.write_text(prep.read_text(encoding="utf-8") + "[outer_border]\n" + "".join(f"{keys[k]} = {v}\n" for k, v in border.items())
                     + "BORDER_SMOOTH_PASSES = 4\nBORDER_MIN_PART_PERCENT = 5.0\nBORDER_JOIN_ISLANDS_MM = 2.0\nBORDER_MIN_PART_MM2 = 25.0\n", encoding="utf-8")
-    run("tiler.core.prep_inputs", prep, "--only", "outer_border,land_mask,dem")
     synthetic_graph(tmp_path, **border)
     out = run("tiler.core.graph", tmp_path)
     assert "[dem] " in out and "6 of 6 nodes run" in out, out
     interim = tmp_path / "interim"
-    for old, new in (("outer_border.gpkg", "border/outer_border.gpkg"), ("land_mask.gpkg", "land/land_mask.gpkg")):
-        assert prep_tools.content_id(interim / old) == prep_tools.content_id(interim / new), old
-    assert same_raster(interim / "dem.tif", interim / "dem" / "dem.tif") and same_raster(interim / "dem_mosaic.tif", interim / "dem" / "dem_mosaic.tif")
     assert "0 of 6 nodes run, 6 up to date" in run("tiler.core.graph", tmp_path)
+    if os.environ.get("DEM_TILER_COMPARE"):
+        os.rename(tmp_path / "graph.toml", tmp_path / "graph.away")                   # as `main` sees it
+        r = in_main("tiler.core.prep_inputs", prep, "--only", "outer_border,land_mask,dem")
+        os.rename(tmp_path / "graph.away", tmp_path / "graph.toml")
+        assert r.returncode == 0, r.stdout + r.stderr
+        for old, new in (("outer_border.gpkg", "border/outer_border.gpkg"), ("land_mask.gpkg", "land/land_mask.gpkg")):
+            assert prep_tools.content_id(interim / old) == prep_tools.content_id(interim / new), old
+        assert same_raster(interim / "dem.tif", interim / "dem" / "dem.tif") and same_raster(interim / "dem_mosaic.tif", interim / "dem" / "dem_mosaic.tif")
 
     if margin:
         g = Graph.load(tmp_path)                                                       # another printer: the border doesn't mind
@@ -445,15 +449,18 @@ def test_heights_found_and_downloaded(tmp_path, server, monkeypatch):  # noqa: F
     shared, path = tmp_path / "sources", f"elevation/copernicus_glo30/{name}.tif"
     assert (shared / path).read_bytes() == server.files[url]
 
-    prep = project / "prep.toml"                                                       # the stages, with the same border
-    lines = [ln for ln in prep.read_text(encoding="utf-8").splitlines() if not ln.startswith("DEM_SOURCES")]
-    prep.write_text("\n".join(lines) + '\nDEM_SOURCES = []\n[dem_collect]\nDEM_KIND = "automatic"\n', encoding="utf-8")
-    (project / "outer_border.gpkg").write_bytes((project / "interim" / "border" / "outer_border.gpkg").read_bytes())
-    os.rename(project / "graph.toml", project / "graph.away")                          # as `main` sees it
-    run("tiler.core.prep_inputs", prep, "--only", "land_mask,dem_collect,dem")
-    os.rename(project / "graph.away", project / "graph.toml")
-    assert same_raster(project / "interim" / "dem.tif", project / "interim" / "dem" / "dem.tif")
+    prep = project / "prep.toml"
+    if os.environ.get("DEM_TILER_COMPARE"):                                            # main's stages, with the same border
+        lines = [ln for ln in prep.read_text(encoding="utf-8").splitlines() if not ln.startswith("DEM_SOURCES")]
+        prep.write_text("\n".join(lines) + '\nDEM_SOURCES = []\n[dem_collect]\nDEM_KIND = "automatic"\n', encoding="utf-8")
+        (project / "outer_border.gpkg").write_bytes((project / "interim" / "border" / "outer_border.gpkg").read_bytes())
+        os.rename(project / "graph.toml", project / "graph.away")                      # as `main` sees it
+        r = in_main("tiler.core.prep_inputs", prep, "--only", "land_mask,dem_collect,dem")
+        os.rename(project / "graph.away", project / "graph.toml")
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert same_raster(project / "interim" / "dem.tif", project / "interim" / "dem" / "dem.tif")
     prep.unlink()
+    (project / "project.toml").unlink()
 
     projects = tmp_path / "Projects"
     (shared / "elevation" / "stray.tif").write_bytes(b"x")

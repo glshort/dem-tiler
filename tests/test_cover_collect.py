@@ -1,5 +1,4 @@
-"""The stage "Collect land cover": which provider is picked, and the whole way on the synthetic map, with a server on this computer standing in for
-ESA WorldCover."""
+"""Land Cover Data: which provider is picked, and land cover in tiles. The whole way with a stand-in server: test_graph_layers."""
 import json
 import re
 
@@ -11,10 +10,9 @@ from pyproj import Transformer
 from rasterio.transform import from_origin
 from rasterio.warp import Resampling, reproject
 
-from synthetic import make_project
+from synthetic import make_project, prepare, run
 from test_fetch import server  # noqa: F401  (a fixture)
-from test_pipeline import run
-from test_sources import set_line
+from test_nodes import add, read
 from tiler.core import cover_catalog, dem_catalog
 from tiler.core.dem_catalog import cog
 
@@ -138,7 +136,7 @@ def test_fine_sources_by_cell(monkeypatch):
 def test_forest_from_a_finer_canopy_layer(tmp_path):
     """Where the provider is too coarse for the map, the forest role comes from C-CAP's 1 m canopy, if it covers the map: its own folder and
     class, its files in the plan, listed among the sources (so they count and are cited); the other roles keep the provider's."""
-    from tiler.core.prep_inputs import cover_view
+    from tiler.core.nodes.cover import picked
 
     class Layer(cover_catalog.Provider):
         def __init__(self, cells, there=True):
@@ -159,14 +157,11 @@ def test_forest_from_a_finer_canopy_layer(tmp_path):
     assert "forest" not in cover_catalog.plan(pts, "worldcover", True, say=lambda *a: None, catalogue=national, cell_m=3.0)  # picked by hand
     gone = {"worldcover": lambda y: Layer(10), "ccap_canopy": lambda y: Layer(1, there=False)}
     assert "forest" not in cover_catalog.plan(pts, "automatic", True, say=lambda *a: None, catalogue=gone, cell_m=3.0)
-    (tmp_path / "interim").mkdir()
-    (tmp_path / "interim" / "cover_plan.json").write_text(json.dumps(found), encoding="utf-8")
-    C = {"COVER_PROVIDER": "automatic", "INTERIM_FOLDER": str(tmp_path / "interim"), "_PROJECT": tmp_path,
-         **{f"{p}_SOURCE": "" for p in ("ALL_VEG", "CROPS", "FOREST")}, **{f"{p}_CLASSES": [] for p in ("ALL_VEG", "CROPS", "FOREST")}}
-    view = cover_view(C)
-    assert view["FOREST_SOURCE"].replace("\\", "/").endswith("land_cover/layer_1") and view["FOREST_CLASSES"] == [1]
-    assert view["ALL_VEG_SOURCE"].replace("\\", "/").endswith("land_cover/layer_10") and view["ALL_VEG_CLASSES"] == [2]
-    assert cover_view({**C, "FOREST_CLASSES": [7]})["FOREST_SOURCE"] == view["ALL_VEG_SOURCE"]        # classes of its own: the provider's
+    source, classes = picked(found, "forest", [])
+    assert (source["name"], classes) == ("layer_1", [1])
+    source, classes = picked(found, "all_veg", [])
+    assert (source["name"], classes) == ("layer_10", [2])
+    assert picked(found, "forest", [7])[0]["name"] == "layer_10"           # classes of its own: the provider's
 
 
 def test_ccap_refined_asks_only_in_its_regions(monkeypatch):
@@ -201,49 +196,24 @@ def worldcover_tile(folder, south, west, cells=1500):
     return path.read_bytes()
 
 
-def area(path):
-    return gpd.read_file(path).to_crs(3338).area.sum() / 1e6
+def area(frame):
+    return frame.to_crs(3338).area.sum() / 1e6
 
 
-def test_collected_and_used(tmp_path, server, monkeypatch):
-    """The plan names the one WorldCover tile the island lies in, with WorldCover's classes; forest comes out as from the map's own land cover."""
-    monkeypatch.setenv(dem_catalog.STAND_IN, server.url)
-    _, prep = make_project(tmp_path, variant="veg")
-    run("tiler.core.prep_inputs", prep)
-    forest_before = area(tmp_path / "interim" / "forest_mask.gpkg")
-    url = "/esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ESA_WorldCover_10m_2021_v200_N48W156_Map.tif"
-    server.files[url] = worldcover_tile(tmp_path, 48, -156)
-    for pre in ("ALL_VEG", "FOREST"):
-        set_line(prep, f"{pre}_SOURCE", '""')
-        set_line(prep, f"{pre}_CLASSES", "[]")
-    prep.write_text(prep.read_text(encoding="utf-8") + '[cover_collect]\nCOVER_PROVIDER = "automatic"\n', encoding="utf-8")
-
-    status = run("tiler.core.prep_inputs", prep, "--status")
-    assert "Collect land cover: not run yet" in status and "Forest: waiting for Collect land cover" in status and not server.asked, status
-    out = run("tiler.core.prep_inputs", prep)
-    assert "ESA WorldCover 2021: 1 files" in out and "forest 10, 95" in out, out
-    plan = json.loads((tmp_path / "interim" / "cover_plan.json").read_text(encoding="utf-8"))
-    assert plan["provider"] == "esa_worldcover_2021" and len(plan["tiles"]) == 1
-    assert (tmp_path / "sources" / plan["tiles"][0]["path"]).read_bytes() == server.files[url]
-    assert abs(area(tmp_path / "interim" / "forest_mask.gpkg") / forest_before - 1) < 0.05
-    assert 0 < area(tmp_path / "interim" / "all_veg_mask.gpkg")                 # shrubs only: forest is a layer of its own
-
-    server.asked.clear()
-    status = run("tiler.core.prep_inputs", prep, "--status")
-    assert "Collect land cover: up to date" in status and "Forest: up to date" in status and not server.asked, status
-    set_line(prep, "FOREST_SOURCE", '"land_cover.tif"')
-    set_line(prep, "FOREST_CLASSES", "[1]")
-    assert "Collect land cover: up to date" in run("tiler.core.prep_inputs", prep, "--status")      # all vegetation still uses it
-    set_line(prep, "ALL_VEG_SOURCE", '"land_cover.tif"')
-    set_line(prep, "ALL_VEG_CLASSES", "[1, 2]")
-    assert "Collect land cover: not used: no land cover layer" in run("tiler.core.prep_inputs", prep, "--status")
+def forest_from(folder, files):
+    """Forest (class 1) from these land cover files; its area in km2."""
+    g = prepare(folder, now=False)
+    add(g, "cover_data", "cover", {"extents": "land"}, files=files)
+    add(g, "forest", "trees", {"data": "cover", "extents": "land"}, classes=[1])
+    g.save()
+    run("tiler.core.graph", folder, "--to", "trees")
+    return area(read(folder, "trees", "forest.gpkg"))
 
 
 def test_tiles_in_two_projections(tmp_path):
     """Land cover in tiles of two projections (UTM zones, as Esri's): read one after the other, the same forest as from one file."""
-    _, prep = make_project(tmp_path, variant="veg")
-    run("tiler.core.prep_inputs", prep)
-    forest_before = area(tmp_path / "interim" / "forest_mask.gpkg")
+    make_project(tmp_path, variant="veg")
+    forest_before = forest_from(tmp_path, ["land_cover.tif"])
     folder = tmp_path / "two_zones"
     folder.mkdir()
     with rasterio.open(tmp_path / "land_cover.tif") as src:
@@ -262,17 +232,14 @@ def test_tiles_in_two_projections(tmp_path):
         with rasterio.open(folder / "east.tif", "w", driver="GTiff", dtype=a.dtype, count=1, width=cells, height=cells, crs="EPSG:4326",
                            transform=transform, nodata=0) as dst:
             dst.write(out, 1)
-    set_line(prep, "FOREST_SOURCE", '"two_zones"')
-    run("tiler.core.prep_inputs", prep)                  # stopped before: "its tiles don't fit together"
-    assert abs(area(tmp_path / "interim" / "forest_mask.gpkg") / forest_before - 1) < 0.03
+    assert abs(forest_from(tmp_path, ["two_zones"]) / forest_before - 1) < 0.03          # stopped before: "its tiles don't fit together"
 
 
 def test_overlapping_tiles_padded_with_zeros(tmp_path):
     """Tiles on one grid that overlap, each 0 outside its own part and without a nodata value (as Iowa's county files may be): the 0s of the
     one read last don't cover the other's classes."""
-    _, prep = make_project(tmp_path, variant="veg")
-    run("tiler.core.prep_inputs", prep)
-    forest_before = area(tmp_path / "interim" / "forest_mask.gpkg")
+    make_project(tmp_path, variant="veg")
+    forest_before = forest_from(tmp_path, ["land_cover.tif"])
     folder = tmp_path / "counties"
     folder.mkdir()
     with rasterio.open(tmp_path / "land_cover.tif") as src:
@@ -281,6 +248,4 @@ def test_overlapping_tiles_padded_with_zeros(tmp_path):
     for name, part in (("a_west", np.arange(a.shape[1]) < half), ("b_east", np.arange(a.shape[1]) >= half)):      # most forest is in the west
         with rasterio.open(folder / f"{name}.tif", "w", **profile) as dst:
             dst.write(np.where(part, a, 0).astype(a.dtype), 1)
-    set_line(prep, "FOREST_SOURCE", '"counties"')
-    run("tiler.core.prep_inputs", prep)
-    assert abs(area(tmp_path / "interim" / "forest_mask.gpkg") / forest_before - 1) < 0.01
+    assert abs(forest_from(tmp_path, ["counties"]) / forest_before - 1) < 0.01

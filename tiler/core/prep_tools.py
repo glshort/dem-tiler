@@ -1,8 +1,8 @@
 """What the steps from raw sources to the tiler's inputs share: messages and progress, fingerprints and records of results, sources that are
-unpacked or downloaded when needed, reading and writing polygons and rasters. Used by the nodes (tiler/core/nodes) and by prep_inputs.py.
+unpacked or downloaded when needed, reading and writing polygons and rasters. Used by the nodes (tiler/core/nodes).
 
 `C`: anything that gives C["_PROJECT"] (the project's folder), C["INTERIM_FOLDER"] and, for rasters, C["RIO_CRS"] (the map's projection): a node's
-`ctx.C`, or prep_inputs' settings."""
+`ctx.C`."""
 import hashlib
 import json
 import math

@@ -1,5 +1,4 @@
-"""The stage "Collect surface water": which provider and files are picked, and the whole way on the synthetic map, with a server on this computer
-standing in for Geofabrik."""
+"""Surface Water Data: which provider and files are picked, and a plan of two kinds read. The whole way with a stand-in server: test_graph_layers."""
 import io
 import json
 import zipfile
@@ -9,10 +8,9 @@ import numpy as np
 import pytest
 from shapely.geometry import box, mapping
 
-from synthetic import make_project
+from synthetic import run
 from test_fetch import server  # noqa: F401  (a fixture)
-from test_pipeline import run
-from test_sources import set_line
+from test_nodes import read
 from tiler.core import dem_catalog, water_catalog
 
 SHP = "https://download.geofabrik.de/{}-latest-free.shp.zip"
@@ -116,10 +114,13 @@ def osm_zip(folder):
 
 def test_two_kinds_of_file_side_by_side(tmp_path):
     """A plan with NHD and OpenStreetMap: each file read with its own layer and filter, the water of both taken."""
-    _, prep = make_project(tmp_path, variant="veg")
-    run("tiler.core.prep_inputs", prep)
+    from test_states import water_graph
+    g = water_graph(tmp_path)
+    g.set("lakes", "where", "kind IN ('Lake', 'River')")
+    g.save()
+    run("tiler.core.graph", tmp_path, "--to", "water")
     interim = tmp_path / "interim"
-    before = area(interim / "water_mask.gpkg")
+    before = area(read(tmp_path, "water", "surface_water.gpkg"))
     lakes = gpd.read_file(tmp_path / "lakes.gpkg").reset_index(drop=True)
     half = lakes.index % 2 == 0
     nhd = lakes[half].assign(FType=lakes[half]["kind"].map({"Lake": 390, "River": 460, "Bay": 999}))[["FType", "geometry"]]
@@ -137,44 +138,11 @@ def test_two_kinds_of_file_side_by_side(tmp_path):
             "sources": [{k: s[k] for k in ("name", "label", "folder", "info")} for s in (water_catalog.NHD, water_catalog.OSM)], "warnings": [],
             "tiles": [{"path": "water/nhd/state.gpkg", "url": "", "size": None, "source": "nhd"},
                       {"path": "water/osm/region.shp.zip", "url": "", "size": None, "source": "osm"}]}
-    (interim / "water_plan.json").write_text(json.dumps(plan), encoding="utf-8")
-    set_line(prep, "WATER_SOURCE", '""')
-    set_line(prep, "WATER_WHERE", '""')
-    prep.write_text(prep.read_text(encoding="utf-8") + '[water_collect]\nWATER_PROVIDER = "automatic"\n', encoding="utf-8")
-    out = run("tiler.core.prep_inputs", prep, "--only", "water")
-    assert "Surface water from state.gpkg and gis_osm_water_a_free_1.shp" in out, out
-    assert abs(area(interim / "water_mask.gpkg") / before - 1) < 0.01          # all the lakes, the bay filtered out in either half
+    (interim / "lakes" / "plan.json").write_text(json.dumps(plan), encoding="utf-8")          # as if Surface Water Data had found these
+    out = run("tiler.core.graph", tmp_path, "--to", "water")
+    assert "state.gpkg and gis_osm_water_a_free_1.shp" in out, out
+    assert abs(area(read(tmp_path, "water", "surface_water.gpkg")) / before - 1) < 0.01          # all the lakes, the bay filtered out in either half
 
 
-def area(path):
-    return gpd.read_file(path).to_crs(3338).area.sum() / 1e6
-
-
-def test_collected_and_used(tmp_path, server, monkeypatch):
-    """The plan names the one extract that holds the island; the water comes out as from the map's own lake file."""
-    monkeypatch.setenv(dem_catalog.STAND_IN, server.url)
-    _, prep = make_project(tmp_path, variant="veg")
-    run("tiler.core.prep_inputs", prep)
-    before = area(tmp_path / "interim" / "water_mask.gpkg")
-    index = {"type": "FeatureCollection", "features": [region("isle", box(-170, 40, -140, 60), country="XI")]}
-    server.files["/download.geofabrik.de/index-v1.json"] = json.dumps(index).encode()
-    url = "/download.geofabrik.de/isle-latest-free.shp.zip"
-    server.files[url] = osm_zip(tmp_path)
-    set_line(prep, "WATER_SOURCE", '""')
-    set_line(prep, "WATER_WHERE", '""')
-    prep.write_text(prep.read_text(encoding="utf-8") + '[water_collect]\nWATER_PROVIDER = "automatic"\n', encoding="utf-8")
-
-    status = run("tiler.core.prep_inputs", prep, "--status")
-    assert "Collect surface water: not run yet" in status and "Surface water: waiting for Collect surface water" in status and not server.asked, status
-    out = run("tiler.core.prep_inputs", prep)
-    assert "OpenStreetMap water (Geofabrik extracts): 1 file," in out, out
-    plan = json.loads((tmp_path / "interim" / "water_plan.json").read_text(encoding="utf-8"))
-    assert plan["provider"] == "osm" and [t["path"] for t in plan["tiles"]] == ["water/osm/isle-latest-free.shp.zip"]
-    assert (tmp_path / "sources" / plan["tiles"][0]["path"]).read_bytes() == server.files[url]
-    assert abs(area(tmp_path / "interim" / "water_mask.gpkg") / before - 1) < 0.01             # the bay is filtered out as before
-
-    server.asked.clear()
-    status = run("tiler.core.prep_inputs", prep, "--status")
-    assert "Collect surface water: up to date" in status and "Surface water: up to date" in status and not server.asked, status
-    set_line(prep, "WATER_SOURCE", '"lakes.gpkg"')
-    assert "Collect surface water: not used: surface water has a source of its own" in run("tiler.core.prep_inputs", prep, "--status")
+def area(frame):
+    return frame.to_crs(3338).area.sum() / 1e6

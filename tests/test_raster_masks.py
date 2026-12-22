@@ -8,9 +8,11 @@ from rasterio.transform import from_origin
 from rasterio.warp import transform, transform_bounds
 from shapely.geometry import Point
 
-from synthetic import CENTRE, CRS, H_M, W_M, make_project
-from test_pipeline import run
-from test_sources import cut_into_tiles, set_line
+from synthetic import CENTRE, CRS, H_M, W_M, make_project, prepare, run
+from test_graph import synthetic_graph
+from test_nodes import add, read
+from test_sources import cut_into_tiles
+from tiler.core.runner import status
 
 MASK_CRS = "EPSG:3413"             # another projection than the map's, like GIMP's polar stereographic one
 
@@ -28,74 +30,90 @@ def write_mask(path, inside, res=30.0, inside_value=1, outside_value=0):
 
 
 def masks(folder):
-    return {n: gpd.read_file(folder / "interim" / f"{n}_mask.gpkg").union_all() for n in ("land", "ice")}
+    return {"land": read(folder, "land", "land_mask.gpkg").union_all(), "ice": read(folder, "ice", "glaciers.gpkg").union_all()}
+
+
+def said(g, node):
+    """What the editor would say about a node: its problems and its state's text."""
+    return " ".join(g.problems(node)) + " " + {s["node"]: s for s in status(g)}[node]["text"]
 
 
 def test_land_and_ice_from_rasters(tmp_path):
     """An ocean mask (land = 0) and an ice mask cut into tiles give the same land mask and glaciers as the polygons they were drawn from,
     to within the cells they are traced on (half the DEM's)."""
-    _, prep = make_project(tmp_path, variant="veg")
-    run("tiler.core.prep_inputs", prep)
+    make_project(tmp_path, variant="veg")
+    g = prepare(tmp_path, now=False)
+    add(g, "glaciers", "ice", {"extents": "land"}, source="glaciers.gpkg")
+    g.save()
+    run("tiler.core.graph", tmp_path)
     before = masks(tmp_path)
     island = gpd.read_file(tmp_path / "land_source.gpkg").union_all()
     write_mask(tmp_path / "gimp" / "ocean.tif", island, inside_value=0, outside_value=1)
     write_mask(tmp_path / "ice_whole.tif", gpd.read_file(tmp_path / "glaciers.gpkg").union_all())
     cut_into_tiles(tmp_path / "ice_whole.tif", tmp_path / "gimp" / "ice", 500)
     (tmp_path / "ice_whole.tif").unlink()
-    set_line(prep, "LAND_SOURCE", '"gimp/ocean.tif"\nLAND_SOURCE_VALUES = [0]')
-    set_line(prep, "ICE_SOURCE", '"gimp/ice"\nICE_SOURCE_VALUES = [1]')
-    out = run("tiler.core.prep_inputs", prep)
+    g.set("island", "source", "gimp/ocean.tif")
+    g.set("island", "values", [0])
+    g.set("ice", "source", "gimp/ice")
+    g.set("ice", "values", [1])
+    g.save()
+    out = run("tiler.core.graph", tmp_path)
     after = masks(tmp_path)
     assert after["land"].symmetric_difference(before["land"]).area < 0.01 * before["land"].area, out
     assert after["ice"].symmetric_difference(before["ice"]).area < 0.05 * before["ice"].area, out
     assert len(shapely.get_parts(after["ice"])) == len(shapely.get_parts(before["ice"]))         # the glacier too small to keep is left out here too
-    status = run("tiler.core.prep_inputs", prep, "--status")
-    assert "Land mask: up to date" in status and "Glaciers: up to date" in status, status
+    assert run("tiler.core.graph", tmp_path).startswith("0 of")
 
 
 def test_raster_needs_its_values(tmp_path):
-    _, prep = make_project(tmp_path)
+    make_project(tmp_path)
     write_mask(tmp_path / "ocean.tif", Point(*CENTRE).buffer(11_000), inside_value=0, outside_value=1)
-    set_line(prep, "LAND_SOURCE", '"ocean.tif"')
-    assert "set LAND_SOURCE_VALUES to the cell values that count" in run("tiler.core.prep_inputs", prep, "--status")
-    set_line(prep, "LAND_SOURCE", '"ocean.tif"\nLAND_SOURCE_VALUES = [0]\nLAND_WHERE = "x = 1"')
-    assert "LAND_WHERE filters attributes, and LAND_SOURCE is a raster" in run("tiler.core.prep_inputs", prep, "--status")
+    g = prepare(tmp_path, now=False)
+    g.set("island", "source", "ocean.tif")
+    assert "values" in said(g, "island").lower(), said(g, "island")
+    g.set("island", "values", [0])
+    g.set("island", "where", "x = 1")
+    assert "raster" in said(g, "island").lower(), said(g, "island")
+
+
+def border_graph(folder, margin):
+    g = synthetic_graph(folder, margin_mm=margin, close_gaps_mm=5.0, smooth_mm=1.0, smooth_passes=2, straight_min_mm=60.0, min_part_percent=5.0)
+    g.set("region", "source", "ocean.tif")
+    g.set("region", "values", [0])
+    g.save()
+    return g
 
 
 @pytest.mark.parametrize("margin", [0, 8])
 def test_border_around_a_raster(tmp_path, margin):
     """The outermost border from a raster: the land's own outline (margin 0), or a smooth line off its coast."""
-    make_project(tmp_path, overrides={"paths": {"BORDER_PATH": "interim/outer_border.gpkg", "OVERHANG_PATH": "interim/outer_border.gpkg"}})
-    prep = tmp_path / "prep.toml"
+    make_project(tmp_path)
     island = Point(*CENTRE).buffer(11_000)
     write_mask(tmp_path / "ocean.tif", island, inside_value=0, outside_value=1)
-    set_line(prep, "LAND_SOURCE", '"ocean.tif"\nLAND_SOURCE_VALUES = [0]')
-    prep.write_text(prep.read_text(encoding="utf-8") + f"\n[outer_border]\nBORDER_MARGIN_MM = {margin}\nBORDER_CLOSE_GAPS_MM = 5.0\nBORDER_SMOOTH_MM = 1.0\n"
-                    "BORDER_SMOOTH_PASSES = 2\nBORDER_STRAIGHT_MIN_MM = 60.0\nBORDER_MIN_PART_PERCENT = 5.0\n", encoding="utf-8")
-    out = run("tiler.core.prep_inputs", prep)
-    border = gpd.read_file(tmp_path / "interim" / "outer_border.gpkg").union_all()
+    border_graph(tmp_path, margin)
+    out = run("tiler.core.graph", tmp_path, "--to", "border")
+    border = read(tmp_path, "border", "outer_border.gpkg").union_all()
     if margin:
         assert border.contains(island.buffer(-200)) and border.area > 1.5 * island.area, out
     else:
         assert border.symmetric_difference(island).area < 0.01 * island.area, out
-    assert "Outermost border: up to date" in run("tiler.core.prep_inputs", prep, "--status")
+    assert run("tiler.core.graph", tmp_path, "--to", "border").startswith("0 of")
 
 
 def test_cell_size_picked_from_the_scale(tmp_path):
     """A source in several cell sizes ({cell} in its path): the border's first look takes the coarsest, the land mask the coarsest that is at
     most half the DEM's cell (46 m here: 40), never the finest it doesn't need (not even there)."""
-    make_project(tmp_path, overrides={"paths": {"BORDER_PATH": "interim/outer_border.gpkg", "OVERHANG_PATH": "interim/outer_border.gpkg"}})
-    prep = tmp_path / "prep.toml"
+    make_project(tmp_path)
     island = Point(*CENTRE).buffer(11_000)
     for res in (200, 40):
         write_mask(tmp_path / "ocean" / f"{res}m" / "ocean.tif", island, res=res, inside_value=0, outside_value=1)
-    set_line(prep, "LAND_SOURCE", '"ocean/{cell}m/ocean.tif"\nLAND_SOURCE_VALUES = [0]\nLAND_SOURCE_CELLS = [200, 40, 20]')
-    prep.write_text(prep.read_text(encoding="utf-8") + "\n[outer_border]\nBORDER_MARGIN_MM = 8\nBORDER_CLOSE_GAPS_MM = 5.0\nBORDER_SMOOTH_MM = 1.0\n"
-                    "BORDER_SMOOTH_PASSES = 2\nBORDER_STRAIGHT_MIN_MM = 60.0\nBORDER_MIN_PART_PERCENT = 5.0\n", encoding="utf-8")
-    out = run("tiler.core.prep_inputs", prep)
-    land = gpd.read_file(tmp_path / "interim" / "land_mask.gpkg").union_all()
+    g = border_graph(tmp_path, 8)
+    g.set("region", "source", "ocean/{cell}m/ocean.tif")
+    g.set("region", "cells", [200, 40, 20])
+    g.save()
+    out = run("tiler.core.graph", tmp_path, "--to", "land")
+    land = read(tmp_path, "land", "land_mask.gpkg").union_all()
     assert land.symmetric_difference(island).area < 0.01 * island.area, out
-    assert "Land mask: up to date" in run("tiler.core.prep_inputs", prep, "--status")
-    from tiler.core.prep_inputs import at_cell
-    C = {"X_CELLS": [90, 15, 30], "DEM_RES_M": 100.0}
-    assert [at_cell(C, "X", "a/{cell}m", w) for w in (None, 50, 30, 10, ...)] == ["a/90m", "a/30m", "a/30m", "a/15m", "a/30m"]
+    assert run("tiler.core.graph", tmp_path, "--to", "land").startswith("0 of")
+    from tiler.core.prep_tools import filled_in
+    assert [filled_in("a/{cell}m", [90, 15, 30], w) for w in (None, 50, 30, 10)] == ["a/90m", "a/30m", "a/30m", "a/15m"]

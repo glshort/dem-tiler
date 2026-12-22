@@ -1,11 +1,10 @@
-"""Builds the print tiles of one project: one 3MF (or STL) per tile of the grid.
+"""Builds the print tiles of one map: one 3MF (or STL) per tile of the grid. Run by the node Build Tiles (nodes/tiles.py), which makes its
+Config from the graph:
 
-    python -m tiler.core.build_tiles <project>/project.toml              # every tile that isn't there yet
-    python -m tiler.core.build_tiles <project>/project.toml --tiles 3 7  # only these, also if they are there but out of date
-    python -m tiler.core.build_tiles <project>/project.toml --status     # only say what there is; changes nothing
+    python -m tiler.core.graph <project> --to build_tiles                # every tile that isn't there yet
+    python -m tiler.core.graph <project> --to build_tiles --tiles 3 7    # only these, also if they are there but out of date
 
 What each finished tile was built with is recorded next to the tiles' folder, in OUTPUT_FOLDER.built.json."""
-import argparse
 import gc
 import hashlib
 import json
@@ -43,9 +42,9 @@ from pathlib import Path
 from typing import NamedTuple
 
 from tiler.core import common
-from tiler.core.common import KEYS, LAYOUT, crs_label, file_bytes_id, map_extent_m, utf8_output, vector_id
+from tiler.core.common import KEYS, LAYOUT, crs_label, file_bytes_id, map_extent_m, vector_id
 from tiler.core import relief
-from tiler.core.config import IN_UNMAPPED, UNMAPPED_CUT, load_config
+from tiler.core.config import IN_UNMAPPED, UNMAPPED_CUT
 from tiler.core.layout import (BULLNOSE_ANGLE_DEG, bowtie_pockets, key_shapes, load_bowties, _rot_bounds, _rot_cs, _tpl_values, best_plate_angle, bullnose_levels, dual_zone_x,
                                grid_clip_box, load_mount_points, load_outline, mount_circles, template_bed_size, tile_areas, tower_box,
                                 unprinted_parts_mm2)
@@ -80,7 +79,7 @@ def tell(**what):
 
 
 def _tell_app(what):
-    """One line for the app: \\x1e (the 'record separator' of JSON text sequences), then JSON; like event() in prep_inputs.py."""
+    """One line for the app: \\x1e (the 'record separator' of JSON text sequences), then JSON; like event() in prep_tools.py."""
     sys.stdout.write("\x1e" + json.dumps(what) + "\n")
     sys.stdout.flush()
 
@@ -685,7 +684,7 @@ def load_grid(cfg):
     """A Job with just the tile grid and the tiles' names."""
     if not cfg.GRID_PATH or not os.path.isfile(cfg.GRID_PATH):
         raise SystemExit(f"There is no tile grid yet (GRID_PATH: {cfg.GRID_PATH or 'not set'}). "
-                         f"Run the prep stage Tile grid first, or set GRID_PATH to a file of your own.")
+                         f"Run the node Tile Grid first, or connect a File node with a grid of your own.")
     job = Job(grid=gpd.read_file(cfg.GRID_PATH).to_crs(cfg.CRS))
     job.id_field = pick_id_field(cfg, job)
     job.tile_tags = _tile_tags(job)
@@ -2551,8 +2550,7 @@ def plate_fit_signature(cfg):
 
 def _need_connectors(cfg):
     if cfg.DOVETAIL_ENABLED and not cfg.BOWTIES_PATH:          # from before they were a stage: never build without them unasked
-        raise SystemExit("The bow-tie connectors are a prep stage now: add Bow-tie connectors in the Prep tab, or remove DOVETAIL_ENABLED from "
-                         "project.toml to build without them")
+        raise SystemExit("DOVETAIL_ENABLED is set but there are no connectors: connect a Connectors node")
 
 
 def input_files(cfg):
@@ -2609,7 +2607,7 @@ def tile_signature(cfg):
 def layout_files(cfg):
     """{setting: the file it points to, or None} for the layout templates, which need far less than the tiles; stops if one isn't there."""
     if not cfg.OVERHANG_PATH:
-        raise SystemExit("The layout needs its outline: add the prep stage layout_border, or set OVERHANG_PATH to a file of your own")
+        raise SystemExit("The layout needs its outline: connect a Layout Border node")
     _need_connectors(cfg)
     files = {key: getattr(cfg, key) for key in ("GRID_PATH", "BORDER_PATH", "OVERHANG_PATH", "MOUNT_POINTS_PATH", "BOWTIES_PATH")}
     for key, path in files.items():
@@ -2633,7 +2631,7 @@ def layout_signature(cfg):
 def keys_files(cfg):
     """{setting: the file it points to} for the keys of the connectors; stops if one isn't there."""
     if not cfg.BOWTIES_PATH:
-        raise SystemExit("There are no bow-tie connectors: add their prep stage, or set BOWTIES_PATH to a file of your own")
+        raise SystemExit("There are no connectors: connect a Connectors node")
     files = {key: getattr(cfg, key) for key in ("GRID_PATH", "BORDER_PATH", "BOWTIES_PATH")}
     for key, path in files.items():
         if not path or not os.path.exists(path):
@@ -2662,7 +2660,7 @@ def _keys_status(cfg, record):
 def _layout_status(cfg, record):
     """(state, text, fingerprint) of the layout templates; off = it has no outline, so it isn't wanted; unavailable = its files aren't there."""
     if not cfg.OVERHANG_PATH:
-        return "off", "not used: it needs the prep stage layout_border", None
+        return "off", "not used: it needs a Layout Border node", None
     try:
         layout_files(cfg)
     except SystemExit as e:
@@ -3080,13 +3078,13 @@ def build(cfg, rebuild=False, tiles=None):
     with rasterio.open(cfg.DEM_PATH) as _src:
         _dem_res = abs(_src.transform.a)
         if _src.crs is not None and not cfg.CRS.equals(_src.crs.to_wkt(), ignore_axis_order=True):
-            warn(f"DEM_PATH is in {_src.crs.to_string()}, not the map CRS; run prep_inputs.py or reproject it")
+            warn(f"DEM_PATH is in {_src.crs.to_string()}, not the map CRS: run Elevation Model again")
     _cell_m = _dem_res * cfg.STEP
     info(f"Mesh cell: {_cell_m:g} m = {_cell_m * 1000.0 / cfg.SCALE:.3f} mm on the print "
          f"(target {cfg.CELL_NOZZLE_RATIO:g} x {cfg.NOZZLE_MM:g} mm nozzle = {cfg.TARGET_CELL_M:g} m)")
     if abs(_cell_m / cfg.TARGET_CELL_M - 1.0) > 0.1:
         warn(f"the DEM cell ({_dem_res:g} m) x STEP ({cfg.STEP}) is {_cell_m:g} m, not the {cfg.TARGET_CELL_M:g} m the print size and nozzle "
-             f"call for; run prep_inputs.py (and set STEP = 1) or change STEP")
+             f"call for: run Elevation Model again (and set STEP = 1) or change STEP")
     if cfg.IGNORED_KEYS:
         info(f"config: {', '.join(cfg.IGNORED_KEYS)} no longer used; ignored.")
     # ---------------------------------------------------------------- setup
@@ -3264,38 +3262,3 @@ def build(cfg, rebuild=False, tiles=None):
     info(f"\nDone in {_fmt_dur(time.time() - t_run)}."
          + (f" {counts['fail']} tile(s) failed: {', '.join(failed)}" if counts["fail"] else ""))
 
-
-def main(argv=None):
-    global _TELL
-    ap = argparse.ArgumentParser(description="Build the print tiles of one project.")
-    ap.add_argument("config", help="the project.toml of a project")
-    ap.add_argument("--rebuild", action="store_true", help="if settings or inputs changed: delete OUTPUT_FOLDER and build every tile again (normally it stops). "
-                    "With --tiles: build those again even if they are up to date, and leave the others alone")
-    ap.add_argument("--tiles", nargs="+", metavar="TILE", help="build only these tiles (3 or tile_03), also if they are out of date; the others stay as they are. "
-                    "layout = the layout templates, bowties = the keys of the bow-tie connectors")
-    ap.add_argument("--workers", type=int, metavar="N", help="tiles built side by side, instead of N_WORKERS in the project file")
-    ap.add_argument("--status", action="store_true", help="only say which tiles are built and up to date; changes nothing")
-    ap.add_argument("--events", action="store_true", help="also write the status and progress in a form the app can read")
-    a = ap.parse_args(argv)
-    utf8_output()
-    _TELL = _tell_app if a.events else None
-    if a.workers is not None and a.workers < 1:
-        ap.error("--workers must be at least 1")
-    cfg = load_config(Path(a.config).resolve(), **({"N_WORKERS": a.workers} if a.workers else {}))
-    if a.status:
-        tiles, problem = tile_status(cfg)
-        found = relief.suggest(cfg.DEM_PATH, cfg.SCALE, cfg.HEIGHTS_FROM_LOWEST_LAND, cfg.HEIGHT_CURVE)
-        tell(event="status", tiles=[t._asdict() for t in tiles], problem=problem, heights=found and {"factor": found.factor, "text": found.text})
-        for t in tiles:
-            info(f"{t.tag}: {t.text}")
-        if found:
-            info(f"VERT_EXAG is {cfg.VERT_EXAG:g}, suggested: {found.text}")
-        if problem:
-            raise SystemExit(problem)
-    else:
-        build(cfg, rebuild=a.rebuild, tiles=a.tiles)
-
-
-if __name__ == "__main__":
-    multiprocessing.freeze_support()
-    main()

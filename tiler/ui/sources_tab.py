@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QHeaderView, QLab
 
 from tiler.core import archive, fetch
 from tiler.core.sources import shared_folder
-from tiler.ui.prep_tab import COLOURS, _dot
+from tiler.ui.fields import COLOURS, _dot
 
 ABOUT = (("what", "What"), ("licence", "Licence"), ("cite", "Cite"), ("downloaded", "Listed version"), ("note", "Note"))
 LOOK_EVERY_MS = 2000
@@ -134,7 +134,7 @@ class SourcesTab(QWidget):
         listed = sum(e.listed for e in self.entries.values())
         spare = sum(archive.removal_size(archive.removal(root, e, unused_only=True)) for e in archive.unused(self.entries.values()))
         self.summary.setText((f"{root}: {fetch.size_text(total)} in {listed} dataset{'s' if listed != 1 else ''} the projects in "
-                              f"{self.window_.projects_folder} list{free}. The prep stages download what they need when they run."
+                              f"{self.window_.projects_folder} list{free}. The nodes download what they need when they run."
                               if self.entries else f"{root} empty. Stages download sources when run.")
                              + (f" {fetch.size_text(spare)} in files no project lists." if spare else "") + self._checking_text())
         graphs = archive.graph_projects(self.window_.projects_folder)
@@ -229,12 +229,12 @@ class SourcesTab(QWidget):
                            "Stages using it will re-download it.</p>")
             gone = fetch.missing(self.root, e.dataset())
             if not e.files and self.status[e.path]["state"] == "manual":
-                out.append("<p><b>Not there yet</b>, and to be got by hand: the stage's panel in the Prep tab says how.</p>")
+                out.append("<p><b>Not there yet</b>, and to be got by hand: the node's panel says how.</p>")
             if gone:
                 by_hand = [f for f in gone if f.by_hand]
                 out.append(f"<p><b>Not there yet:</b> {len(gone)}/{len(e.files)} file{'s' if len(e.files) > 1 else ''} remaining. "
-                           + ("The stages that use them download them when they run. " if len(by_hand) < len(gone) else "")
-                           + (f"{len(by_hand)} {'has' if len(by_hand) == 1 else 'have'} to be got by hand: the stage's panel in the Prep tab says how." if by_hand else "")
+                           + ("The nodes that use them download them when they run. " if len(by_hand) < len(gone) else "")
+                           + (f"{len(by_hand)} {'has' if len(by_hand) == 1 else 'have'} to be got by hand: the node's panel says how." if by_hand else "")
                            + "</p>")
             if e.unlisted:
                 out.append(f"<p><b>Also in its folder</b>, on no project's list: {html.escape(', '.join(p.rsplit('/', 1)[-1] for p in e.unlisted[:10]))}"

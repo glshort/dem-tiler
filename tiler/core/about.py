@@ -12,7 +12,7 @@ from tiler.core.config import _PROJECT_LAYERS, SLICERS
 
 REPOSITORY = "https://github.com/glshort/dem-tiler"
 
-# What each source setting is used for (prep.toml key -> words); in this order on the page
+# What each source setting is used for (key of the settings a node passes on -> words); in this order on the page
 PURPOSES = (("DEM", "terrain heights"), ("LAND_SOURCE", "land and coastline"), ("UNMAPPED_SOURCE", "neighbouring land"),
             ("BORDER_NEIGHBOURS", "neighbouring countries (where the sea stops)"), ("FOREST_SOURCE", "forest"), ("ALL_VEG_SOURCE", "other vegetation"),
             ("CROPS_SOURCE", "cropland"), ("ICE_SOURCE", "glaciers"), ("WATER_SOURCE", "lakes and rivers"),
@@ -21,7 +21,7 @@ PURPOSES = (("DEM", "terrain heights"), ("LAND_SOURCE", "land and coastline"), (
 BUILT_BY = {"UNMAPPED_SOURCE": "UNMAPPED_PATH", "FOREST_SOURCE": "FOREST_PATH", "ALL_VEG_SOURCE": "ALL_VEG_PATH", "CROPS_SOURCE": "CROPS_PATH",
             "ICE_SOURCE": "SURFACE_ICE_PATH", "WATER_SOURCE": "SURFACE_WATER_PATH"}
 
-# The paints of a tile (project.toml key, layer it paints or "" = always, slot used when the key is not set, what it shows, the same in a word or two;
+# The paints of a tile (the tiler's key, layer it paints or "" = always, slot used when the key is not set, what it shows, the same in a word or two;
 # "" = not worth naming in a caption)
 # (its layer in a graph is found by its place among the outlines, PaintLayer.cut)
 PAINTS = (("BAMBU_SEA_FILAMENT", "", "", "the sea and the solid base under the map", "sea"),
@@ -168,7 +168,7 @@ def _sentences(*parts):
 def facts(C, cfg, tiles=None, heights=None, template=None, dem_plan=None, cover_plan=None, plan_dates=None, size_mm=None, ground_m=None,
           water_plan=None, credits=None):
     """Everything the text needs, as a dict.
-    C: the prep config; cfg: the tiler's config (load_config of project.toml); tiles: number of tiles (None = no grid yet);
+    C: the prep config; cfg: the tiler's config (from the graph, nodes/tiles.py); tiles: number of tiles (None = no grid yet);
     heights: (lowest, highest) land in metres, or None; template: the slicer template's settings (parse_template_settings), or {};
     size_mm: (width, height) of the whole map on the print; ground_m: the same on the ground, in metres (east-west, north-south); credits: the data sources (credits_of), None = worked out from C."""
     template = template or {}

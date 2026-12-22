@@ -12,10 +12,11 @@ import shapely
 import trimesh
 from shapely.geometry import LineString, Point, Polygon, box
 
-from synthetic import CENTRE, CRS, make_project
-from test_pipeline import ROOT, run
-from tiler.core.build_tiles import build
-from tiler.core.config import load_config
+from synthetic import CENTRE, CRS, make_project, project, run, tiler_config
+from tiler.core import templates
+from tiler.core.build_tiles import build, tile_status
+from tiler.core.graph import Graph
+from tiler.core.runner import status
 from tiler.core.layout import bullnose_levels, check_grid, plate_check, tile_areas, unprinted_parts_mm2
 from tiler.core.outline import map_outline
 from tiler.core.tile_grid import largest_tile_mm, make_grid
@@ -100,7 +101,7 @@ def test_grid_leaves_room_for_the_prime_tower(tmp_path):
     path, _ = make_project(tmp_path)
     with zipfile.ZipFile(tmp_path / "template.3mf", "w") as z:
         z.writestr("Metadata/project_settings.config", json.dumps({"enable_prime_tower": "1", "prime_tower_width": "60", "prime_tower_brim_width": "-1"}))
-    cfg = load_config(path, PRIME_TOWER_AUTOPLACE=True, BAMBU_TEMPLATE_3MF=str(tmp_path / "template.3mf"))
+    cfg = tiler_config(path, PRIME_TOWER_AUTOPLACE=True, BAMBU_TEMPLATE_3MF=str(tmp_path / "template.3mf"))
     mm = cfg.MM_TO_M
     outline = box(0, 0, 253 * mm, 253 * mm)                          # like the tiles of Iowa that got through
     problem = plate_check(cfg, outline)
@@ -178,81 +179,67 @@ def test_grid_around_a_pole_follows_the_map():
 
 
 def test_map_without_border_and_grid(tmp_path):
-    """Both are made from the land, the size of the print is right, and the tiler builds from them, a far-off island included."""
-    cfg, prep = make_project(tmp_path, overrides={"paths": {"BORDER_PATH": "interim/outer_border.gpkg", "GRID_PATH": "interim/tile_grid.gpkg",
-                                                            "OVERHANG_PATH": "interim/outer_border.gpkg"},
-                                                  "plate_fitting": {"DUAL_W_MM": 100.0, "DUAL_D_MM": 90.0}})
+    """Both are made from the land, the size of the print is right, and the tiles are built from them, a far-off island included."""
+    make_project(tmp_path)
     for name in ("outer_border", "tiles", "land_source"):
         (tmp_path / f"{name}.gpkg").unlink()
     cx, cy = CENTRE
     land = [Point(cx, cy).buffer(11_000), Point(cx - 33_000, cy).buffer(2_000)]
     gpd.GeoDataFrame(geometry=land, crs=CRS).to_file(tmp_path / "land_source.gpkg", driver="GPKG")
-    text = prep.read_text(encoding="utf-8")
-    prep.write_text(text + '''
-[outer_border]
-BORDER_MARGIN_MM = 8.0
-BORDER_CLOSE_GAPS_MM = 2.0
-BORDER_SMOOTH_MM = 0.5
-BORDER_SMOOTH_PASSES = 3
-BORDER_STRAIGHT_MIN_MM = 60.0
-BORDER_MIN_PART_PERCENT = 0
-
-[tile_grid]
-GRID_TILE_MARGIN_MM = 2.0
-GRID_JOIN_BELOW_PERCENT = 10.0
-''', encoding="utf-8")
-    assert "Land mask: waiting for Outermost border" in run("tiler.core.prep_inputs", prep, "--status")
-    out = run("tiler.core.prep_inputs", prep)
-    border, grid = (gpd.read_file(tmp_path / "interim" / f"{n}.gpkg") for n in ("outer_border", "tile_grid"))
-    c = load_config(cfg)
+    g = templates.empty(tmp_path, 80.0)
+    g.set("region", "source", "land_source.gpkg")
+    g.set("region", "crs", "EPSG:3338")
+    for k, v in (("margin_mm", 8.0), ("close_gaps_mm", 2.0), ("smooth_mm", 0.5), ("smooth_passes", 3), ("straight_min_mm", 60.0), ("min_part_percent", 0)):
+        g.set("border", k, v)
+    for k, v in (("slicer", "prusa"), ("bed_w_mm", 100.0), ("bed_d_mm", 90.0)):
+        g.set("print", k, v)
+    g.set("heights", "files", ["dem_source.tif"])
+    g.set("dem", "fill_max_dist_km", 5.0)
+    g.set("grid", "margin_mm", 2.0)
+    g.set("grid", "join_below_percent", 10.0)
+    g.set("tiles", "vert_exag", 2.0)
+    g.save()
+    out = run("tiler.core.graph", tmp_path, "--to", "tiles")
+    border, grid = (gpd.read_file(tmp_path / "interim" / n / f) for n, f in (("border", "outer_border.gpkg"), ("grid", "tile_grid.gpkg")))
     x0, y0, x1, y1 = border.total_bounds
-    assert (x1 - x0) / c.MM_TO_M == pytest.approx(80) and (x1 - x0 - 46_000) / 2 / c.MM_TO_M == pytest.approx(8, abs=0.5), out
+    scale = (x1 - x0) / 80 * 1000
+    assert f"1 : {scale:,.0f}" in out and (x1 - x0 - 46_000) / 2 / (scale / 1000) == pytest.approx(8, abs=0.5), out
     assert list(grid.tile_id) == list(range(1, len(grid) + 1)) and grid.union_all().contains(border.union_all())
     assert len(border) == 2 and grid.geometry.iloc[-1].contains(land[1]) and not grid.geometry.iloc[:-1].intersects(land[1]).any()
-    again = run("tiler.core.prep_inputs", prep)
-    assert all(f"{s}: up to date" in again for s in ("Outermost border", "Land mask", "DEM", "Tile grid"))
-    other = run("tiler.core.prep_inputs", prep, "--status", "--with", '{"PRINT_SIZE_MM": 70}')
-    assert "Outermost border: out of date" in other and "Tile grid: out of date" in other
-    build(c)
-    assert len(list((tmp_path / "tiles").glob("*.3mf"))) == len(grid) > 1
-    # Grid layout: written out as the default it changes nothing; rectangular cells are upright rectangles of the map
-    text = prep.read_text(encoding="utf-8").replace("[tile_grid]\n", '[tile_grid]\nGRID_LINES = "latlon"\n')
-    prep.write_text(text, encoding="utf-8")
-    assert "Tile grid: up to date" in run("tiler.core.prep_inputs", prep, "--status")
-    prep.write_text(text.replace('GRID_LINES = "latlon"', 'GRID_LINES = "rectangular"'), encoding="utf-8")
-    assert "Tile grid: out of date" in run("tiler.core.prep_inputs", prep, "--status")
-    out = run("tiler.core.prep_inputs", prep, "--only", "tile_grid")
-    square = gpd.read_file(tmp_path / "interim" / "tile_grid.gpkg")
+    assert len(list((tmp_path / "tiles").glob("*.3mf"))) == len(grid) > 1, out
+    assert run("tiler.core.graph", tmp_path, "--to", "tiles").startswith("0 of")
+    g.set("print", "size_mm", 70.0)
+    g.save()
+    states = {s["node"]: s["state"] for s in status(Graph.load(tmp_path))}
+    assert states["border"] == "outdated" and states["grid"] == "outdated"
+    g.set("print", "size_mm", 80.0)
+    # grid layout: rectangular cells are upright rectangles of the map
+    g.set("grid", "lines", "rectangular")
+    g.save()
+    out = run("tiler.core.graph", tmp_path, "--to", "grid")
+    square = gpd.read_file(tmp_path / "interim" / "grid" / "tile_grid.gpkg")
     assert "meridians and parallels" not in out and square.union_all().contains(border.union_all())
     island = square.geometry.iloc[-1]                     # the far-off island's own tile is cut out of its neighbours
     assert all(g.union(island).intersection(g.envelope).equals(g.envelope) for g in square.geometry.iloc[:-1]), out
-    prep.write_text(text.replace('GRID_LINES = "latlon"', 'GRID_LINES = "diagonal"'), encoding="utf-8")
-    r = subprocess.run([sys.executable, "-m", "tiler.core.prep_inputs", str(prep), "--status"], cwd=ROOT, capture_output=True, text=True,
-                       encoding="utf-8", errors="replace")
-    assert r.returncode == 1 and "GRID_LINES must be one of" in r.stderr
+    g.set("grid", "lines", "diagonal")
+    assert g.problems("grid")
 
 
 def test_tile_status_without_border_or_grid(tmp_path):
-    """Before those prep stages have run: one sentence about what is missing, no traceback."""
-    cfg, _ = make_project(tmp_path)
-    for name, text in (("tiles", "There is no tile grid yet"), ("outer_border", "There is no outermost border yet")):
-        (tmp_path / f"{name}.gpkg").unlink()
-        r = subprocess.run([sys.executable, "-m", "tiler.core.build_tiles", str(cfg), "--status"], cwd=ROOT, capture_output=True, text=True,
-                           encoding="utf-8", errors="replace")
-        assert r.returncode == 1 and r.stderr.startswith(text) and "Traceback" not in r.stderr, r.stderr
-
-
-def test_mismatched_path_is_reported(tmp_path):
-    """The stage never writes a border that nothing uses."""
-    _, prep = make_project(tmp_path)
-    prep.write_text(prep.read_text(encoding="utf-8") + "\n[tile_grid]\nGRID_TILE_MARGIN_MM = 5.0\nGRID_JOIN_BELOW_PERCENT = 10.0\n", encoding="utf-8")
-    out = run("tiler.core.prep_inputs", prep, "--status")
-    assert "Tile grid: GRID_PATH in project.toml is tiles.gpkg" in out and "Land mask: not run yet" in out
+    """Before there are any: one sentence about what is missing, no traceback."""
+    cfg = project(tmp_path)
+    (tmp_path / "tiles.gpkg").unlink()
+    with pytest.raises(SystemExit, match="^There is no tile grid yet"):
+        tile_status(tiler_config(cfg))
+    (tmp_path / "outer_border.gpkg").unlink()
+    with pytest.raises(SystemExit, match="^There is no outermost border yet"):
+        tiler_config(cfg)
 
 
 def test_growing_in_pieces_gives_the_same_shape(monkeypatch, tmp_path):
     """Huge river systems are cut up before they are grown, and big sources are read in portions: both without a trace in the result."""
-    from tiler.core import polygons, prep_inputs as prep, prep_tools
+    from tiler.core import polygons, prep_tools
+    prep = polygons
     river = shapely.LineString([(x, 3_000 * np.sin(x / 2_000)) for x in range(0, 60_000, 50)]).buffer(400)
     river = river.difference(Point(30_000, 3_000 * np.sin(15)).buffer(200))
     lake = Point(0, 20_000).buffer(3_000)
@@ -273,15 +260,15 @@ def test_growing_in_pieces_gives_the_same_shape(monkeypatch, tmp_path):
     assert sorted(p.area for p in prep.join_touching(apart).geoms) == pytest.approx(sorted(p.area for p in shapely.union_all(apart).geoms))
 
     dots = [Point(x, y).buffer(12) for x in range(0, 1_000, 20) for y in range(0, 1_000, 25)] + [Polygon()]      # enough for blocks
-    one, blocks = shapely.union_all(dots), prep.union_in_blocks(dots)
+    one, blocks = shapely.union_all(dots), prep_tools.union_in_blocks(dots)
     assert blocks.is_valid and blocks.symmetric_difference(one).area < 1e-6 * one.area and len(shapely.get_parts(blocks)) == len(shapely.get_parts(one))
 
     path = tmp_path / "lakes.gpkg"
     gpd.GeoDataFrame({"kind": ["a", "b"] * 5}, geometry=[Point(i * 3_000, 0).buffer(100 * (i + 1)) for i in range(10)], crs=CRS).to_file(path, driver="GPKG")
-    read = [prep.read_union(path, CRS, where="kind = 'b'", min_km2=0.5)]
+    read = [prep_tools.read_union(path, CRS, where="kind = 'b'", min_km2=0.5)]
     for n in (1, 2, 5, 7):
         monkeypatch.setattr(prep_tools, "READ_FEATURES", n)
-        read.append(prep.read_union(path, CRS, where="kind = 'b'", min_km2=0.5))
+        read.append(prep_tools.read_union(path, CRS, where="kind = 'b'", min_km2=0.5))
     assert read[0][1] == 4 and all(n == 4 and g.equals_exact(read[0][0]) for g, n in read)
 
 
@@ -332,10 +319,9 @@ def test_tiles_with_cells_on_the_border(tmp_path, capsys):
     """Built and checked for the plate as if the cells reached past the border."""
     made = {}
     for name, past in (("far", 2_500), ("on", 0)):
-        path, _ = make_project(tmp_path / name, variant="stl", overrides={"top_edge": {"BULLNOSE_ENABLED": True}, "marks": {"MARK_ID_ENABLED": False, "MARK_ARROW_ENABLED": False}})
-        run("tiler.core.prep_inputs", tmp_path / name / "prep.toml")
+        path = project(tmp_path / name, variant="stl", overrides={"top_edge": {"BULLNOSE_ENABLED": True}, "marks": {"MARK_ID_ENABLED": False, "MARK_ARROW_ENABLED": False}})
         gpd.GeoDataFrame({"tile_id": [1, 2, 3, 4]}, geometry=quarters(past), crs=CRS).to_file(tmp_path / name / "tiles.gpkg", driver="GPKG")
-        cfg = load_config(path)
+        cfg = tiler_config(path)
         build(cfg)
         out = capsys.readouterr().out
         assert "4 built" in out and "WARNING" not in out and "WATERTIGHT" not in out, out

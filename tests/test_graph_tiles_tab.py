@@ -7,7 +7,7 @@ from test_graph import basics
 from test_graph_layers import add
 from test_graph_tab import app, on_disk, settle, shown, until, window  # noqa: F401  (fixtures)
 from test_graph_tiles import tiles_graph
-from test_pipeline import run
+from synthetic import run
 from tiler.ui.filaments import SlotField, colours_of
 
 

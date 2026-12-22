@@ -17,7 +17,7 @@ from PySide6.QtWidgets import QGraphicsPixmapItem, QGraphicsSimpleTextItem, QLab
 from tiler.core.common import parse_crs
 from tiler.core.fetch import size_text
 from tiler.ui.filaments import colours_of
-from tiler.ui.preview import Grid, GridItem, HolesItem, MapView, ShapeItem, Tile, _path, _polygons, _stamp, blocks_of, read_holes, read_terrain, read_vector
+from tiler.ui.map_view import Grid, GridItem, HolesItem, MapView, ShapeItem, Tile, _path, _polygons, _stamp, blocks_of, read_holes, read_terrain, read_vector
 
 LOOKS = {"mask": ("#c9bfa5", ""), "land": ("#e4d9b8", "#8a7a4a"), "outline": ("#cfe3ee", "#1f5f99"),      # fill, line
          "connectors": ("#c0392b", "#7d1f14"), "lines": ("", "#8a8a8a")}
@@ -99,7 +99,7 @@ def read(picture, crs):
         if kind == "grid":
             return _grid(picture, path)
         if kind == "holes":
-            places, _ = read_holes(path, crs)
+            places = read_holes(path, crs)
             radius = getattr(picture.ctx.s, "diameter_mm", 0) / 2 * picture.ctx.frame.scale / 1000
             return [_border(picture), ("holes", places, radius)], f"{len(places):,}"
         look, note = picture.look, ""

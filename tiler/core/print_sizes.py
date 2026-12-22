@@ -1,6 +1,6 @@
 """Sizes of the painted layers (water, vegetation, ice) on the print: what is left out, joined up or widened follows the scale and the nozzle.
 
-Every size has two settings in prep.toml: one on the print (..._MM, ..._MM2) and one on the ground (..._M, ..._KM2). The one on the ground wins
+Every size has two settings: one on the print (..._MM, ..._MM2) and one on the ground (..._M, ..._KM2). The one on the ground wins
 if it is set. With neither, the size comes from the nozzle: so many times the width of a printed line. These numbers are the ones that worked
 for Alaska (1 : 1,860,000, 0.4 mm nozzle). What is too small to print is measured by the thinnest line instead, which takes Arachne walls
 (wall_generator in the Bambu Studio template); with classic walls, set those sizes by hand."""

@@ -1,4 +1,4 @@
-"""Loading and checking project files."""
+"""The tiler's settings: derived values, checks, plate placement."""
 import pickle
 import re
 import zipfile
@@ -11,11 +11,12 @@ from shapely.geometry import box
 from synthetic import ROOT, make_project
 from tiler.core import layout
 from tiler.core.build_tiles import dual_zone_x, find_prime_tower_spot, write_bambu_project
-from tiler.core.config import TEMPLATES, load_config, read_toml
+from tiler.core.config import TEMPLATES, make_config, read_toml
 
 
 def load(folder, **overrides):
-    return load_config(make_project(folder, overrides=overrides)[0])
+    path = make_project(folder, overrides=overrides)[0]
+    return make_config(read_toml(path), path)
 
 
 def test_derived_values_and_defaults(tmp_path):
@@ -87,9 +88,9 @@ def test_built_in_slicer_templates(tmp_path):
     text = path.read_text(encoding="utf-8")
     for value, file in (("", TEMPLATES["BAMBU_TEMPLATE_3MF"]), ("mine.3mf", tmp_path / "mine.3mf"), ("none", None)):
         path.write_text(re.sub(r'(?m)^BAMBU_TEMPLATE_3MF = .*$', f'BAMBU_TEMPLATE_3MF = "{value}"', text), encoding="utf-8")
-        assert load_config(path).BAMBU_TEMPLATE_3MF == (file and str(file))
+        assert make_config(read_toml(path), path).BAMBU_TEMPLATE_3MF == (file and str(file))
     path.write_text(re.sub(r"(?m)^(TEMPLATES_)?BAMBU_TEMPLATE_3MF = .*\n", "", text), encoding="utf-8")
-    cfg = load_config(path)
+    cfg = make_config(read_toml(path), path)
     assert all(getattr(cfg, key) == str(file) and file.is_file() for key, file in TEMPLATES.items())
 
 

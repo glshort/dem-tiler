@@ -1,4 +1,4 @@
-"""Shared by build_tiles.py and prep_inputs.py: projection and print-scale rules, so both scripts always agree;
+"""Shared by build_tiles.py and the nodes: projection and print-scale rules, so both scripts always agree;
 also text output and file fingerprints that work the same on every system."""
 import hashlib
 import re

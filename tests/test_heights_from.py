@@ -3,9 +3,8 @@ import numpy as np
 import rasterio
 from rasterio.transform import from_origin
 
-from synthetic import make_project
+from synthetic import make_project, tiler_config
 from tiler.core import build_tiles, relief
-from tiler.core.config import load_config
 
 
 def high_dem(path):
@@ -21,8 +20,8 @@ def high_dem(path):
 def test_lowest_land_of_the_whole_map(tmp_path, monkeypatch):
     high_dem(tmp_path / "dem.tif")
     project, _ = make_project(tmp_path / "p")
-    on = load_config(project, DEM_PATH=str(tmp_path / "dem.tif"), HEIGHTS_FROM_LOWEST_LAND=True)
-    off = load_config(project, DEM_PATH=str(tmp_path / "dem.tif"))
+    on = tiler_config(project, DEM_PATH=str(tmp_path / "dem.tif"), HEIGHTS_FROM_LOWEST_LAND=True)
+    off = tiler_config(project, DEM_PATH=str(tmp_path / "dem.tif"))
     assert off.HEIGHTS_FROM_LOWEST_LAND is False and build_tiles.height_shift(off) == 0
     assert relief.lowest_land(tmp_path / "dem.tif") == 600 and build_tiles.height_shift(on) == 600 - on.MIN_LAND_ELEV_M
 
@@ -35,7 +34,7 @@ def test_lowest_land_of_the_whole_map(tmp_path, monkeypatch):
     sea = west[0] == 0
     assert sea.any() and (west[1][sea] == 0).all() and west[1][~sea].min() >= on.MIN_LAND_ELEV_M - 1e-3
 
-    monkeypatch.setattr(build_tiles, "input_ids", lambda cfg: ())            # the prep stages haven't run: no files to fingerprint
+    monkeypatch.setattr(build_tiles, "input_ids", lambda cfg: ())            # no inputs made: no files to fingerprint
     assert build_tiles.tile_signature(on) != build_tiles.tile_signature(off)
 
 
