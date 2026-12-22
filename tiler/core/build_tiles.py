@@ -1888,6 +1888,7 @@ def _boundary_dist_fn(poly):
     if not segs:
         f = lambda x, y, upto=None: np.full(np.shape(x), np.inf)
         f.crosses = lambda corners: np.zeros(len(corners), dtype=bool)
+        f.within = lambda x, y, r: np.zeros(len(x), dtype=bool)
         return f
     S = np.concatenate(segs)
     S = S[np.any(S[:, 0] != S[:, 1], axis=1)]
@@ -1910,11 +1911,27 @@ def _boundary_dist_fn(poly):
         triangles are slivers: grown by a hair, so that one with no width still counts what crosses it."""
         hit = np.zeros(len(corners), dtype=bool)
         if len(corners):
-            rings = shapely.linestrings(np.concatenate([corners, corners[:, :1]], axis=1))
+            lo, hi = corners.min(axis=1) - 2e-6, corners.max(axis=1) + 2e-6
+            near = np.unique(tree.query(shapely.box(lo[:, 0], lo[:, 1], hi[:, 0], hi[:, 1]))[0])     # growing them is slow: only those with an outline near
+            c = corners[near]
+            rings = shapely.linestrings(np.concatenate([c, c[:, :1]], axis=1))
             qi, _ = tree.query(shapely.buffer(rings, 1e-6, quad_segs=1), predicate="intersects")
-            hit[qi] = True
+            hit[near[qi]] = True
         return hit
-    f.crosses = crosses
+
+    def within(x, y, r):
+        """bool per point: does the outline come within r (one per point) of it? Small r: every piece that near is looked up, which is up to 3
+        times faster than finding the nearest one; around a big face that could be the whole outline, so there the nearest one it is."""
+        hit = np.zeros(len(x), dtype=bool)
+        small = r <= 1.0
+        k = np.flatnonzero(small)
+        if len(k):
+            hit[k[tree.query(shapely.points(x[k], y[k]), predicate="dwithin", distance=r[k])[0]]] = True
+        k = np.flatnonzero(~small)
+        if len(k):
+            hit[k] = f(x[k], y[k], r[k].max()) <= r[k]
+        return hit
+    f.crosses, f.within = crosses, within
     return f
 
 
@@ -2031,7 +2048,7 @@ def _polygon_field(P, F, poly, min_edge):
     else:
         vi = np.arange(len(P))
     if len(vi):
-        d = shapely.distance(poly.boundary, shapely.points(P[vi, 0], P[vi, 1]))
+        d = _boundary_dist_fn(poly)(P[vi, 0], P[vi, 1])
         fld[vi] = np.where(inside[vi], -d, d)
     return fld
 
@@ -2055,7 +2072,7 @@ def paint_trees(cfg, P, F, layers, base=None):
     if base is None:
         base = np.zeros(len(F), dtype=np.int32)
 
-    def node_state(X, cx, root):
+    def node_state(X, cx, root, ask):
         st = np.asarray(base, dtype=np.int32)[root]                # the face's base colour unless a layer covers the centre
         clear = np.ones(len(cx), dtype=bool)                      # no layer outline crosses the node
         if lay:
@@ -2064,22 +2081,24 @@ def paint_trees(cfg, P, F, layers, base=None):
                 k = np.nonzero(elig[root])[0]
                 if len(k):
                     st[k[shapely.contains_xy(g, cx[k, 0], cx[k, 1])]] = slot
-                    clear[k] &= dist(cx[k, 0], cx[k, 1], R[k].max()) > R[k]
+                    k = k[ask[k] & clear[k]]
+                    clear[k] = ~dist.within(cx[k, 0], cx[k, 1], R[k])
         return st, clear
 
     return _tree_paint(cfg, P, F, node_state)
 
 
 def _tree_paint(cfg, P, F, node_state):
-    """Generic TriangleSelector painting: node_state(X, cx, root) -> (state per node, clear per node), where X = node corners (n, 3, 3),
-    cx = node centres (n, 3), root = face index of each node. A node is split 4 ways unless `clear` (its colour cannot
+    """Generic TriangleSelector painting: node_state(X, cx, root, ask) -> (state per node, clear per node), where X = node corners (n, 3, 3),
+    cx = node centres (n, 3), root = face index of each node, ask = the nodes whose `clear` counts (the others are not split anyway, and
+    they are most of them: working it out for those too took most of the time). A node is split 4 ways unless `clear` (its colour cannot
     change inside it) or it is PAINT_LEAF_MM small / PAINT_MAX_DEPTH deep. Returns (codes per face, n_trees, n_leaves).
     Every face is painted by itself, so PAINT_FACES and PAINT_NODES only decide how much memory it takes."""
     codes = np.empty(len(F), dtype=object)
     plain = {}                                                    # state -> code of a face that isn't split
     n_trees = n_leaves = 0
     for first in range(0, len(F), PAINT_FACES):
-        state, child = _paint_nodes(cfg, P, F[first:first + PAINT_FACES], lambda X, cx, root: node_state(X, cx, root + first))
+        state, child = _paint_nodes(cfg, P, F[first:first + PAINT_FACES], lambda X, cx, root, ask: node_state(X, cx, root + first, ask))
         for i in range(min(PAINT_FACES, len(F) - first)):
             s = int(state[i])
             if s < 0:
@@ -2109,9 +2128,10 @@ def _paint_nodes(cfg, P, F, node_state):
             todo.append((ids[PAINT_NODES:], root[PAINT_NODES:], bc[PAINT_NODES:], depth))
             ids, root, bc = ids[:PAINT_NODES], root[:PAINT_NODES], bc[:PAINT_NODES]
         X = np.einsum("nkw,nwd->nkd", bc, P[F[root]])             # corner positions (n, 3, 3)
-        st, clear = node_state(X, X.mean(axis=1), root)
+        last = depth >= maxd[root]
+        st, clear = node_state(X, X.mean(axis=1), root, ~last)
         del X
-        leaf = clear | (depth >= maxd[root])
+        leaf = clear | last
         state[ids[leaf]] = st[leaf]
         sp = np.nonzero(~leaf)[0]
         state[ids[sp]] = -1
@@ -2233,7 +2253,7 @@ def paint_walls(cfg, P, F, walls, up, layers, unmapped, sea=None):
     else:
         sea = None
 
-    def node_state(X, cx, root):
+    def node_state(X, cx, root, ask):
         n = len(cx)
         Rn = np.max(np.linalg.norm(X - cx[:, None, :], axis=2), axis=1)
         col = np.full(n, cfg.LAND_BASE_FILAMENT, dtype=np.int32)      # the colour on top at this point (seen from above)
@@ -2245,7 +2265,8 @@ def paint_walls(cfg, P, F, walls, up, layers, unmapped, sea=None):
         strip = X[:, :, :2] + inward[root][:, None, :]
         for g, slot, dist in lay:
             col[shapely.contains_xy(g, sx, sy)] = slot
-            clear &= ~dist.crosses(strip)
+            k = np.flatnonzero(ask & clear)
+            clear[k] = ~dist.crosses(strip[k])
         zt = z_top(cx[:, 0], cx[:, 1])
         line = zt - cfg.WALL_COLOR_DEPTH_MM                             # the top colour runs down to here
         if sea is not None:                                             # coast walls: all the way down (the point just outside is sea)
@@ -2257,18 +2278,20 @@ def paint_walls(cfg, P, F, walls, up, layers, unmapped, sea=None):
         crosses = np.abs(np.nan_to_num(cx[:, 2] - line, nan=1e9)) <= 2.0 * Rn
         # where the line is known at all three corners: it crosses only if they lie on both sides of it. The walls were cut along it
         # (_cut_walls), so their pieces just touch it; the test above would still split them 8 levels deep (Greenland: 30 min a tile).
-        line_c = z_top(X[:, :, 0].ravel(), X[:, :, 1].ravel()).reshape(n, 3) - cfg.WALL_COLOR_DEPTH_MM
+        k = np.flatnonzero(ask)
+        line_c = z_top(X[k, :, 0].ravel(), X[k, :, 1].ravel()).reshape(len(k), 3) - cfg.WALL_COLOR_DEPTH_MM
         if sea is not None:
-            line_c = np.where(coast[:, None], -np.inf, line_c)
-        dz = X[:, :, 2] - line_c
+            line_c = np.where(coast[k, None], -np.inf, line_c)
+        dz = X[k, :, 2] - line_c
         known = ~np.isnan(dz).any(axis=1)
-        crosses[known] = (dz[known].max(axis=1) > cfg.PAINT_LEAF_MM) & (dz[known].min(axis=1) < -cfg.PAINT_LEAF_MM)
+        crosses[k[known]] = (dz[known].max(axis=1) > cfg.PAINT_LEAF_MM) & (dz[known].min(axis=1) < -cfg.PAINT_LEAF_MM)
         clear &= ~(coloured & crosses)
         clear |= ~crosses & ~above                                  # wholly below the line (or no top edge above it): plain stone
         if unm is not None:
             g, slot, dist = unm
             st[shapely.contains_xy(g, sx, sy)] = slot
-            clear &= ~dist.crosses(strip)
+            k = np.flatnonzero(ask & clear)
+            clear[k] = ~dist.crosses(strip[k])
         return st, clear
 
     return _tree_paint(cfg, P, wf, node_state)
