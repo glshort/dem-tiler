@@ -4,7 +4,7 @@ from pathlib import Path
 from PySide6.QtCore import QSettings, Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-                               QMainWindow, QMessageBox, QPushButton, QTabWidget, QVBoxLayout, QWidget)
+                               QMainWindow, QMessageBox, QPushButton, QStyle, QTabWidget, QToolButton, QVBoxLayout, QWidget)
 
 from tiler.core.graph import GraphError, is_project
 from tiler.core.templates import empty, name_problem, project_from, save_new
@@ -54,6 +54,10 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.graph_tab, "Graph")
         self.tabs.addTab(self.app_tab, "App settings")
         self.tabs.addTab(self.sources_tab, "Sources")
+        self.folder_button = QToolButton(text="Project folder", autoRaise=True, toolButtonStyle=Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.folder_button.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_DirOpenIcon))
+        self.folder_button.clicked.connect(self.show_folder)
+        self.tabs.setCornerWidget(self.folder_button)               # right of the tabs, whichever is in front; only with a project
         self.setCentralWidget(self.tabs)
 
         menu = self.menuBar().addMenu("&File")
@@ -190,6 +194,8 @@ class MainWindow(QMainWindow):
     def _update(self):
         self.setWindowTitle(f"{self.project.name} - {APP_NAME}" if self.project else APP_NAME)
         self.folder_action.setEnabled(self.project is not None)
+        self.folder_button.setVisible(self.project is not None)
+        self.folder_button.setToolTip(str(self.project.folder) if self.project else "")
         self.close_action.setEnabled(self.project is not None)
         self.template_action.setEnabled(self.project is not None)
 
