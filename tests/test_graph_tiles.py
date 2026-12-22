@@ -253,3 +253,9 @@ def test_citations_and_info(tmp_path):
     assert "bare land, glaciers, all vegetation, forest, surface water, neighbouring land." in text and "| 9 |" in text
     g.remove("build")
     assert g.problems("page") == ["there is no Build Tiles node to describe"]
+
+
+def test_workers_start_without_a_console():
+    """The app runs with pythonw: its tile workers have no stdout at all, and died while they started, with nothing to say why."""
+    code = "import sys; sys.stdout = sys.stderr = None; import tiler.core.build_tiles"
+    assert subprocess.run([sys.executable, "-c", code], cwd=ROOT).returncode == 0

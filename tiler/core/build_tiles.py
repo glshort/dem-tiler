@@ -55,7 +55,7 @@ from tiler.core import layout
 # Only the main process prints; a tile's messages come back from the workers with its result (see captured()).
 # While a progress bar is on screen, messages are printed above it and the bar is redrawn underneath.
 _IS_MAIN = multiprocessing.current_process().name == "MainProcess"
-_TTY = sys.stdout.isatty()
+_TTY = sys.stdout is not None and sys.stdout.isatty()     # None: a worker of an app started without a console (pythonw)
 _VERBOSE = False                                 # show detail() messages; set by build() from the config
 _BAR = None                                      # the progress bar currently on screen
 _STEP = None                                     # [text, interrupted] of a step() line still waiting for its "done"
@@ -2924,7 +2924,7 @@ def run_jobs(cfg, job, fn, indices, label, verb, report):
                 listener.join()
                 tell(event="workers_gone")
         except Exception as e:
-            warn(f"a worker stopped ({e!r}), most likely out of memory. Lower N_WORKERS (in the app: App settings) and re-run; "
+            warn(f"a worker stopped ({e!r}), perhaps out of memory: if so, lower N_WORKERS (in the app: App settings) and re-run; "
                  f"finished tiles are skipped because RESUME is on.")
             raise
     else:
