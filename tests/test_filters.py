@@ -1,4 +1,4 @@
-﻿"""Filter nodes: each against the step it shares with a layer node, or against shapely itself; on layers, Paint still sees the layer they came from."""
+"""Filter nodes: each against the step it shares with a layer node, or against shapely itself; on layers, Paint still sees the layer they came from."""
 import json
 
 import geopandas as gpd

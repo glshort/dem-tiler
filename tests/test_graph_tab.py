@@ -1,4 +1,4 @@
-﻿"""The node editor: canvas, side panel, map, saving and undo, and real runs from the window (drawn off screen)."""
+"""The node editor: canvas, side panel, map, saving and undo, and real runs from the window (drawn off screen)."""
 import json
 import os
 import time
@@ -428,7 +428,7 @@ def test_run_status_and_previews(window, tmp_path):
         settle(tab)
         assert tab.map.items and all(tab.map.items.values()), i
         assert "Can't show" not in tab.map.caption.text()
-        assert i != "print" or "prime tower, 60 Ã— 60 mm\n" in tab.map.caption.text()
+        assert i != "print" or "prime tower, 60 × 60 mm\n" in tab.map.caption.text()
         picture = tab.map.view.grab().toImage()
         colours = {picture.pixelColor(x, y).name() for x in range(0, picture.width(), 9) for y in range(60, picture.height(), 9)}
         assert colours - {QColor("#ffffff").name()}, i
