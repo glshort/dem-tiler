@@ -90,15 +90,15 @@ class NewProjectDialog(QDialog):
         self._open_default()
 
         self.size = QDoubleSpinBox(minimum=10, maximum=100_000, decimals=0, value=300, singleStep=50, suffix=" mm")
-        self.size.setToolTip("Longer side of the print. Changeable later.")
+        self.size.setToolTip("Longer side of the print. Changeable later: Print Settings node")
         self.edge = QComboBox()
         self.edge.addItems(["State line", "State + surroundings"])
         self.edge.setToolTip("Line / border: the place's own outline (optional sea strip).\n"
                              "+ surroundings: neighbouring land in one colour, sea all round, border 20 mm off the coast.\n"
-                             "Changeable later: Prep > Outermost border, Unmapped land.")
+                             "Changeable later: Outer Border, Unmapped Land Mask nodes.")
         self.sea = QDoubleSpinBox(minimum=0, maximum=100, decimals=0, value=0, singleStep=5, suffix=" mm", specialValueText="none")
         self.sea.setToolTip("Print width; coastal places only. none = map ends at the shore. Stops at neighbouring coasts.\n"
-                            "Changeable later: Prep > Outermost border.")
+                            "Changeable later: Outer Border node.")
         self.about = QLabel()
         self.about.setWordWrap(True)
         self.places_part = QWidget()
@@ -359,7 +359,7 @@ class NewProjectDialog(QDialog):
             self.about.setText(self._custom_problem or
                                f"Copied into the project as the land source; its outline is the map's edge, every piece kept. "
                                f"Projection: {crs_label(parse_crs(self._custom_crs))} ({self._custom_crs}). Heights, land cover, lakes and rivers: "
-                               f"found by the stages. No glaciers or river lines (to add, with a source).")
+                               f"found by the data nodes. No glaciers or river lines (to add, with a source).")
         elif country:
             self._suggest(countries.data()[country]["n"])
             left = max(0, countries.download_bytes() - countries.bytes_here())
@@ -376,10 +376,10 @@ class NewProjectDialog(QDialog):
             hand = us_states.by_hand(states, around)
             self.about.setText(f"{len(states)} selected, " + (f"~{size_text(left)} to download" if left else "nothing to download") + unknown
                                + (f" ({size_text(here)} already here)" if here and left else "")
-                               + f", excluding heights, land cover{'' if us_states.alaska_alone(states) else ' and lakes'} (found by the stages). Scale ~1 : {scale:,.0f}. "
+                               + f", excluding heights, land cover{'' if us_states.alaska_alone(states) else ' and lakes'} (found by the data nodes). Scale ~1 : {scale:,.0f}. "
                                + ("Extends past the state line; sea all round." if around
                                   else f"Edge: {sea:g} mm offshore, else state line." if sea else "Edge: state line.")
-                               + (f" Manual downloads (when the stage asks): {', '.join(hand)}." if hand else ""))
+                               + (f" Manual downloads (when its node asks): {', '.join(hand)}." if hand else ""))
         else:
             self._suggest("")
             self.about.setText("Select a place. Recipes: " + "; ".join(f"{r.name} ({len(r.codes)})" if r.several or r.name == COUNTRIES else r.name for r in recipes())

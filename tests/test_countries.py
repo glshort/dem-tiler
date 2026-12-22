@@ -16,11 +16,10 @@ from synthetic import CENTRE, CRS, ROOT, make_project
 from test_pipeline import run
 from test_sources import set_line
 from tiler.core import fetch
-from tiler.core.prep_inputs import load_config
-from tiler.ui import countries, neighbours, regions
+from tiler.core.graph import Graph
+from tiler.ui import countries, regions
 from tiler.ui.main_window import MainWindow
 from tiler.ui.new_project import NewProjectDialog
-from tiler.ui.project import Project
 
 
 @pytest.fixture(scope="module")
@@ -54,30 +53,22 @@ def test_data():
 
 @pytest.mark.parametrize("edge", ["line", "around", "sea"])
 def test_recipe(tmp_path, edge):
-    project = Project.create("p", tmp_path)
-    countries.fill(project, "FR", 500, sea_mm=10 if edge == "sea" else 0, around=edge == "around")
-    C = load_config(project.folder / "prep.toml")
+    g = Graph.load(countries.fill(tmp_path / "p", "FR", 500, sea_mm=10 if edge == "sea" else 0, around=edge == "around"))
     gisco = str(tmp_path / "sources" / countries.GISCO)
-    assert C["CRS_WKT"] and C["LAND_SOURCE"] == gisco and C["LAND_WHERE"] == "CNTR_ID = 'FR'" and C["LAND_BOX"] == countries.data()["FR"]["box"]
-    assert C.get("ALL_VEG_SOURCE") == "" and C.get("FOREST_SOURCE") == "" and C.get("ICE_SOURCE") is None
-    assert project.get("REGION", which="prep") == "France" and project.get("REGION_CODE", which="prep") == "FR"
+    assert {i: g.problems(i) for i in g.ids if g.problems(i)} == {}
+    region = g.settings("region")
+    assert g.ctx("region").path(region["source"]) == gisco and region["where"] == "CNTR_ID = 'FR'" and region["box"] == countries.data()["FR"]["box"]
+    assert g.ctx("region").path(region["neighbours"]) == gisco and region["neighbours_where"] == "CNTR_ID NOT IN ('FR')"
+    assert g.links("paint")["layers"] == ["veg", "forest", "water"] and "ice" not in g.ids and g.settings("info")["region"] == "France"
+    border = g.settings("border")
     if edge == "around":
-        assert C["UNMAPPED_SOURCE"] == gisco and C["UNMAPPED_WHERE"] == "CNTR_ID NOT IN ('FR')" and C["BORDER_MARGIN_MM"] > 0
+        assert g.settings("unmapped")["source"] == "" and border["margin_mm"] > 0
+        assert [(p, w) for p, w, _ in g.kind("unmapped").around(g.ctx("unmapped"))] == [(gisco, "CNTR_ID NOT IN ('FR')")]
     else:
-        assert C.get("UNMAPPED_SOURCE") is None and C["BORDER_MARGIN_MM"] == 0 and C["BORDER_MIN_PART_MM2"] == 25
-    if edge == "sea":
-        assert C["BORDER_SEA_MM"] == 10 and C["BORDER_NEIGHBOURS"] == gisco
-    files = [f for ds in fetch.read(project.folder) for f in ds.files]
+        assert "unmapped" not in g.ids and border["margin_mm"] == 0 and border["min_part_mm2"] == 25
+    assert border["sea_mm"] == (10 if edge == "sea" else 0)
+    files = [f for ds in fetch.read(g.folder) for f in ds.files]
     assert [f.path for f in files] == [countries.GISCO] and not files[0].by_hand
-    assert not project.modified
-
-
-def test_unmapped_stage_added_later(tmp_path):
-    project = Project.create("p", tmp_path)
-    countries.fill(project, "CH", 300)
-    project.add_stage("unmapped")
-    assert neighbours.fill_unmapped(project).startswith("Sources from the Countries template")
-    assert project.get("UNMAPPED_WHERE", which="prep") == "CNTR_ID NOT IN ('CH')"
 
 
 def test_world_file_in_a_utm_zone(tmp_path):
@@ -133,5 +124,7 @@ def test_dialog_and_window(app, tmp_path):
     w = MainWindow(tmp_path / "projects", QSettings(str(tmp_path / "app.ini"), QSettings.Format.IniFormat))
     w.error = lambda title, text: pytest.fail(text)
     w.new_project("Switzerland", print_mm=400.0, around=True, country="CH")
-    assert w.tabs.currentWidget() is w.prep_tab and w.project.get("LAND_WHERE", which="prep") == "CNTR_ID = 'CH'"
-    assert w.project.get("UNMAPPED_WHERE", which="prep") == "CNTR_ID NOT IN ('CH')"
+    g = w.graph_tab.graph
+    assert w.tabs.currentWidget() is w.graph_tab and g.settings("region")["where"] == "CNTR_ID = 'CH'" and "unmapped" in g.ids
+    assert g.settings("region")["neighbours_where"] == "CNTR_ID NOT IN ('CH')"
+    w.graph_tab.stop()

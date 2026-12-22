@@ -1,4 +1,5 @@
 """Surface Water Data, and the layer made from it: lakes and rivers, joined up and widened so they show on the print."""
+import math
 from types import SimpleNamespace
 
 import geopandas as gpd
@@ -16,6 +17,7 @@ from tiler.core.prep_tools import as_list, info, open_path, parts_gdf, polys_onl
 from tiler.core.print_sizes import size_setting
 from tiler.core.settings import Setting
 from tiler.core.sources import shared_folder
+from tiler.core.us_states import RIVER_MM2
 
 EXTRA_VERSION = 1                  # of the way extra water from a raster is added (add_extra)
 EXTRA_GAP_CELLS = 2                # extra water within this many raster cells of the polygons is theirs (at least; or the polygons' own detail)
@@ -214,6 +216,12 @@ def tell(made, s, note=""):
          f"filled {len(made.filled):,} islands" + note)
 
 
+def catchment_km2(mm2, scale):
+    """The catchment of mm2 on the print at 1 : scale, in km2, to two digits (2,000 rather than 1,994)."""
+    km2 = mm2 * (scale / 1e6) ** 2
+    return round(km2, 1 - math.floor(math.log10(km2)))
+
+
 def _size(key, *text):
     return size_setting("water", key, *text)
 
@@ -241,6 +249,9 @@ class SurfaceWater(Node):
         Setting("rivers", "River lines", "vectors", "Line source; same-schema files merged. Optional", default=""),
         Setting("rivers_layer", "Line layer", "layers", "Comma-separated; empty = first layer", default=""),
         Setting("rivers_where", "Line filter", "text", "SQL WHERE, e.g. ORD_STRA >= 5; empty = all", default=""),
+        Setting("rivers_catchment_mm2", "Min. catchment", "number", "Rivers draining less, on the print, dropped: Catchment field ≥ this × scale². "
+                "Follows the print size", "mm²", "off", RIVER_MM2),
+        Setting("rivers_catchment_field", "Catchment field", "text", "Line attribute: catchment in km² (HydroRIVERS: UPLAND_SKM)", default="UPLAND_SKM"),
         _size("lines_width_mm", "Line width", "Painted width", "off"),
         _size("lines_min_length_mm", "Min. line length", "Connected lines count as one; shorter dropped", "keep all"),
     )

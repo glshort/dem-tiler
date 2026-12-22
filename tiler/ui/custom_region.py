@@ -9,7 +9,7 @@ from pathlib import Path
 
 import geopandas as gpd
 
-from tiler.core import projection
+from tiler.core import projection, templates
 from tiler.ui.project import ProjectError
 
 NAME = "Custom region"
@@ -54,24 +54,23 @@ def copy_gpkg(path, copy):
     shutil.copystat(path, copy)
 
 
-def fill(project, path, print_mm):
-    """Set up a new, empty project for the land in `path`, and save it."""
+def graph(folder, path, print_mm, layers=None, crs=None):
+    """The graph of a new project for the land in `path` (not saved), as a copy in the project folder. layers, crs: as look() gives them."""
+    if layers is None:
+        layers, crs = look(path)
+    region = {"crs": f"EPSG:{crs}" if isinstance(crs, int) else crs, "source": Path(path).name,
+              "layer": layers if len(layers) > 1 else layers[0]}          # not just the file's first layer, which may be another kind
+    return templates.chain(folder, print_mm, region, border={"margin_mm": 0.0, "min_part_percent": 0.0},    # its outline is the edge, every piece kept
+                           cover=["all_vegetation", "forest"], water_data={})
+
+
+def fill(folder, path, print_mm):
+    """A new project in `folder` for the land in `path`, written, with a copy of the file."""
     layers, crs = look(path)
-    copy = project.folder / Path(path).name
+    made = graph(folder, path, print_mm, layers, crs)
+    templates.save_new(made)
     try:
-        copy_gpkg(path, copy)
+        copy_gpkg(path, made.folder / Path(path).name)
     except (OSError, sqlite3.Error) as e:
         raise ProjectError(f"{Path(path).name} can't be copied into the project: {e}")
-    for stage in STAGES:
-        project.add_stage(stage)
-    project.set("CRS", crs)
-    project.set("PRINT_SIZE_MM", float(print_mm))
-
-    def prep(section, **values):
-        for key, value in values.items():
-            project.set(key, value, "prep", section)
-    prep("info", REGION_TEMPLATE=NAME)                         # REGION empty = the project's name
-    prep("outer_border", BORDER_MARGIN_MM=0.0, BORDER_MIN_PART_PERCENT=0.0)     # the file's outline is the edge, every piece of it kept
-    prep("land_mask", LAND_SOURCE=project.to_setting(copy))
-    prep("land_mask", LAND_SOURCE_LAYER=layers if len(layers) > 1 else layers[0])     # not just the file's first layer, which may be another kind
-    project.save()
+    return made.folder

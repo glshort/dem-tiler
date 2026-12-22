@@ -18,17 +18,21 @@ from tiler.core import fetch
 from tiler.core.config import read_toml
 from tiler.core.outline import joined_outline, with_sea
 from tiler.core.prep_inputs import load_config, read_union
+from tiler.core.graph import Graph
 from tiler.ui import us_states
 from tiler.ui.main_window import MainWindow
 from tiler.ui.new_project import NewProjectDialog
-from tiler.ui.project import Project
 
 
 # ---------------------------------------------------------------- the recipe
+def make(tmp_path, name, states, print_mm=300, sea_mm=0, around=False):
+    """A new project's graph, written as the dialog writes it."""
+    return Graph.load(us_states.fill(tmp_path / name, states, print_mm, sea_mm, around))
+
+
 def test_every_state(tmp_path):
-    """Its settings load, everything on its list can be downloaded, and every source setting points at something on the list."""
+    """Its graph has no problems, everything on its list can be downloaded, and every source setting points at something on the list."""
     assert len(us_states.names()) == 51 and {"AK", "HI"} < set(us_states.names()) and "PR" not in us_states.names()
-    project = Project.create("x", tmp_path)
     for code, name in us_states.names().items():
         for around in (False, True):
             datasets = fetch.parse(us_states.sources_list("x", [code], around=around))
@@ -43,16 +47,18 @@ def test_every_state(tmp_path):
         west, south, east, north = us_states.data()["states"][code]["bounds"]
         assert -190 < west < east < -60 and 18 < south < north < 72, name
     assert us_states.glaciers(["UT"]) == [] and us_states.glaciers(["MT"]) == ["west"]
-    us_states.fill(project, ["IA"], 300)
-    read_toml(project.folder / "project.toml")
-    C = load_config(project.folder / "prep.toml")
-    listed = [ds.path for ds in fetch.read(project.folder)]
-    assert C["WATER_SOURCE"] == "" and C["WATER_PROVIDER"] == "nhd" and C["WATER_EXTRA"] == "automatic"      # Collect surface water: NHD
-    for key in ("LAND_SOURCE", "WATER_LINES_SOURCE"):
-        assert Path(C[key]).relative_to(tmp_path / "sources").as_posix() in {p.rstrip("/") for p in listed}, key
-        assert fetch.not_there(project.folder, C[key]), key                           # so the stages say what to do
-    assert C["DEM_SOURCES"] == [] and C["DEM_KIND"] == "automatic" and not project.modified     # heights from the stage Collect source DEMs
-    assert C["COVER_PROVIDER"] == "automatic" and all(C[f"{pre}_SOURCE"] == "" and C[f"{pre}_CLASSES"] == [] for pre in ("ALL_VEG", "CROPS", "FOREST"))
+    g = make(tmp_path, "x", ["IA"])
+    assert {i: g.problems(i) for i in g.ids if g.problems(i)} == {}
+    assert g.settings("region")["places"] == ["US-IA"] and g.settings("print")["size_mm"] == 300 and g.settings("border")["margin_mm"] == 0
+    assert g.settings("water_data")["provider"] == "nhd" and g.settings("water_data")["extra"] == "automatic"      # lakes from NHD's state files
+    assert g.settings("heights")["kind"] == "automatic" and g.settings("cover")["provider"] == "automatic"
+    assert all(g.settings(i)["classes"] == [] for i in ("crops", "veg", "forest")) and g.settings("crops")["filament"] == 7
+    assert g.links("paint")["layers"] == ["crops", "veg", "forest", "water"] and "unmapped" not in g.ids and "ice" not in g.ids
+    listed = {p.rstrip("/") for p in (ds.path for ds in fetch.read(g.folder))}
+    for path in [g.kind("region").sources(g.ctx("region"))[0], g.ctx("water").path(g.settings("water")["rivers"])]:
+        assert Path(path).relative_to(tmp_path / "sources").as_posix() in listed, path
+        assert fetch.not_there(g.folder, path), path                                    # so the nodes say what to do
+    assert all(g.position(i) for i in g.ids) and len({g.position(i) for i in g.ids}) == len(g.ids)     # laid out, no box on another
 
 
 def test_alaska_and_hawaii(tmp_path):
@@ -60,20 +66,19 @@ def test_alaska_and_hawaii(tmp_path):
     assert us_states.projection(["AK"]) == "EPSG:3338"                       # its standard projection, Alaska Albers
     assert "+lon_0=-158.76" in us_states.projection(["AK", "HI"])             # made to measure across 180: their middle, not the world's
     assert us_states.rough_scale(["AK"], 300) == pytest.approx(13_000_000, rel=0.1)
-    ak, hi = Project.create("ak", tmp_path), Project.create("hi", tmp_path)
-    us_states.fill(ak, ["AK"], 300)
-    us_states.fill(hi, ["HI"], 300)
-    shared = tmp_path / "sources" / "water" / "hydrorivers"
-    assert load_config(ak.folder / "prep.toml")["WATER_LINES_SOURCE"] == [str(shared / f"HydroRIVERS_v10_{r}_shp.zip") for r in ("na", "ar")]
-    assert not load_config(hi.folder / "prep.toml")["WATER_LINES_SOURCE"] and "hydrorivers" not in (hi.folder / "SOURCES.md").read_text(encoding="utf-8")
+    ak, hi = make(tmp_path, "ak", ["AK"]), make(tmp_path, "hi", ["HI"])
+    shared = tmp_path / "sources"
+    rivers = [ak.ctx("water").path(p) for p in ak.settings("water")["rivers"]]
+    assert rivers == [str(shared / "water" / "hydrorivers" / f"HydroRIVERS_v10_{r}_shp.zip") for r in ("na", "ar")]
+    assert not hi.settings("water")["rivers"] and "hydrorivers" not in (hi.folder / "SOURCES.md").read_text(encoding="utf-8")
     from tiler.core.cover_catalog import NLCD
     assert not NLCD(2021).covers([-150.0, -157.8], [61.2, 21.3]).any()
-    C = load_config(ak.folder / "prep.toml")                                 # Alaska alone: its own coastline and glaciers
-    assert C["LAND_SOURCE"] == str(tmp_path / "sources" / us_states.DNR) and not C["LAND_WHERE"]
-    assert C["ICE_SOURCE"] == str(tmp_path / "sources" / us_states.ALASKA_ICE) and C["UNMAPPED_SOURCE"] is None
-    assert fetch.not_there(ak.folder, C["LAND_SOURCE"]) and "service: https://arcgis.dnr.alaska.gov" in (ak.folder / "SOURCES.md").read_text(encoding="utf-8")
-    assert C["WATER_SOURCE"] == str(tmp_path / "sources" / us_states.HYDRO_3DHP) and C["WATER_SOURCE_LAYER"] == "hydro_3dhp_all_waterbody"
-    assert "water/nhd/" not in (ak.folder / "SOURCES.md").read_text(encoding="utf-8")
+    found = ak.kind("region").found(ak.ctx("region"))                         # Alaska alone: its own coastline and glaciers
+    assert found["files"] == ["shared:" + us_states.DNR] and not found["where"] and found["crs"] == "EPSG:3338"
+    assert ak.ctx("ice").path(ak.settings("ice")["source"]) == str(shared / us_states.ALASKA_ICE) and "unmapped" not in ak.ids
+    assert "service: https://arcgis.dnr.alaska.gov" in (ak.folder / "SOURCES.md").read_text(encoding="utf-8")
+    assert ak.ctx("water_data").path(ak.settings("water_data")["files"]) == str(shared / us_states.HYDRO_3DHP)
+    assert ak.settings("water_data")["layer"] == "hydro_3dhp_all_waterbody" and "water/nhd/" not in (ak.folder / "SOURCES.md").read_text(encoding="utf-8")
 
 
 def test_small_glaciers_are_judged_in_groups():
@@ -89,63 +94,48 @@ def test_small_glaciers_are_judged_in_groups():
 def test_land_around_the_state(tmp_path):
     """Washington with the land around: Idaho and Oregon from the Census file, Canada from Statistics Canada, the rest from Natural Earth;
     glaciers from the West's inventory. Alaska: Canada and the rest, but no other states."""
-    wa, ak = Project.create("wa", tmp_path), Project.create("ak", tmp_path)
-    us_states.fill(wa, ["WA"], 300, sea_mm=10, around=True)
-    us_states.fill(ak, ["AK"], 1000, around=True)
+    wa, ak = make(tmp_path, "wa", ["WA"], 300, sea_mm=10, around=True), make(tmp_path, "ak", ["AK"], 1000, around=True)
     shared = tmp_path / "sources"
-    C = load_config(wa.folder / "prep.toml")
-    assert C["BORDER_MARGIN_MM"] == 20 and not C["BORDER_SEA_MM"] and not C["BORDER_MIN_PART_MM2"]          # as new projects have it
-    assert C["UNMAPPED_SOURCE"] == [str(shared / p) for p in (us_states.OUTLINES, us_states.CANADA, us_states.COUNTRIES)]
-    assert C["UNMAPPED_WHERE"] == ["STUSPS NOT IN ('WA')", "", "ADM0_A3 NOT IN ('USA', 'CAN')"]
-    assert C["ICE_SOURCE"] == str(shared / us_states.WEST_ICE) and C["LAND_WHERE"] == "STUSPS IN ('WA')"
-    assert fetch.read(wa.folder) and {ds.path: ds for ds in fetch.read(wa.folder)}[us_states.WEST_ICE_ZIP].files[0].by_hand
-    assert wa.get("UNMAPPED_PATH") and wa.get("SURFACE_ICE_PATH")                   # the tiler paints them
-    C = load_config(ak.folder / "prep.toml")
-    assert C["UNMAPPED_SOURCE"] == [str(shared / us_states.CANADA), str(shared / us_states.COUNTRIES)] and C["UNMAPPED_WHERE"][0] == ""
+    s = wa.settings("border")
+    assert s["margin_mm"] == 20 and not s["sea_mm"]                                    # as new projects have it
+    assert wa.settings("unmapped")["source"] == ""                                      # the land around the region
+    around = wa.kind("unmapped").around(wa.ctx("unmapped"))
+    assert [Path(p) for p, _, _ in around] == [shared / p for p in (us_states.OUTLINES, us_states.CANADA, us_states.COUNTRIES)]
+    assert [w for _, w, _ in around] == ["STUSPS NOT IN ('WA')", "", "ADM0_A3 NOT IN ('USA', 'CAN')"]
+    assert wa.ctx("ice").path(wa.settings("ice")["source"]) == str(shared / us_states.WEST_ICE)
+    assert {ds.path: ds for ds in fetch.read(wa.folder)}[us_states.WEST_ICE_ZIP].files[0].by_hand
+    assert wa.links("paint") == {"layers": ["crops", "veg", "forest", "water", "ice"], "unmapped": ["unmapped"]}       # painted
+    assert wa.links("dem")["extents"] == ["land", "unmapped"] and wa.links("veg")["extents"] == ["land"]              # heights there, colours not
+    around = ak.kind("unmapped").around(ak.ctx("unmapped"))
+    assert [Path(p) for p, _, _ in around] == [shared / us_states.CANADA, shared / us_states.COUNTRIES] and around[0][1] == ""
     datasets = {ds.path: ds for ds in fetch.read(ak.folder)}
     assert datasets[us_states.CANADA].files[0].by_hand and datasets["ice/alaska_glaciers_2020/"].files[0].by_hand
 
 
-def test_unmapped_stage_added_later(tmp_path):
-    """A state-line project that gets the unmapped stage afterwards: the same land around as "around" would have given, on its list too.
-    Greenland and Svalbard the same way; a project without a template gets nothing (its source stays to be set)."""
-    from tiler.ui import greenland, neighbours, svalbard
-    ny, around = Project.create("ny", tmp_path), Project.create("around", tmp_path)
-    us_states.fill(ny, ["NY"], 300)
-    us_states.fill(around, ["NY"], 300, around=True)
-    assert "canada_provinces" not in (ny.folder / "SOURCES.md").read_text(encoding="utf-8")
-    ny.add_stage("unmapped")
-    assert neighbours.fill_unmapped(ny).startswith("Sources from the US states template")
-    ny.save()
-    C, want = load_config(ny.folder / "prep.toml"), load_config(around.folder / "prep.toml")
-    assert C["UNMAPPED_SOURCE"] == want["UNMAPPED_SOURCE"] and C["UNMAPPED_WHERE"] == want["UNMAPPED_WHERE"] == ["STUSPS NOT IN ('NY')", "", "ADM0_A3 NOT IN ('USA', 'CAN')"]
-    listed = {ds.path for ds in fetch.read(ny.folder)}
-    assert {us_states.CANADA, us_states.COUNTRIES, us_states.OUTLINES} <= listed
-    assert neighbours.fill_unmapped(ny) is None                           # a source of its own is kept
-    text = (ny.folder / "SOURCES.md").read_text(encoding="utf-8")
-    assert text.count(f"## {us_states.CANADA}\n") == 1
-
-    ak = Project.create("ak", tmp_path)
-    us_states.fill(ak, ["AK"], 300)                                         # its own coastline, no LAND_WHERE
-    ak.add_stage("unmapped")
-    neighbours.fill_unmapped(ak)
-    assert ak.get("UNMAPPED_WHERE", which="prep") == ["", "ADM0_A3 NOT IN ('USA', 'CAN')"]
-
-    for recipe in (greenland, svalbard):
-        p = Project.create(recipe.NAME, tmp_path)
-        recipe.fill(p, 1000)
-        if p.has_stage("unmapped"):
-            p.remove_stage("unmapped")
-        p.add_stage("unmapped")
-        neighbours.fill_unmapped(p)
-        if recipe is greenland:
-            assert p.get("UNMAPPED_WHERE", which="prep") == ["", "ADM0_A3 NOT IN ('GRL', 'CAN')"]
-        assert us_states.COUNTRIES in {ds.path for ds in fetch.read(p.folder)}, recipe.NAME
-    assert p.get("UNMAPPED_WHERE", which="prep") == "ADM0_A3 <> 'NOR'"
-
-    plain = Project.create("plain", tmp_path)
-    plain.add_stage("unmapped")
-    assert neighbours.fill_unmapped(plain) is None and plain.get("UNMAPPED_SOURCE", which="prep") == ""
+def test_unmapped_land_added_later(tmp_path):
+    """A state-line project that gets an Unmapped Land Mask afterwards: the same land around as "around" would have given; Greenland's recipe has
+    its own; a region of your own without neighbours gets nothing (its source stays to be set)."""
+    from tiler.core.graph import Graph
+    from tiler.ui import greenland
+    ny, around = make(tmp_path, "ny", ["NY"]), make(tmp_path, "around", ["NY"], around=True)
+    ny.add("unmapped_land", "unmapped")
+    ny.connect("land", "unmapped", "mapped_land")
+    want = around.kind("unmapped").around(around.ctx("unmapped"))
+    assert ny.kind("unmapped").around(ny.ctx("unmapped")) == want and [w for _, w, _ in want] == ["STUSPS NOT IN ('NY')", "", "ADM0_A3 NOT IN ('USA', 'CAN')"]
+    assert {us_states.CANADA, us_states.COUNTRIES, us_states.OUTLINES} <= {ds.path for ds in fetch.parse(ny.listing())}    # downloadable
+    gl = Graph.load(greenland.fill(tmp_path / "gl", 1000))
+    assert gl.settings("unmapped")["where"] == ["", "ADM0_A3 NOT IN ('GRL', 'CAN')"]
+    plain = Graph(tmp_path / "plain")
+    plain.add("region", "region", source="land.gpkg", crs="EPSG:3857")
+    plain.add("print", "print", size_mm=300.0)
+    plain.add("border", "border")
+    plain.connect("region", "border", "outline")
+    plain.connect("print", "border", "print")
+    plain.add("land_mask", "land")
+    plain.connect("region", "land", "outline")
+    plain.add("unmapped_land", "unmapped")
+    plain.connect("land", "unmapped", "mapped_land")
+    assert "no own source, and none known for the region" in plain.problems("unmapped")
 
 
 def test_a_filter_for_each_file(tmp_path):
@@ -165,18 +155,18 @@ def test_a_filter_for_each_file(tmp_path):
 
 
 def test_iowa_as_made_by_hand():
-    """The recipe comes from a project set up by hand: the same rivers at its size."""
+    """Rivers as lines: from the scale, as a project set up by hand had them (2,000 km2 at its 1 : 1.78 million)."""
+    from tiler.core.nodes.water import catchment_km2
     scale = us_states.rough_scale(["IA"], 300)
-    assert scale == pytest.approx(1_783_000, rel=0.05) and us_states.smallest_river_km2(1_783_000) == 2000
-    assert us_states.smallest_river_km2(10_000) == 10
+    assert scale == pytest.approx(1_783_000, rel=0.05) and catchment_km2(us_states.RIVER_MM2, 1_783_000) == 2000
+    assert catchment_km2(us_states.RIVER_MM2, 10_000) == 0.063
 
 
 def test_several_states(tmp_path):
-    """Pieces that two neighbours need are listed once; their lakes come from Collect surface water."""
-    project = Project.create("two", tmp_path)
-    us_states.fill(project, ["MO", "IA"], 500)
-    assert project.get("LAND_WHERE", which="prep") == "STUSPS IN ('IA', 'MO')"
-    assert load_config(project.folder / "prep.toml")["WATER_SOURCE"] == "" and "water/nhd/" not in (project.folder / "SOURCES.md").read_text(encoding="utf-8")
+    """Pieces that two neighbours need are listed once; their lakes come from Surface Water Data."""
+    g = make(tmp_path, "two", ["MO", "IA"], 500)
+    assert g.settings("region")["places"] == ["US-IA", "US-MO"] and g.kind("region").found(g.ctx("region"))["where"] == "STUSPS IN ('IA', 'MO')"
+    assert g.settings("water_data")["files"] == "" and "water/nhd/" not in (g.folder / "SOURCES.md").read_text(encoding="utf-8")
     assert us_states.download_bytes(["IA", "MO"]) < us_states.download_bytes(["IA"]) + us_states.download_bytes(["MO"])
     assert us_states.bytes_here(["IA", "MO"]) == 0
     (tmp_path / "sources" / "outlines" / "us_states").mkdir(parents=True)
@@ -200,14 +190,13 @@ def test_sizes_are_written_down_after_the_first_download(tmp_path):
 def test_strip_of_sea_for_coastal_states(tmp_path):
     inland = {"AR", "AZ", "CO", "DC", "IA", "ID", "KS", "KY", "MO", "MT", "ND", "NE", "NM", "NV", "OK", "SD", "TN", "UT", "VT", "WV", "WY"}
     assert {s for s in us_states.names() if not us_states.on_a_coast([s])} == inland and us_states.on_a_coast(["IA", "WI"])
-    plain, project = Project.create("plain", tmp_path), Project.create("sea", tmp_path)
-    us_states.fill(plain, ["WA"], 300)
-    us_states.fill(project, ["WA"], 300, 10)
-    C = load_config(project.folder / "prep.toml")
-    assert C["BORDER_SEA_MM"] == 10 and C["BORDER_MARGIN_MM"] == 0 and load_config(plain.folder / "prep.toml")["BORDER_SEA_MM"] is None
-    assert fetch.not_there(project.folder, C["BORDER_NEIGHBOURS"])
-    paths = [{f.path for ds in fetch.read(p.folder) for f in ds.files} for p in (plain, project)]
+    plain, sea = make(tmp_path, "plain", ["WA"]), make(tmp_path, "sea", ["WA"], 300, 10)
+    assert sea.settings("border")["sea_mm"] == 10 and sea.settings("border")["margin_mm"] == 0 and plain.settings("border")["sea_mm"] == 0
+    found = sea.kind("region").found(sea.ctx("region"))
+    assert found["neighbours"] == "shared:" + us_states.COUNTRIES and found["neighbours_where"] == "ADM0_A3 <> 'USA'"
+    paths = [{f.path for ds in fetch.read(g.folder) for f in ds.files} for g in (plain, sea)]
     assert paths[1] - paths[0] == {us_states.COUNTRIES} and us_states.download_bytes(["WA"], True) - us_states.download_bytes(["WA"]) == 5_103_737
+    assert us_states.COUNTRIES in {ds.path for ds in fetch.parse(sea.listing())} and us_states.COUNTRIES not in {ds.path for ds in fetch.parse(plain.listing())}
 
 
 # ---------------------------------------------------------------- the dialog
@@ -257,21 +246,11 @@ def test_new_state_project_in_the_window(app, tmp_path):
     w = MainWindow(tmp_path / "projects", QSettings(str(tmp_path / "app.ini"), QSettings.Format.IniFormat))
     w.error = lambda title, text: pytest.fail(text)
     w.new_project("Delaware", ["DE"], 250.0)
-    assert w.tabs.currentWidget() is w.prep_tab and not w.isWindowModified()
-    assert w.project.get("PRINT_SIZE_MM") == 250 and "Albers" in w.prep_tab.print_form.crs_note.text()
-    tab = w.prep_tab                                                  # lakes from Collect surface water; one water file of your own or several
-    tab.list.setCurrentItem(tab.items["water"])
-    field = tab.fields["WATER_SOURCE"]
-    assert w.project.get("WATER_SOURCE", which="prep") == "" and field.values() == [] and w.project.get("WATER_PROVIDER", which="prep") == "nhd"
-    field.add([tmp_path / "projects" / "Delaware" / "one.gpkg"])
-    one = w.project.get("WATER_SOURCE", which="prep")
-    assert one == "one.gpkg" and field.values() == [one]
-    field.add([tmp_path / "projects" / "Delaware" / "more.gpkg"])
-    assert w.project.get("WATER_SOURCE", which="prep") == [one, "more.gpkg"]
-    field.list.setCurrentRow(1)
-    field.remove()
-    assert w.project.get("WATER_SOURCE", which="prep") == one
-    tab.stop()
+    assert w.tabs.currentWidget() is w.graph_tab and not w.isWindowModified() and w.project.name == "Delaware"
+    g = w.graph_tab.graph
+    assert g.settings("print")["size_mm"] == 250 and g.settings("region")["places"] == ["US-DE"] and g.tiles_node() == "tiles"
+    assert (tmp_path / "projects" / "Delaware" / "SOURCES.md").is_file()
+    w.graph_tab.stop()
     w.deleteLater()
 
 

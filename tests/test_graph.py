@@ -17,9 +17,9 @@ from synthetic import ROOT, make_project
 from test_dem_collect import tile_from
 from test_fetch import server  # noqa: F401  (a fixture)
 from test_pipeline import run
-from tiler.core import archive, dem_catalog, fetch, prep_tools
+from tiler.core import archive, dem_catalog, fetch, prep_tools, templates
 from tiler.core.dem_catalog import copernicus
-from tiler.core.graph import Graph, GraphError, basics
+from tiler.core.graph import Graph, GraphError
 from tiler.core.nodes.base import REGISTRY, In, Node, Out
 from tiler.core.runner import STOPPED, Job, Processes, Run, status
 from tiler.core.settings import Setting
@@ -573,11 +573,29 @@ def test_one_node_is_stopped(tmp_path):
 
 
 # ---------------------------------------------------------------- what the editor needs
-def test_basics_are_wired_and_placed(tmp_path):
-    g = basics(tmp_path / "Map", 400)
-    assert g.ids == ["region", "print", "border", "land_mask", "heights_data", "dem"] and g.settings("print")["size_mm"] == 400
+def basics(folder, size_mm=300.0):
+    """A small graph from a US state to its terrain, wired: what the editor's tests work on."""
+    g = Graph(folder)                                               # places: on the dots of the canvas, 24 apart
+    g.add("region", at=(0, 0), template="us_states")
+    g.add("print", at=(0, 144), size_mm=size_mm)
+    g.add("border", at=(264, 48), margin_mm=0)
+    g.add("land_mask", at=(264, 216))
+    g.add("heights_data", at=(528, 120))
+    g.add("dem", at=(792, 192))
+    for link, node_id, name in (("region", "border", "outline"), ("print", "border", "print"), ("region", "land_mask", "outline"),
+                                ("land_mask", "heights_data", "extents"), ("heights_data", "dem", "data"), ("land_mask", "dem", "extents")):
+        g.connect(link, node_id, name)
+    return g
+
+
+def test_empty_project_is_wired_and_placed(tmp_path):
+    g = templates.empty(tmp_path / "Map", 400)
+    assert g.ids == ["region", "print", "border", "land", "heights", "dem", "grid", "paint", "tiles", "info"]       # no layers: as main's empty project
+    assert g.settings("print")["size_mm"] == 400
     assert all(g.position(i) for i in g.ids) and len({g.position(i) for i in g.ids}) == len(g.ids)
+    assert all(not x % 24 for i in g.ids for x in g.position(i))                     # on the dots
     assert [i for i in g.ids if g.problems(i)] == ["region"]                           # only the place is missing
+    assert set(g.links("tiles")) == {"heights", "mapped_land", "paint", "grid"}
 
 
 def test_refusal_says_why_and_changes_nothing(tmp_path):

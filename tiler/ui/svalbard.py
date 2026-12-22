@@ -3,11 +3,11 @@
 Coast, glaciers and lakes all from one product, the Norwegian Polar Institute's S100 Kartdata (one zip of shapefiles, no login), so they agree with
 each other. ETRS89 / UTM 33N (EPSG:25833), the institute's own projection. Every island is kept (Bjørnøya and Hopen lie far off and get tiles of their
 own). No neighbouring land: sea all round. Heights and land cover from the collect stages (Copernicus, WorldCover)."""
+from tiler.core import templates
 from tiler.core.fetch import size_text
 from tiler.core.sources import shared_folder
 from tiler.ui.greenland import HEAD
 from tiler.ui import us_states
-from tiler.ui.project import ProjectError
 
 NAME = "Svalbard"
 CODES = ("NO-21",)               # ISO 3166-2: Svalbard, under Norway
@@ -25,7 +25,7 @@ S100_ENTRY = f"""## {S100}
 - url: https://public.data.npolar.no/kartdata/NP_S100_SHP.zip
 - page: https://data.npolar.no/dataset/645336c7-adfe-4d5a-978d-9426fe788ee3
 - what: Kartdata Svalbard 1:100 000 (S100 Kartdata)
-- used by: LAND_SOURCE (and through it the outermost border), ICE_SOURCE, WATER_SOURCE with WATER_WHERE
+- used by: Print Region (and through it the Outer Border), Glaciers, Surface Water Data with its filter
 - licence: CC BY 4.0: credit the Norwegian Polar Institute; not for navigation
 - cite: Norwegian Polar Institute (2014). Kartdata Svalbard 1:100 000 (S100 Kartdata) / Map Data [Data set]. Norwegian Polar Institute. https://doi.org/10.21334/npolar.2014.645336c7
 - note: shapefiles in ETRS89 / UTM 33N: land (S100_Land_f, glaciers and lakes included), glaciers (S100_Isbreer_f), lakes and rivers (S100_Vann_f), and more. Parts of it are of older dates; the glacier outlines carry no date. The attribute text is ISO-8859-10 ('SnøIsbre', 'Innsjø'): write filters in plain ASCII
@@ -34,8 +34,8 @@ S100_ENTRY = f"""## {S100}
 """
 
 
-COUNTRIES_ENTRY = (us_states.COUNTRIES_ENTRY.split("- used by:")[0] + "- used by: UNMAPPED_SOURCE: the land around Svalbard (Russia's islands), "
-                   "if the stage is added\n" + us_states.COUNTRIES_ENTRY.split("- used by:")[1].split("\n", 1)[1])
+COUNTRIES_ENTRY = (us_states.COUNTRIES_ENTRY.split("- used by:")[0] + "- used by: Unmapped Land Mask: the land around Svalbard (Russia's islands), "
+                   "if one is added\n" + us_states.COUNTRIES_ENTRY.split("- used by:")[1].split("\n", 1)[1])
 
 
 def neighbours(project=None):
@@ -66,30 +66,20 @@ def by_hand():
 def about(left):
     """What the New project dialog says; left: bytes still to download."""
     return ((f"About {size_text(left)} to download" if left else "Nothing to download")
-            + " besides heights and land cover, which the stages find for the map. Coast, glaciers and lakes come from the Norwegian Polar Institute's "
+            + " besides heights and land cover, which the data nodes find for the map. Coast, glaciers and lakes come from the Norwegian Polar Institute's "
             "S100 map data. Every island is kept, Bjørnøya and Hopen too (each gets a tile of its own), with sea all round.")
 
 
-def fill(project, print_mm):
-    """Set up a new, empty project for Svalbard, and save it."""
-    for stage in ("all_veg", "ice", "water"):
-        project.add_stage(stage)
-    project.set("CRS", CRS)
-    project.set("PRINT_SIZE_MM", float(print_mm))
+def graph(folder, print_mm):
+    """The graph of a new project for Svalbard (not saved): sea all round, every island kept."""
+    src = lambda path: templates.source(folder, path)
+    return templates.chain(folder, print_mm, {"crs": CRS, "source": src(LAND)},
+                           border={"min_part_percent": 0.0},          # keeps Bjørnøya (0.3% of the land) and Hopen (0.08%)
+                           cover=["all_vegetation"], glaciers={"source": src(ICE)}, water_data={"files": src(WATER), "where": WATER_WHERE},
+                           info={"region": NAME})
 
-    def prep(section, **values):
-        for key, value in values.items():
-            project.set(key, value, "prep", section)
 
-    def source(path):
-        return project.to_setting(shared_folder(project.folder) / path)
-    prep("info", REGION=NAME, REGION_TEMPLATE=NAME)
-    prep("outer_border", BORDER_MIN_PART_PERCENT=0.0)          # keeps Bjørnøya (0.3% of the land) and Hopen (0.08%)
-    prep("land_mask", LAND_SOURCE=source(LAND))
-    prep("ice", ICE_SOURCE=source(ICE))
-    prep("water", WATER_SOURCE=source(WATER), WATER_WHERE=WATER_WHERE)
-    try:
-        (project.folder / "SOURCES.md").write_text(sources_list(project.name), encoding="utf-8", newline="\n")
-    except OSError as e:
-        raise ProjectError(f"The list of sources can't be written: {e}")
-    project.save()
+def fill(folder, print_mm):
+    """A new project for Svalbard in `folder`, written."""
+    made = graph(folder, print_mm)
+    return templates.save_new(made, sources_list(made.folder.name))

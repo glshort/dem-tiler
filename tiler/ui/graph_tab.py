@@ -8,10 +8,10 @@ from pathlib import Path
 
 from PySide6.QtCore import QEvent, QProcess, Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QPlainTextEdit,
+from PySide6.QtWidgets import (QCheckBox, QFrame, QHBoxLayout, QLabel, QMenu, QPlainTextEdit,
                                QPushButton, QScrollArea, QSplitter, QStackedWidget, QTextBrowser, QVBoxLayout, QWidget)
 
-from tiler.core.graph import FILE, Graph, GraphError, basics
+from tiler.core.graph import FILE, Graph, GraphError
 from tiler.core.take_in import take_in
 from tiler.ui.by_hand import DownloadsWatch
 from tiler.ui.canvas import PACE, Canvas
@@ -21,7 +21,6 @@ from tiler.ui.open_file import open_file
 from tiler.ui.prep_process import PrepProcess
 from tiler.ui.prep_tab import add_text, capital
 from tiler.ui.preview import _stamp
-from tiler.ui.project import ProjectError, check_name
 from tiler.ui.tiles_page import TilesPage
 
 TOGETHER_S = 1.5                                       # changes of one field that follow each other this fast are one step for Undo
@@ -41,54 +40,6 @@ class GraphProject:
     def __init__(self, folder):
         self.folder = Path(folder).resolve()
         self.name = self.folder.name
-
-
-def create(name, parent, size_mm):
-    """A new project folder with the basics in place."""
-    check_name(name, parent)
-    graph = basics(Path(parent) / name, size_mm)
-    graph.folder.mkdir(parents=True)
-    graph.save()
-    return graph.folder
-
-
-class NewGraphDialog(QDialog):
-    def __init__(self, projects, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle("New project")
-        self.projects = projects
-        self.name = QLineEdit(placeholderText="Folder name")
-        self.size = QDoubleSpinBox(minimum=10, maximum=100_000, decimals=0, value=300, singleStep=50, suffix=" mm")
-        self.size.setToolTip("Longer side of the print. Changeable later: Print Settings node")
-        note = QLabel("Starts with the basic nodes, connected. Pick the land in the Print Region node.")
-        note.setWordWrap(True)
-        self.problem = QLabel()
-        self.problem.setWordWrap(True)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        self.ok = buttons.button(QDialogButtonBox.StandardButton.Ok)
-        self.ok.setText("Create")
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        form = QFormLayout()
-        form.addRow("Name", self.name)
-        form.addRow("Print size", self.size)
-        column = QVBoxLayout(self)
-        column.addLayout(form)
-        for w in (note, self.problem, buttons):
-            column.addWidget(w)
-        self.name.textChanged.connect(self._update)
-        self.setMinimumWidth(380)
-        self._update()
-
-    def _update(self):
-        name, problem = self.name.text().strip(), ""
-        if name:
-            try:
-                check_name(name, self.projects)
-            except ProjectError as e:
-                problem = str(e)
-        self.problem.setText(problem)
-        self.ok.setEnabled(bool(name) and not problem)
 
 
 SNAP_KEY = "snap_to_grid"

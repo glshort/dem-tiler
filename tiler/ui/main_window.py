@@ -11,10 +11,11 @@ from tiler.ui import countries, custom_region, us_states
 from tiler.ui.app_tab import AppTab
 from tiler.core.graph import GraphError, is_project
 from tiler.ui.generate_tab import GenerateTab
-from tiler.ui.graph_tab import GraphProject, GraphTab, NewGraphDialog, create
-from tiler.ui.new_project import REGIONS
+from tiler.core.templates import empty, save_new
+from tiler.ui.graph_tab import GraphProject, GraphTab
+from tiler.ui.new_project import REGIONS, NewProjectDialog
 from tiler.ui.prep_tab import PrepTab
-from tiler.ui.project import Project, ProjectError, list_projects
+from tiler.ui.project import Project, ProjectError, check_name, list_projects
 from tiler.ui.sources_tab import SourcesTab
 
 APP_NAME = "DEM Tiler"
@@ -113,39 +114,35 @@ class MainWindow(QMainWindow):
             self.list.addItem(item)
 
     def ask_new(self):
-        dialog = NewGraphDialog(self.projects_folder, self)
+        dialog = NewProjectDialog(self.projects_folder, self)
         if dialog.exec():
-            self.new_graph(dialog.name.text().strip(), dialog.size.value())
+            self.new_project(dialog.name.text().strip(), dialog.states, dialog.size.value(), dialog.sea_mm, dialog.around, region=dialog.region,
+                             custom=dialog.custom, country=dialog.country)
         dialog.deleteLater()
 
-    def new_graph(self, name, print_mm=300.0):
-        """A node project with the basic nodes, connected."""
+    def new_project(self, name, states=(), print_mm=300.0, sea_mm=0, around=False, region=None, custom=None, country=None):
+        """A node project with the whole chain from its region to its tiles, wired (core/templates.py). states: codes of US states to make it for;
+        print_mm: how long the map's longer side gets; sea_mm: strip of sea along its coasts; around: the map goes on past the state line / border;
+        region: a name in REGIONS (Greenland, Svalbard), for a map of it instead; custom: a GeoPackage of land polygons, for a map of that instead;
+        country: ISO code of a country of the Countries recipe. None of them: an empty project, for land of your own."""
         if not self.may_leave():
             return
+        print_mm = float(print_mm or 300.0)
         try:
-            self._show_graph(create(name, self.projects_folder, print_mm))
-        except (ProjectError, GraphError, OSError) as e:
-            self.error("Can't create project", str(e))
-
-    def new_project(self, name, states=(), print_mm=None, sea_mm=0, around=False, region=None, custom=None, country=None):
-        """The old kind, with prep.toml and project.toml: no longer in the menu (its dialog is NewProjectDialog), until its templates are graphs.
-        states: codes of US states to fill it in for; print_mm: how long the map's longer side gets; sea_mm: strip of sea along its coasts;
-        around: the map goes on past the state line / border; region: a name in REGIONS (Greenland, Svalbard), for a map of it instead; custom: a
-        GeoPackage of land polygons, for a map of that instead; country: ISO code of a country of the Countries recipe."""
-        if not self.may_leave():
-            return
-        try:
-            project = Project.create(name, self.projects_folder)
+            check_name(name, self.projects_folder)
+            folder = Path(self.projects_folder) / name
             if custom:
-                custom_region.fill(project, custom, print_mm)
+                custom_region.fill(folder, custom, print_mm)
             elif country:
-                countries.fill(project, country, print_mm, sea_mm, around)
+                countries.fill(folder, country, print_mm, sea_mm, around)
             elif region:
-                REGIONS[region].fill(project, print_mm)
+                REGIONS[region].fill(folder, print_mm)
             elif states:
-                us_states.fill(project, states, print_mm, sea_mm, around)
-            self._show_project(project)
-        except (ProjectError, OSError) as e:
+                us_states.fill(folder, states, print_mm, sea_mm, around)
+            else:
+                save_new(empty(folder, print_mm))
+            self._show_graph(folder)
+        except (ProjectError, GraphError, OSError) as e:
             self.error("Can't create project", str(e))
 
     def ask_open(self):

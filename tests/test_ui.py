@@ -48,6 +48,11 @@ def window(app, tmp_path):
     w.deleteLater()
 
 
+def old_project(window, name):
+    """A project of the old kind (project.toml, prep.toml), open in its tabs."""
+    window._show_project(Project.create(name, window.projects_folder))
+
+
 def print_form(window):
     """The settings of the stage Print and printer, as the Prep tab shows them."""
     window.show_print_settings()
@@ -122,7 +127,7 @@ def test_paths_are_written_the_same_on_every_system(tmp_path):
 
 # ---------------------------------------------------------------- window
 def test_create_edit_save_reopen(window, tmp_path):
-    window.new_project("Island")
+    old_project(window, "Island")
     assert window.tabs.currentWidget() is window.prep_tab and not window.isWindowModified() and not window.save_action.isEnabled()
     assert window.prep_tab.stage.name == "print"
     tab = print_form(window)
@@ -146,7 +151,7 @@ def test_create_edit_save_reopen(window, tmp_path):
 
 
 def test_target_printer(window, tmp_path):
-    window.new_project("a")
+    old_project(window, "a")
     form, project = print_form(window), window.project
     box = form.printer
     assert box.currentText() == "H2D (300 x 320)" and [box.itemText(i) for i in range(box.count())] == [p.label for p in PRINTERS]
@@ -166,7 +171,7 @@ def test_target_printer(window, tmp_path):
 
 def test_slicer(window, tmp_path):
     """Bambu Studio at first, with its printers; PrusaSlicer asks for the bed's size instead and uses no Studio template; back again, the printer returns."""
-    window.new_project("a")
+    old_project(window, "a")
     form, project = print_form(window), window.project
     assert form.slicer.currentData() == "bambu" and not form.printer_box.isHidden() and form.bed_box.isHidden()
     form.printer.setCurrentIndex(form.printer.findText("P1S (256 x 256)"))
@@ -211,7 +216,7 @@ def test_opening_a_project_changes_nothing(window):
 
 
 def test_unsaved_changes_are_asked_about(window, tmp_path):
-    window.new_project("a")
+    old_project(window, "a")
     print_form(window).size.setValue(80)
     window.ask_unsaved = lambda: "cancel"
     window.close_project()
@@ -227,7 +232,7 @@ def test_unsaved_changes_are_asked_about(window, tmp_path):
 
 
 def test_changes_made_in_a_text_editor_are_not_lost(window, tmp_path):
-    window.new_project("a")
+    old_project(window, "a")
     path = tmp_path / "projects" / "a" / "project.toml"
     edited = path.read_text(encoding="utf-8") + "# my note\n"
     path.write_text(edited, encoding="utf-8")
@@ -727,7 +732,7 @@ def test_add_and_remove_in_the_prep_tab(window, prep_tab):
 def test_prep_of_a_new_project(window, app, tmp_path):
     """What is still missing is said in words, stage or project; a project without a prep.toml can get one."""
     window.show()
-    window.new_project("a")
+    old_project(window, "a")
     tab = window.prep_tab
     window.tabs.setCurrentWidget(tab)
 
@@ -1364,7 +1369,7 @@ def test_settings_of_the_tiler(window, generate):
 
 def test_generate_says_what_is_missing(window, app, tmp_path):
     window.show()
-    window.new_project("a")
+    old_project(window, "a")
     tab = window.generate_tab
     window.tabs.setCurrentWidget(tab)
     end = time.time() + 60

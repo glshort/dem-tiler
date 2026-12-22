@@ -458,21 +458,6 @@ class Graph:
             _insert(node, "inputs", table)
 
 
-def basics(folder, size_mm=300.0):
-    """What a new project starts with: from a region to its terrain, wired. Nothing in it is about one place; the map ends at the land's own outline."""
-    g = Graph(folder)                                               # places: on the dots of the canvas, 24 apart
-    g.add("region", at=(0, 0), template="us_states")
-    g.add("print", at=(0, 144), size_mm=size_mm)
-    g.add("border", at=(264, 48), margin_mm=0)
-    g.add("land_mask", at=(264, 216))
-    g.add("heights_data", at=(528, 120))
-    g.add("dem", at=(792, 192))
-    for link, node_id, name in (("region", "border", "outline"), ("print", "border", "print"), ("region", "land_mask", "outline"),
-                                ("land_mask", "heights_data", "extents"), ("heights_data", "dem", "data"), ("land_mask", "dem", "extents")):
-        g.connect(link, node_id, name)
-    return g
-
-
 def _rename_inputs(node):
     """Inputs under an old name (Node.was) get the new one; saved like that with the next change."""
     cls, inputs = REGISTRY.get(node.get("type")), node.get("inputs")

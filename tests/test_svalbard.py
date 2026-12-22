@@ -10,11 +10,11 @@ from PySide6.QtWidgets import QApplication
 from shapely.geometry import box
 
 from tiler.core import fetch
-from tiler.core.prep_inputs import load_config, read_union
+from tiler.core.graph import Graph
+from tiler.core.prep_tools import read_union
 from tiler.ui import svalbard
 from tiler.ui.main_window import MainWindow
 from tiler.ui.new_project import NewProjectDialog
-from tiler.ui.project import Project
 
 
 @pytest.fixture(scope="module")
@@ -23,21 +23,21 @@ def app():
 
 
 def test_recipe(tmp_path):
-    """Its settings load; one zip, no login, used by three stages; every island kept; no neighbouring land."""
-    project = Project.create("s", tmp_path)
-    svalbard.fill(project, 1000)
-    C = load_config(project.folder / "prep.toml")
+    """Its graph has no problems; one zip, no login, used by three nodes; every island kept; no neighbouring land."""
+    g = Graph.load(svalbard.fill(tmp_path / "s", 1000))
     zipped = tmp_path / "sources" / svalbard.S100
-    assert C["CRS_WKT"] and project.get("CRS") == "EPSG:25833" and C["BORDER_MIN_PART_PERCENT"] == 0
-    assert C["LAND_SOURCE"] == str(zipped / "NP_S100_SHP" / "S100_Land_f.shp")
-    assert C["ICE_SOURCE"] == str(zipped / "NP_S100_SHP" / "S100_Isbreer_f.shp")
-    assert C["WATER_SOURCE"] == str(zipped / "NP_S100_SHP" / "S100_Vann_f.shp") and C["WATER_WHERE"].isascii()
-    assert C.get("UNMAPPED_SOURCE") is None and C.get("FOREST_SOURCE") is None and C.get("ALL_VEG_SOURCE") == ""
-    files = [f for ds in fetch.read(project.folder) for f in ds.files]
+    assert {i: g.problems(i) for i in g.ids if g.problems(i)} == {}
+    assert g.settings("region")["crs"] == "EPSG:25833" and g.settings("border")["min_part_percent"] == 0 and g.settings("border")["margin_mm"] == 20
+    path = lambda node, key: g.ctx(node).path(g.settings(node)[key])
+    assert path("region", "source") == str(zipped / "NP_S100_SHP" / "S100_Land_f.shp")
+    assert path("ice", "source") == str(zipped / "NP_S100_SHP" / "S100_Isbreer_f.shp")
+    assert path("water_data", "files") == str(zipped / "NP_S100_SHP" / "S100_Vann_f.shp") and g.settings("water_data")["where"].isascii()
+    assert "unmapped" not in g.ids and "forest" not in g.ids and g.settings("veg")["classes"] == []
+    files = [f for ds in fetch.read(g.folder) for f in ds.files]
     assert [f.path for f in files] == [svalbard.S100] and not files[0].by_hand and "10.21334/npolar.2014.645336c7" in files[0].get("cite")
-    assert fetch.not_there(project.folder, C["LAND_SOURCE"]) == [svalbard.S100]
+    assert fetch.not_there(g.folder, path("region", "source")) == [svalbard.S100]
     assert svalbard.by_hand() == [] and svalbard.download_bytes() == svalbard.S100_BYTES
-    assert project.get("REGION", which="prep") == "Svalbard" and not project.modified
+    assert g.settings("info")["region"] == "Svalbard"
 
 
 def test_water_filter_in_ascii(tmp_path):
@@ -61,5 +61,6 @@ def test_dialog_and_window(app, tmp_path):
     w = MainWindow(tmp_path / "projects", QSettings(str(tmp_path / "app.ini"), QSettings.Format.IniFormat))
     w.error = lambda title, text: pytest.fail(text)
     w.new_project("Svalbard", print_mm=800.0, region="Svalbard")
-    assert w.tabs.currentWidget() is w.prep_tab and w.project.get("PRINT_SIZE_MM") == 800
-    assert w.project.get("WATER_WHERE", which="prep") == svalbard.WATER_WHERE
+    assert w.tabs.currentWidget() is w.graph_tab and w.graph_tab.graph.settings("print")["size_mm"] == 800
+    assert w.graph_tab.graph.settings("water_data")["where"] == svalbard.WATER_WHERE
+    w.graph_tab.stop()

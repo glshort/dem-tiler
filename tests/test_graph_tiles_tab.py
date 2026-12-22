@@ -3,6 +3,7 @@ import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QPushButton
 
+from test_graph import basics
 from test_graph_layers import add
 from test_graph_tab import app, on_disk, settle, shown, until, window  # noqa: F401  (fixtures)
 from test_graph_tiles import tiles_graph
@@ -101,7 +102,10 @@ def test_paint_tiles_and_page(window):  # noqa: F811
 
 
 def test_new_nodes_in_the_menu(window):  # noqa: F811
-    window.new_graph("fresh")
+    folder = window.projects_folder / "fresh"
+    folder.mkdir(parents=True)
+    basics(folder).save()
+    window.open_project(folder)
     tab = window.graph_tab
     settle(tab)
     for kind in ("paint", "build_tiles", "info"):

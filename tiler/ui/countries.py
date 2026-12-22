@@ -11,11 +11,9 @@ from functools import cache
 
 from pyproj import Transformer
 
-from tiler.core import fetch
-from tiler.core.common import parse_crs
+from tiler.core import templates
 from tiler.core.fetch import size_text
-from tiler.core.sources import shared_folder
-from tiler.ui.project import ROOT, ProjectError
+from tiler.core.sources import ROOT, shared_folder
 
 NAME = "Countries"                 # REGION_TEMPLATE of its projects
 GISCO = "outlines/gisco_countries/CNTR_RG_01M_2024_4326.gpkg"
@@ -37,15 +35,15 @@ common), followed by `- key: value` lines:
 - `varies`: why they may differ the next time; then they aren't checked. `downloaded`: date.
 - `what`, `used by`, `licence`, `cite`, `note`: for people.
 
-Heights, land cover and lakes are not listed here: the stages "Collect source DEMs", "Collect land cover" and "Collect surface water" find them for
-the map (`interim/dem_plan.json`, `interim/cover_plan.json` and `interim/water_plan.json` say which).
+Heights, land cover and lakes are not listed here: the nodes Elevation Data, Land Cover Data and Surface Water Data find them
+for the map (their `plan.json` in `interim` says which).
 """
 
 GISCO_ENTRY = f"""## {GISCO}
 - url: https://gisco-services.ec.europa.eu/distribution/v2/countries/gpkg/CNTR_RG_01M_2024_4326.gpkg
 - page: https://ec.europa.eu/eurostat/web/gisco/geodata/administrative-units/countries (Countries 2024, 1:1 Million, GeoPackage, polygons RG, EPSG:4326)
 - what: Eurostat GISCO, countries 2024, 1:1 million, polygons
-- used by: LAND_SOURCE, with LAND_WHERE (CNTR_ID) and LAND_BOX; UNMAPPED_SOURCE and BORDER_NEIGHBOURS (the other countries), where used
+- used by: Print Region, with its filter (CNTR_ID) and box; as its neighbours (the other countries): Unmapped Land Mask and the Outer Border's sea strip, where used
 - licence: (c) EuroGeographics for the administrative boundaries; free for non-commercial use with this credit, commercial use by permission (see the page)
 - cite: (c) EuroGeographics for the administrative boundaries. Eurostat GISCO, Countries 2024, 1:1 million.
 - note: GISCO's codes are ISO 3166 alpha-2 but EL (Greece) and UK; disputed areas have codes of their own (XXY Essequibo, XXT, XXW by Belize)
@@ -126,38 +124,26 @@ def about(code, print_mm, left, around=False, sea_mm=0):
     scale = float(f"{rough_scale(code, print_mm):.2g}")
     cut = (f" Cut out of {data()[c['of']]['n']}." if "of" in c else " Far-off parts left out." if "box" in c else "")
     return ((f"~{size_text(left)} to download" if left else "Nothing to download")
-            + f" besides heights, land cover and lakes (found by the stages). Scale ~1 : {scale:,.0f}. Outline: GISCO 1 : 1M.{cut} "
+            + f" besides heights, land cover and lakes (found by the data nodes). Scale ~1 : {scale:,.0f}. Outline: GISCO 1 : 1M.{cut} "
             + ("Extends past the border; neighbours in one colour, sea all round." if around
                else f"Edge: {sea_mm:g} mm offshore, else the border." if sea_mm else "Edge: the border.")
             + " No glaciers or river lines yet." + (f" {w}" if (w := check_scale(code, print_mm)) else ""))
 
 
-def fill(project, code, print_mm, sea_mm=0, around=False):
-    """Set up a new, empty project for this country, and save it. sea_mm: strip of sea along the coasts (0 = none); around: the map goes on past
-    the border, the neighbours in one plain colour, sea all round (sea_mm then counts for nothing)."""
+def graph(folder, code, print_mm, sea_mm=0, around=False):
+    """The graph of a new project for this country (not saved). sea_mm: strip of sea along the coasts (0 = none); around: the map goes on past the
+    border, the neighbours in one plain colour, sea all round (sea_mm then counts for nothing). The other countries of the same file are the
+    Region's neighbours: for the strip of sea, and for an Unmapped Land Mask without a source of its own."""
     c = data()[code]
-    for stage in (*STAGES, *(["unmapped"] if around else [])):
-        project.add_stage(stage)
-    project.set("CRS", projection(code))
-    project.set("PRINT_SIZE_MM", float(print_mm))
+    gisco = templates.source(folder, GISCO)
+    region = {"crs": projection(code), "source": gisco, "where": c["where"], **({"box": c["box"]} if "box" in c else {}),
+              "neighbours": gisco, "neighbours_where": others_where(code)}
+    border = {} if around else {"margin_mm": 0.0, **({"sea_mm": float(sea_mm)} if sea_mm else {})}
+    return templates.chain(folder, print_mm, region, border=border, unmapped={} if around else None, cover=["all_vegetation", "forest"],
+                           water_data={}, info={"region": c["n"]})
 
-    def prep(section, **values):
-        for key, value in values.items():
-            project.set(key, value, "prep", section)
-    gisco = project.to_setting(shared_folder(project.folder) / GISCO)
-    prep("info", REGION=c["n"], REGION_TEMPLATE=NAME, REGION_CODE=code)
-    if around:
-        sea_mm = 0
-        prep("unmapped", UNMAPPED_SOURCE=gisco, UNMAPPED_WHERE=others_where(code))
-    else:
-        prep("outer_border", BORDER_MARGIN_MM=0.0, BORDER_JOIN_ISLANDS_MM=2.0, BORDER_MIN_PART_MM2=25.0)
-    if sea_mm:
-        prep("outer_border", BORDER_SEA_MM=float(sea_mm), BORDER_NEIGHBOURS=gisco, BORDER_NEIGHBOURS_WHERE=others_where(code))
-    prep("land_mask", LAND_SOURCE=gisco, LAND_WHERE=c["where"])
-    if "box" in c:
-        prep("land_mask", LAND_BOX=c["box"])
-    try:
-        (project.folder / fetch.LIST).write_text(sources_list(project.name, code), encoding="utf-8", newline="\n")
-    except OSError as e:
-        raise ProjectError(f"The list of sources can't be written: {e}")
-    project.save()
+
+def fill(folder, code, print_mm, sea_mm=0, around=False):
+    """A new project for this country in `folder`, written; see graph()."""
+    made = graph(folder, code, print_mm, sea_mm, around)
+    return templates.save_new(made, sources_list(made.folder.name, code))

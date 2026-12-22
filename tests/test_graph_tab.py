@@ -15,15 +15,15 @@ from shapely.geometry import box
 from synthetic import make_project
 from test_dem_collect import tile_from
 from test_fetch import server  # noqa: F401  (a fixture)
-from test_graph import synthetic_graph
-from tiler.core import dem_catalog
+from test_graph import basics, synthetic_graph
+from tiler.core import dem_catalog, templates
 from tiler.core.dem_catalog import copernicus
-from tiler.core.graph import Graph, basics
+from tiler.core.graph import Graph
 from tiler.core.nodes.base import REGISTRY
 from tiler.ui import canvas as canvas_module
 from tiler.ui.canvas import AddMenu, arrange
-from tiler.ui.graph_tab import NewGraphDialog
 from tiler.ui.main_window import MainWindow
+from tiler.ui.new_project import NewProjectDialog
 
 NONE, SHIFT = Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ShiftModifier
 
@@ -102,39 +102,47 @@ def title(canvas, node):
 
 @pytest.fixture
 def tab(window):
-    """The editor with a new project."""
-    window.new_graph("Map", 200)
+    """The editor with a small project: a US state's terrain."""
+    folder = window.projects_folder / "Map"
+    folder.mkdir(parents=True)
+    basics(folder, 200).save()
+    window.open_project(folder)
     assert not window.errors
     settle(window.graph_tab)
     return window.graph_tab
 
 
 # ---------------------------------------------------------------- projects
-def test_new_project_starts_with_the_basics(window, tmp_path):
-    d = NewGraphDialog(window.projects_folder)
+def test_new_project_is_a_graph(window, tmp_path):
+    d = NewProjectDialog(window.projects_folder)
     assert not d.ok.isEnabled()
-    d.name.setText("Iowa")
+    d.name.setText("Mine")
     assert d.ok.isEnabled()
-    window.new_graph("Iowa", 500)
+    window.new_project("Mine", print_mm=500)                                           # empty project: the whole chain, land of your own
     tab = window.graph_tab
     assert [window.tabs.tabText(i) for i in range(window.tabs.count()) if window.tabs.isTabVisible(i)] == ["Graph", "App settings", "Sources"]
-    assert window.windowTitle().startswith("Iowa") and not window.isWindowModified() and tab.picked == "region"
+    assert window.windowTitle().startswith("Mine") and not window.isWindowModified() and tab.picked == "region"
     settle(tab)
-    assert shown(tab)["region"] == ("problem", "No state picked yet") and shown(tab)["print"] == ("new", "Not run yet")
-    assert on_disk(tab).settings("print")["size_mm"] == 500 and len(on_disk(tab).links("dem")) == 2
-    assert d.projects == window.projects_folder and "already" in (d._update() or d.problem.text())
+    assert shown(tab)["region"][0] == "problem" and shown(tab)["print"] == ("new", "Not run yet")
+    assert on_disk(tab).settings("print")["size_mm"] == 500 and "tiles" in tab.graph.ids
+    d._update()
+    assert "already" in d.problem.text() and not d.ok.isEnabled()
+    window.new_project("Mine")                                                         # never over a project
+    assert window.errors.pop() and on_disk(tab).settings("print")["size_mm"] == 500
     window.close_project()
     assert window.list.count() == 1 and tab.graph is None
-    window.open_project(window.projects_folder / "Iowa")
-    assert tab.graph.ids == ["region", "print", "border", "land_mask", "heights_data", "dem"]
+    window.open_project(window.projects_folder / "Mine")
+    assert tab.graph.ids == templates.empty(tmp_path, 500).ids
+
+    window.new_project("Iowa", ["IA"], 1000.0)                                         # a recipe: its graph and its list of sources
+    assert not window.errors and window.project.name == "Iowa" and (window.project.folder / "SOURCES.md").exists()
+    assert on_disk(tab).settings("region")["places"] == ["US-IA"] and "water" in tab.graph.ids
 
     bad = window.projects_folder / "Bad"                                              # what can't be read leaves the open one alone
     bad.mkdir()
     (bad / "graph.toml").write_text("format = 9\n")
     window.open_project(bad)
     assert "has format 9" in window.errors.pop() and window.project.name == "Iowa" and tab.graph.ids
-    window.new_project("Old")                                                          # the old kind has its own tabs, still
-    assert window.tabs.currentWidget() is window.prep_tab and not window.tabs.isTabVisible(window.tabs.indexOf(tab)) and tab.graph is None
 
 
 # ---------------------------------------------------------------- changing the graph

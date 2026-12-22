@@ -13,11 +13,11 @@ from shapely.geometry import Point, box
 
 from synthetic import ROOT
 from tiler.core import projection
-from tiler.core.prep_inputs import load_config
+from tiler.core.graph import Graph
 from tiler.ui import custom_region
 from tiler.ui.main_window import MainWindow
 from tiler.ui.new_project import CUSTOM, EMPTY, NewProjectDialog
-from tiler.ui.project import Project, ProjectError
+from tiler.ui.project import ProjectError
 
 AMES = (447_000, 4_655_000)                                         # UTM 15N (NAD83, EPSG:26915), metres
 
@@ -60,18 +60,18 @@ def test_bounds_across_180():
 
 def test_recipe(tmp_path, circle):
     """The file is copied in and is the land source (its polygon layer), its outline the edge; the map's border comes out as the circle."""
-    project = Project.create("ames", tmp_path / "projects")
-    custom_region.fill(project, circle, 300)
-    copy = project.folder / circle.name
-    C = load_config(project.folder / "prep.toml")
-    assert copy.is_file() and C["LAND_SOURCE"] == str(copy) and C["LAND_SOURCE_LAYER"] == "circle"
-    assert project.get("CRS") == 32615 and project.get("PRINT_SIZE_MM") == 300 and not project.modified
-    assert C["BORDER_MARGIN_MM"] == 0 and C["BORDER_MIN_PART_PERCENT"] == 0 and project.get("REGION_TEMPLATE", which="prep") == custom_region.NAME
-    assert all(project.get(k, which="prep") is not None for k in ("ALL_VEG_CLASSES", "FOREST_CLASSES"))
-    done = subprocess.run([sys.executable, "-m", "tiler.core.prep_inputs", str(project.folder / "prep.toml"), "--only", "print,outer_border"],
-                          cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
+    folder = custom_region.fill(tmp_path / "projects" / "ames", circle, 300)
+    g = Graph.load(folder)
+    copy = folder / circle.name
+    region = g.settings("region")
+    assert copy.is_file() and g.ctx("region").path(region["source"]) == str(copy) and region["layer"] == "circle"
+    assert region["crs"] == "EPSG:32615" and g.settings("print")["size_mm"] == 300
+    assert g.settings("border")["margin_mm"] == 0 and g.settings("border")["min_part_percent"] == 0
+    assert g.links("paint")["layers"] == ["veg", "forest", "water"] and g.settings("water_data")["provider"] == "automatic"
+    assert {i: g.problems(i) for i in g.ids if g.problems(i)} == {}
+    done = subprocess.run([sys.executable, "-m", "tiler.core.graph", str(folder), "--to", "border"], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
     assert done.returncode == 0, done.stdout + done.stderr
-    border = gpd.read_file(load_config(project.folder / "prep.toml")["BORDER_PATH"]).to_crs(26915)
+    border = gpd.read_file(folder / "interim" / "border" / "outer_border.gpkg").to_crs(26915)
     assert border.union_all().symmetric_difference(Point(AMES).buffer(2000)).area < 0.01 * Point(AMES).buffer(2000).area
 
 
@@ -132,5 +132,6 @@ def test_dialog_and_window(app, tmp_path, circle, monkeypatch):
     w = MainWindow(tmp_path / "projects", QSettings(str(tmp_path / "app.ini"), QSettings.Format.IniFormat))
     w.error = lambda title, text: pytest.fail(text)
     w.new_project("Ames", print_mm=250.0, custom=str(circle))
-    assert w.tabs.currentWidget() is w.prep_tab and w.project.get("CRS") == 32615
+    assert w.tabs.currentWidget() is w.graph_tab and w.graph_tab.graph.settings("region")["crs"] == "EPSG:32615"
     assert (w.project.folder / circle.name).is_file()
+    w.graph_tab.stop()
