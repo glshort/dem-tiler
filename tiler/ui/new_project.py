@@ -437,8 +437,8 @@ class NewProjectDialog(QDialog):
         elif kind == CUSTOM:
             self.about.setText(self._custom_problem or
                                f"Copied into the project as the land source; its outline is the map's edge, every piece kept. "
-                               f"Projection: {crs_label(parse_crs(self._custom_crs))} ({self._custom_crs}). Heights, land cover, lakes and rivers: "
-                               f"found by the data nodes. No glaciers or river lines (to add, with a source).")
+                               f"Projection: {crs_label(parse_crs(self._custom_crs))} ({self._custom_crs}). Heights, land cover, lakes, rivers and "
+                               f"glaciers: found by the data nodes. No river lines (to add, with a source).")
         elif country:
             self._suggest(countries.data()[country]["n"])
             left = max(0, countries.download_bytes() - countries.bytes_here())

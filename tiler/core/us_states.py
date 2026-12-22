@@ -63,8 +63,8 @@ common), followed by `- key: value` lines:
 - `what`, `used by`, `licence`, `cite`, `note`: for people.
 
 {outlines}
-Heights and land cover are not listed here: the nodes Elevation Data and Land Cover Data find them for the map (their `plan.json`
-in `interim` says which).
+What the data nodes find for the map (heights, land cover, and lakes or glaciers where there is such a node) is not listed here: their
+`plan.json` in `interim` says which files.
 """
 
 COUNTRIES_BYTES = 5_103_737
@@ -118,30 +118,36 @@ HYDRO_3DHP_ENTRY = f"""## {HYDRO_3DHP}
 - sha256: 876b2ede18ecf3aa7dc936d8c34c6f781efc7c6f928d2abe808f2fb46845247d
 """
 
-# Glacier outlines; both need a NASA Earthdata login
+# Glacier outlines. Alaska's come from NSIDC's open server (no login); Alaska alone gets them from the node Glacier Data (glacier_catalog.py)
+ALASKA_ICE_URL = "https://noaadata.apps.nsidc.org/NOAA/G10040"
+ALASKA_ICE_PAGE = "https://nsidc.org/data/g10040 (Glacier Covered Area for the State of Alaska, 1985-2020, v1)"
+ALASKA_ICE_CITE = "doi:10.7265/8esq-w553"
 ALASKA_ICE = "ice/alaska_glaciers_2020/AK_2020_overall_glacier_covered_area.shp"
 ALASKA_ICE_BYTES = 52_101_844 + 114_284 + 13_688_609 + 433
-ALASKA_ICE_ENTRY = """## ice/alaska_glaciers_2020/
-- page: https://nsidc.org/data/g10040 (Glacier Covered Area for the State of Alaska, 1985-2020, v1)
-- login: NASA Earthdata
+ALASKA_ICE_ENTRY = f"""## ice/alaska_glaciers_2020/
+- page: {ALASKA_ICE_PAGE}
 - what: 2020 overall glacier covered area (AK_2020_overall_glacier_covered_area)
 - used by: Glaciers
-- cite: doi:10.7265/8esq-w553
+- cite: {ALASKA_ICE_CITE}
 - note: one shapefile, offered as separate files: all four are needed
 
 ## ice/alaska_glaciers_2020/AK_2020_overall_glacier_covered_area.shp
+- url: {ALASKA_ICE_URL}/overall_area/AK_2020_overall_glacier_covered_area.shp
 - size: 52101844
 - sha256: 1cdc33738f34a3d31cfbb0a50dc31465f4dd1168366ee1c713fb3b2482348a8f
 
 ## ice/alaska_glaciers_2020/AK_2020_overall_glacier_covered_area.shx
+- url: {ALASKA_ICE_URL}/overall_area/AK_2020_overall_glacier_covered_area.shx
 - size: 114284
 - sha256: 9a9e71d11603eeb0630565b552b837984eef6cf5abcae33e82700c34a8ab7992
 
 ## ice/alaska_glaciers_2020/AK_2020_overall_glacier_covered_area.dbf
+- url: {ALASKA_ICE_URL}/overall_area/AK_2020_overall_glacier_covered_area.dbf
 - size: 13688609
 - sha256: 828649e95cdc713558e5d61a224827f5d3cf90d58c7a98ca811e90776ad7c69f
 
 ## ice/alaska_glaciers_2020/AK_2020_overall_glacier_covered_area.prj
+- url: {ALASKA_ICE_URL}/overall_area/AK_2020_overall_glacier_covered_area.prj
 - size: 433
 - sha256: 0f5829bc66b6e00ab5312f33557e28fb8d122265c315a738a2e70ada6aa2228b
 """
@@ -209,15 +215,21 @@ def glaciers(states):
     return sorted({data()["states"][s]["glaciers"] for s in states} - {""})
 
 
+def listed_glaciers(states):
+    """Those that go into SOURCES.md: none for Alaska without the West, whose glaciers Glacier Data finds."""
+    kinds = glaciers(states)
+    return [] if kinds == ["alaska"] else kinds
+
+
 def has_unknown_sizes(states):
     """Are there files on the list whose size isn't known before they come? None since the West's glaciers replaced RGI."""
     return False
 
 
 def download_bytes(states, sea=False, around=False):
-    """Without heights, land cover and (but for Alaska alone) lakes and rivers: the stages that collect them find those for the map. Files of
+    """Without heights, land cover, Alaska's glaciers and (but for Alaska alone) lakes and rivers: the data nodes find those for the map. Files of
     unknown size count 0."""
-    kinds = glaciers(states)
+    kinds = listed_glaciers(states)
     return (FIXED_BYTES + (COUNTRIES_BYTES if sea or around else 0) + (CANADA_BYTES if around and near_canada(states) else 0)
             + (DNR_BYTES if alaska_alone(states) else 0) + (ALASKA_ICE_BYTES if "alaska" in kinds else 0) + (WEST_ICE_BYTES if "west" in kinds else 0)
             + sum(RIVER_FILES[r][1] for r in river_regions(states))
@@ -233,7 +245,6 @@ def bytes_here(states, sea=False, around=False):
 def by_hand(states, around=False):
     """Names of the datasets on the list that have to be downloaded by hand (with a login, or in a browser)."""
     return ([*(["Statistics Canada's provinces"] if around and near_canada(states) else []),
-             *(["Alaska's glacier outlines (NASA Earthdata login)"] if "alaska" in glaciers(states) else []),
              *(["glacier outlines of the American West (browser, no login)"] if "west" in glaciers(states) else [])])
 
 
@@ -272,7 +283,7 @@ def smallest_river_km2(scale):
 
 def sources_list(name, states, sea=False, around=False):
     """The text of SOURCES.md. sea: with what a strip of sea needs; around: with the land around the states."""
-    kinds = glaciers(states)
+    kinds = listed_glaciers(states)
     out = [HEAD.format(name=name, states=in_words(states), outlines=OUTLINES_ENTRY), *map(rivers_entry, river_regions(states)),
            *([COUNTRIES_ENTRY] if sea or around else []), *([CANADA_ENTRY] if around and near_canada(states) else []),
            *([DNR_ENTRY] if alaska_alone(states) else []), *([ALASKA_ICE_ENTRY] if "alaska" in kinds else []),

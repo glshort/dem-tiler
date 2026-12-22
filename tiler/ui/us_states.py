@@ -11,7 +11,7 @@ def graph(folder, states, print_mm, sea_mm=0, around=False):
     past the state line, with the land around in one plain colour and sea all round (the Outer Border's own margin); sea_mm then counts for nothing."""
     states = sorted(states, key=names().get)
     src = lambda path: templates.source(folder, path)
-    kinds = glaciers(states)
+    kinds = listed_glaciers(states)
     border = {} if around else {"margin_mm": 0.0, **({"sea_mm": float(sea_mm)} if sea_mm else {})}
     ice = [src({"alaska": ALASKA_ICE, "west": WEST_ICE}[k]) for k in kinds]
     if alaska_alone(states):                              # the user's 3DHP file; NHD for the others, found by Surface Water Data
@@ -21,6 +21,7 @@ def graph(folder, states, print_mm, sea_mm=0, around=False):
     lines = [src(rivers(r)) for r in river_regions(states)]
     return templates.chain(folder, print_mm, {"template": "us_states", "places": [f"US-{s}" for s in states]}, border=border,
                            unmapped={} if around else None, cover=templates.LAYERS, glaciers={"source": ice[0] if len(ice) == 1 else ice} if ice else None,
+                           glacier_data={} if glaciers(states) and not ice else None,
                            water_data=water_data, water={"rivers": lines[0] if len(lines) == 1 else lines} if lines else {})
 
 

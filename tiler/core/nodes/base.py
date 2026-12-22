@@ -16,7 +16,7 @@ from tiler.core.common import cell_size_m, parse_crs, print_scale
 from tiler.core.prep_tools import parts_gdf, polys_only, read_union, write_layers
 
 # what can go through a noodle (node_editor_spec.md, section 2)
-TYPES = ("outline", "print", "frame", "mask", "heights", "dataset.heights", "dataset.cover", "dataset.water", "layer", "grid", "connectors", "holes", "sheet",
+TYPES = ("outline", "print", "frame", "mask", "heights", "dataset.heights", "dataset.cover", "dataset.water", "dataset.glaciers", "layer", "grid", "connectors", "holes", "sheet",
          "tiles", "files", "paint", "info")
 MENUS = ("Map", "Data Sources", "Layers", "Filters", "Terrain", "Tiles", "Outputs")      # the groups of the Add menu, in order
 REGISTRY = {}                      # {type: class}

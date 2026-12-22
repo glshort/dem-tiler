@@ -3,7 +3,8 @@
 The outline comes from Eurostat GISCO's countries at 1 : 1 million: one GeoPackage for the whole world, downloaded once for every country project, and
 the neighbours in it share their borders exactly. Far-off parts (French Guiana, the Canaries, Alaska) are left out with LAND_BOX; places GISCO keeps
 inside another country (Guadeloupe, Åland) are that country cut to a box. Heights, land cover and lakes and rivers come from the collect stages,
-vegetation from the land cover. No glaciers or rivers as lines yet. What differs per country is in configs/countries.json (tools/make_countries.py).
+vegetation from the land cover, glaciers (where the country has any) from Glacier Data. No rivers as lines yet. What differs per country is in
+configs/countries.json (tools/make_countries.py).
 
 A country tuned later gets a module of its own, listed before this recipe in regions.recipes(); this one then leaves it alone."""
 import json
@@ -11,7 +12,7 @@ from functools import cache
 
 from pyproj import Transformer
 
-from tiler.core import templates
+from tiler.core import glacier_catalog, templates
 from tiler.core.fetch import size_text
 from tiler.core.sources import ROOT, shared_folder
 
@@ -34,8 +35,8 @@ common), followed by `- key: value` lines:
 - `varies`: why they may differ the next time; then they aren't checked. `downloaded`: date.
 - `what`, `used by`, `licence`, `cite`, `note`: for people.
 
-Heights, land cover and lakes are not listed here: the nodes Elevation Data, Land Cover Data and Surface Water Data find them
-for the map (their `plan.json` in `interim` says which).
+Heights, land cover, lakes and glaciers are not listed here: the nodes Elevation Data, Land Cover Data, Surface Water Data and Glacier Data find
+them for the map (their `plan.json` in `interim` says which).
 """
 
 GISCO_ENTRY = f"""## {GISCO}
@@ -110,11 +111,12 @@ def about(code, print_mm, left, around=False, sea_mm=0):
     c = data()[code]
     scale = float(f"{rough_scale(code, print_mm):.2g}")
     cut = (f" Cut out of {data()[c['of']]['n']}." if "of" in c else " Far-off parts left out." if "box" in c else "")
+    found = "heights, land cover, lakes and glaciers" if glacier_catalog.country_has_any(code) else "heights, land cover and lakes"
     return ((f"~{size_text(left)} to download" if left else "Nothing to download")
-            + f" besides heights, land cover and lakes (found by the data nodes). Scale ~1 : {scale:,.0f}. Outline: GISCO 1 : 1M.{cut} "
+            + f" besides {found} (found by the data nodes). Scale ~1 : {scale:,.0f}. Outline: GISCO 1 : 1M.{cut} "
             + ("Extends past the border; neighbours in one colour, sea all round." if around
                else f"Edge: {sea_mm:g} mm offshore, else the border." if sea_mm else "Edge: the border.")
-            + " No glaciers or river lines yet." + (f" {w}" if (w := check_scale(code, print_mm)) else ""))
+            + " No river lines yet." + (f" {w}" if (w := check_scale(code, print_mm)) else ""))
 
 
 def graph(folder, code, print_mm, sea_mm=0, around=False):
@@ -127,7 +129,7 @@ def graph(folder, code, print_mm, sea_mm=0, around=False):
               "neighbours": gisco, "neighbours_where": others_where(code)}
     border = {} if around else {"margin_mm": 0.0, **({"sea_mm": float(sea_mm)} if sea_mm else {})}
     return templates.chain(folder, print_mm, region, border=border, unmapped={} if around else None, cover=["all_vegetation", "forest"],
-                           water_data={}, info={"region": c["n"]})
+                           glacier_data={} if glacier_catalog.country_has_any(code) else None, water_data={}, info={"region": c["n"]})
 
 
 def fill(folder, code, print_mm, sea_mm=0, around=False):

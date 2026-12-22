@@ -5,31 +5,16 @@ fronts; floating ice tongues count as land and ice, as GIMP, BedMachine and PROM
 projection. The masks come in three cell sizes; the stages take the coarsest that is fine enough for the print, and download only that one."""
 from tiler.core import accounts, templates
 from tiler.core.fetch import size_text
+from tiler.core.gimp import BYTES, CELLS, GIMP_ABOUT, ICE, OCEAN, files, folder, url
 from tiler.core.sources import shared_folder
 from tiler.ui import us_states
 
 NAME = "Greenland"
 CODES = ("GL",)                  # ISO 3166: the places it makes projects for
 CRS = "EPSG:3413"
-CELLS = [90, 30, 15]               # m: GIMP's sizes; 90 m is one file per mask, the others 36 tiles of 249.3 x 450 km
-TILES = [f"tile{r}_{c}" for r in range(6) for c in range(6)]
-NSIDC = "https://data.nsidc.earthdatacloud.nasa.gov/nsidc-cumulus-prod-protected/MEASURES/NSIDC-0714/1/2020/07/01"
-OCEAN = "outlines/gimp_2020_ocean"
-ICE = "ice/gimp_2020_ice"
 OSM = "water/osm_greenland/greenland-latest-free.shp.zip"
 OSM_WATER = f"{OSM}/gis_osm_water_a_free_1.shp"
-# bytes as they came on 2026-12-18 (90 m) or as NASA's catalogue gives them for both masks together (30 m, 15 m)
-BYTES = {90: {"Ocean": 4_233_888, "Ice": 5_026_072}, 30: 69_000_000, 15: 253_000_000}
 OSM_BYTES = 58_671_554
-
-GIMP_ABOUT = """- page: https://nsidc.org/data/nsidc-0714/versions/1 (2020 masks)
-- what: MEaSUREs Greenland Ice Mapping Project (GIMP) {what} Mask, version 1.2, 2020 (Landsat 8, July to October 2020, digitized by hand), {cells} m
-- used by: {used}; the node's Cell sizes pick the size
-- licence: NASA data, free to use with citation
-- login: NASA Earthdata
-- cite: Howat, I. 2017. MEaSUREs Greenland Ice Mapping Project (GIMP) Land Ice and Ocean Classification Mask, Version 1. Boulder, Colorado USA. NASA National Snow and Ice Data Center Distributed Active Archive Center. https://doi.org/10.5067/B8X58MQBFUPA. And: Howat, I. M., A. Negrete, and B. E. Smith. 2014. The Greenland Ice Mapping Project (GIMP) land classification and surface elevation data sets, The Cryosphere. 8. 1509-1518. https://doi.org/10.5194/tc-8-1509-2014
-- note: one folder per cell size (90m, 30m, 15m); a map downloads only the one its scale needs
-"""
 
 HEAD = """# Sources: {name}
 
@@ -62,27 +47,13 @@ OSM_ENTRY = f"""## {OSM}
 """
 
 
-def folder(kind):
-    """kind: Ocean or Ice."""
-    return OCEAN if kind == "Ocean" else ICE
-
-
-def file_name(kind, cell, tile=None):
-    return f"Gimp{kind}Mask_{cell}m_2020_{tile + '_' if tile else ''}v1.2.tif"
-
-
-def files(kind, cell):
-    """Paths below the shared folder of one mask at one cell size."""
-    return [f"{folder(kind)}/{cell}m/{file_name(kind, cell, t)}" for t in ([None] if cell == 90 else TILES)]
-
-
 def gimp_entries(kind):
     used = {"Ocean": "Print Region (land = 0), and through it the Outer Border", "Ice": "Glaciers (ice = 1)"}[kind]
     out = [f"## {folder(kind)}/\n" + GIMP_ABOUT.format(what={"Ocean": "Ocean", "Ice": "Land Ice"}[kind], cells=", ".join(map(str, CELLS)), used=used)]
     for cell in CELLS:
         for path in files(kind, cell):
             size = f"- size: {BYTES[cell][kind]}\n" if cell == 90 else ""
-            out.append(f"## {path}\n- url: {NSIDC}/{path.rsplit('/', 1)[1]}\n{size}")
+            out.append(f"## {path}\n- url: {url(path)}\n{size}")
     return out
 
 

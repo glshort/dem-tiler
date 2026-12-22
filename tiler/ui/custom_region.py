@@ -2,14 +2,17 @@
 
 The file is copied into the project folder (hand-made files live there) and is the land source; its own outline is the map's edge (BORDER_MARGIN_MM 0,
 every piece kept). The projection comes from its extent (core/projection.py). Heights, land cover and lake and river polygons from the collect
-stages; vegetation from the land cover. No glaciers, rivers drawn as lines or neighbouring land, which have no source to come from (to add by hand)."""
+stages; vegetation from the land cover, glaciers from Glacier Data if there are any near. No rivers drawn as lines or neighbouring
+land, which have no source to come from (to add by hand)."""
 import shutil
 import sqlite3
 from pathlib import Path
 
 import geopandas as gpd
+import shapely
 
-from tiler.core import projection, templates
+from tiler.core import glacier_catalog, projection, templates
+from tiler.core.dem_catalog import area_points
 from tiler.ui.project import ProjectError
 
 NAME = "Custom region"
@@ -39,6 +42,17 @@ def look(path):
     return layers, projection.suggest(bounds)
 
 
+def has_glaciers(path, layers):
+    """Are there glaciers in or near the file's land?"""
+    land = gpd.pd.concat([gpd.read_file(path, layer=n) for n in layers])
+    crs = projection.suggest(projection.lonlat_bounds(land))
+    parts = [g for g in land.to_crs(crs).geometry if g is not None and not g.is_empty]
+    if not parts:
+        return False
+    lon, lat = area_points(parts, crs, 3000.0, 1000.0, shapely.box(*shapely.total_bounds(parts)).buffer(2000))
+    return glacier_catalog.any_ice(lon, lat)
+
+
 def copy_gpkg(path, copy):
     """Copies a GeoPackage with what QGIS still holds in its -wal file while the layer is open (a plain file copy leaves that out)."""
     source = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True)
@@ -60,7 +74,7 @@ def graph(folder, path, print_mm, layers=None, crs=None):
     region = {"crs": f"EPSG:{crs}" if isinstance(crs, int) else crs, "source": Path(path).name,
               "layer": layers if len(layers) > 1 else layers[0]}          # not just the file's first layer, which may be another kind
     return templates.chain(folder, print_mm, region, border={"margin_mm": 0.0, "min_part_percent": 0.0},    # its outline is the edge, every piece kept
-                           cover=["all_vegetation", "forest"], water_data={})
+                           cover=["all_vegetation", "forest"], glacier_data={} if has_glaciers(path, layers) else None, water_data={})
 
 
 def fill(folder, path, print_mm):

@@ -330,7 +330,7 @@ def check(account, user, password, context=None):
 
 
 class _Credentials(urllib.request.BaseHandler):
-    """Before every request, the first and each redirect: the token where it may go, else the password if it is the sign-in host, else nothing.
+    """Before every request, the first and each redirect: the password if it is the sign-in host, else the token where it may go, else nothing.
     Put on as an unredirected header, so it never travels on by itself."""
     handler_order = 900                     # after the cookies are put on
 
@@ -339,10 +339,10 @@ class _Credentials(urllib.request.BaseHandler):
         self.account, self.login, self.token = account, login, token
 
     def http_request(self, req):
-        if self.token and token_may_go(self.account, req.full_url):
-            req.add_unredirected_header("Authorization", f"Bearer {self.token}")
-        elif self.login and _is_sign_in(self.account, req.full_url):
+        if self.login and _is_sign_in(self.account, req.full_url):         # before the token: the sign-in page takes only a password
             req.add_unredirected_header("Authorization", _basic(*self.login))
+        elif self.token and token_may_go(self.account, req.full_url):
+            req.add_unredirected_header("Authorization", f"Bearer {self.token}")
         return req
 
     https_request = http_request

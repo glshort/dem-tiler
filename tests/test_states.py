@@ -38,10 +38,10 @@ def test_every_state(tmp_path):
             datasets = fetch.parse(us_states.sources_list("x", [code], around=around))
             files = [f for ds in datasets for f in ds.files]
             hand = {f.path.split("/")[1] for f in files if f.by_hand}            # glaciers need a login or a browser, Statistics Canada a browser
-            glaciers = {"alaska_glaciers_2020", "glaciers_american_west"}
+            glaciers = {"glaciers_american_west"}
             assert len(files) >= (1 if code == "HI" else 2) and hand <= glaciers | {"canada_provinces"}, name
             assert ("canada_provinces" in hand) == (around and us_states.near_canada([code])), name
-            assert len(glaciers & hand) == len(us_states.glaciers([code])), name
+            assert len(glaciers & hand) == len(us_states.listed_glaciers([code])), name
             assert sum(f.about_size or 0 for f in files) == us_states.download_bytes([code], around=around), name
             assert all(f.about_size for f in files) and len(us_states.by_hand([code], around)) == len(hand), name
         west, south, east, north = us_states.data()["states"][code]["bounds"]
@@ -75,7 +75,7 @@ def test_alaska_and_hawaii(tmp_path):
     assert not NLCD(2021).covers([-150.0, -157.8], [61.2, 21.3]).any()
     found = ak.kind("region").found(ak.ctx("region"))                         # Alaska alone: its own coastline and glaciers
     assert found["files"] == ["shared:" + us_states.DNR] and not found["where"] and found["crs"] == "EPSG:3338"
-    assert ak.ctx("ice").path(ak.settings("ice")["source"]) == str(shared / us_states.ALASKA_ICE) and "unmapped" not in ak.ids
+    assert ak.links("ice")["data"] == ["glacier_data"] and not ak.settings("ice")["source"] and "unmapped" not in ak.ids
     assert "service: https://arcgis.dnr.alaska.gov" in (ak.folder / "SOURCES.md").read_text(encoding="utf-8")
     assert ak.ctx("water_data").path(ak.settings("water_data")["files"]) == str(shared / us_states.HYDRO_3DHP)
     assert ak.settings("water_data")["layer"] == "hydro_3dhp_all_waterbody" and "water/nhd/" not in (ak.folder / "SOURCES.md").read_text(encoding="utf-8")
@@ -109,7 +109,10 @@ def test_land_around_the_state(tmp_path):
     around = ak.kind("unmapped").around(ak.ctx("unmapped"))
     assert [Path(p) for p, _, _ in around] == [shared / us_states.CANADA, shared / us_states.COUNTRIES] and around[0][1] == ""
     datasets = {ds.path: ds for ds in fetch.read(ak.folder)}
-    assert datasets[us_states.CANADA].files[0].by_hand and datasets["ice/alaska_glaciers_2020/"].files[0].by_hand
+    assert datasets[us_states.CANADA].files[0].by_hand and "glacier_data" in ak.ids and not any(p.startswith("ice/") for p in datasets)
+    both = make(tmp_path, "both", ["AK", "WA"])                       # two inventories: named, Alaska's downloads by itself
+    assert len(both.settings("ice")["source"]) == 2 and "glacier_data" not in both.ids
+    assert not {ds.path: ds for ds in fetch.read(both.folder)}["ice/alaska_glaciers_2020/"].files[0].by_hand
 
 
 def test_unmapped_land_added_later(tmp_path):

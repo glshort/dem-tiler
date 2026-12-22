@@ -57,7 +57,7 @@ def test_recipe(tmp_path, edge):
     region = g.settings("region")
     assert g.ctx("region").path(region["source"]) == gisco and region["where"] == "CNTR_ID = 'FR'" and region["box"] == countries.data()["FR"]["box"]
     assert g.ctx("region").path(region["neighbours"]) == gisco and region["neighbours_where"] == "CNTR_ID NOT IN ('FR')"
-    assert g.links("paint")["layers"] == ["veg", "forest", "water"] and "ice" not in g.ids and g.settings("info")["region"] == "France"
+    assert g.links("paint")["layers"] == ["veg", "forest", "water", "ice"] and g.links("ice")["data"] == ["glacier_data"] and g.settings("info")["region"] == "France"
     border = g.settings("border")
     if edge == "around":
         assert g.settings("unmapped")["source"] == "" and border["margin_mm"] > 0
@@ -67,6 +67,12 @@ def test_recipe(tmp_path, edge):
     assert border["sea_mm"] == (10 if edge == "sea" else 0)
     files = [f for ds in fetch.read(g.folder) for f in ds.files]
     assert [f.path for f in files] == [countries.GISCO] and not files[0].by_hand
+
+
+def test_glaciers_only_where_there_are_any(tmp_path):
+    ids = {c: countries.graph(tmp_path / c, c, 300).ids for c in ("CH", "NO", "BR", "GP", "DE")}
+    assert [c for c, i in ids.items() if "glacier_data" in i and "ice" in i] == ["CH", "NO"]
+    assert "lakes and glaciers" in countries.about("CH", 300, 0) and "glaciers" not in countries.about("BR", 300, 0)
 
 
 def test_world_file_in_a_utm_zone(tmp_path):

@@ -89,6 +89,9 @@ class File:
         if login := self.get("login"):
             account = self.account
             if account and self.info.get("url"):
+                if self.get("signin") == "password":           # its server passes a token on to the sign-in page, which takes none
+                    return "" if accounts.used_login(account) else (
+                        f"this server takes a {account.name} user name and password, no token: store and choose them in App settings, Logins")
                 if accounts.usable(account):
                     return ""
                 use = accounts.use(account)
@@ -234,8 +237,11 @@ def listed_datasets(project):
             out[ds.path] = ds
             continue
         have = out[ds.path]
-        known = {f.path for f in have.files}
-        out[ds.path] = Dataset(ds.path, {**ds.info, **have.info}, have.files + [f for f in ds.files if f.path not in known])
+        known, found = {f.path for f in have.files}, {f.path: f for f in ds.files if f.info.get("url")}
+        files = [f if f.info.get("url") or f.info.get("service") or f.path not in found
+                 else File(f.path, {**found[f.path].info, **f.info}, found[f.path].folder)          # listed as by hand; the plan knows where it can be had
+                 for f in have.files]
+        out[ds.path] = Dataset(ds.path, {**ds.info, **have.info}, files + [f for f in ds.files if f.path not in known])
     return list(out.values())
 
 

@@ -19,12 +19,14 @@ COLUMN, ROW = 264, 144                 # canvas units, on its grid of dots (24):
 LAYERS = ("cropland", "all_vegetation", "forest")   # land cover layers, in paint order: first = bottom
 
 
-def chain(folder, size_mm, region, *, border=None, unmapped=None, cover=(), glaciers=None, water_data=None, water=None, info=None):
+def chain(folder, size_mm, region, *, border=None, unmapped=None, cover=(), glaciers=None, glacier_data=None, water_data=None, water=None,
+          info=None):
     """A new graph (not saved) for a map of `region`, from its land to its tiles.
 
     region: settings of Print Region. border: of Outer Border (only those that differ from its defaults). unmapped: None = no Unmapped Land Mask,
     else its settings ({} = the land around the region). cover: land cover layers to have (types in LAYERS), from one Land Cover Data node.
-    glaciers: None, or settings of Glaciers. water_data: None = no surface water, else settings of Surface Water Data. water: of Surface Water.
+    glaciers: None, or settings of Glaciers, with a source of its own. glacier_data: None, or settings of Glacier Data for it instead.
+    water_data: None = no surface water, else settings of Surface Water Data. water: of Surface Water.
     info: of Citations & Info.
 
     Heights and the unmapped land's colour cover the unmapped land; the layers stay on the mapped land (as "Draw on unmapped land" off)."""
@@ -64,8 +66,9 @@ def chain(folder, size_mm, region, *, border=None, unmapped=None, cover=(), glac
         row += 1
     elif water:
         raise GraphError("Surface Water without Surface Water Data")
-    if glaciers is not None:
-        layers.append(node("glaciers", "ice", (3, row), glaciers, extents="land"))
+    if glaciers is not None or glacier_data is not None:
+        data = {} if glacier_data is None else {"data": node("glacier_data", "glacier_data", (2, row), glacier_data, extents="land")}
+        layers.append(node("glaciers", "ice", (3, row), glaciers, **data, extents="land"))
         row += 1
 
     node("tile_grid", "grid", (4, 0))

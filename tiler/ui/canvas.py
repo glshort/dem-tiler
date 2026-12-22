@@ -19,8 +19,8 @@ FADE_S, PING_S = 0.25, 0.5                             # a running node's glow c
 PACE = PING_S                                          # a run starts the nodes after one that ran once its pings have landed
 GLOW = 12.0                                            # how far a node's glow reaches out of it
 COLOURS = {"outline": "#d9a441", "print": "#b58be0", "frame": "#4f9fe0", "mask": "#6dbb6d", "heights": "#c98a5e", "dataset.heights": "#45b8b0",
-           "dataset.cover": "#45b8b0", "dataset.water": "#45b8b0", "layer": "#8fb04a", "grid": "#d07ba6", "connectors": "#a0a0a0", "holes": "#a0a0a0",
-           "sheet": "#a0a0a0", "paint": "#e0708c", "tiles": "#58b4d8", "files": "#4f86c6", "info": "#a0a0a0", SAME: "#9a9fd8"}     # same: a filter with nothing in it yet
+           "dataset.cover": "#45b8b0", "dataset.water": "#45b8b0", "dataset.glaciers": "#45b8b0", "layer": "#8fb04a", "grid": "#d07ba6",
+           "connectors": "#a0a0a0", "holes": "#a0a0a0", "sheet": "#a0a0a0", "paint": "#e0708c", "tiles": "#58b4d8", "files": "#4f86c6", "info": "#a0a0a0", SAME: "#9a9fd8"}     # same: a filter with nothing in it yet
 GROUPS = {"Map": ("Map", "#d9a441"), "Data Sources": ("Data source", "#45b8b0"), "Layers": ("Layer", "#6dbb6d"),     # menu: caption, tint of the head
           "Filters": ("Filter", "#9a9fd8"),
           "Terrain": ("Terrain", "#c98a5e"), "Tiles": ("Tiles", "#58b4d8"), "Outputs": ("Outputs", "#4f86c6")}

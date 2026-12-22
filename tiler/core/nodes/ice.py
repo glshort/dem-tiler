@@ -1,18 +1,21 @@
-"""Glaciers: polygons (or a raster) of ice, as they are but for those too small to print."""
+"""Glacier Data, and the layer made from it: polygons (or a raster) of ice, as they are but for those too small to print."""
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import shapely
 from shapely.geometry import MultiPolygon, Polygon
 
-from tiler.core import print_sizes
+from tiler.core import glacier_catalog, print_sizes
 from tiler.core.nodes.base import In, Node, Out
 from tiler.core.nodes.cover import layer_settings
+from tiler.core.nodes.datasets import area, areas_of, read_plan, tell_sources, tiles_of
 from tiler.core.nodes.unmapped import file_names
 from tiler.core.polygons import buffer_parts, close_parts, read_area
 from tiler.core.prep_tools import as_list, filled_in, info, is_raster, parts_gdf, polys_only, read_sources, step, warn
 from tiler.core.print_sizes import size_setting
 from tiler.core.settings import Setting
+from tiler.core.sources import shared_folder
 
 
 def gap_m(nozzle_mm, scale):
@@ -71,20 +74,65 @@ def tell(made, s, gap, note=""):
             f"({sum(p.area for p in made.dropped) / 1e6:,.1f} km2)" if made.dropped else "") + note)
 
 
+class GlacierData(Node):
+    type, label, menu = "glacier_data", "Glacier Data", "Data Sources"
+    about = "Finds and downloads glacier outlines for the map's land. A map without glaciers gets none."
+    inputs = (In("extents", "mask", many=True),)
+    outputs = (Out("data", "dataset.glaciers", "plan.json"),)
+    needs_frame = True
+    settings = (
+        Setting("provider", "Provider", "choice", "Automatic: Alaska's own outlines there; in Greenland GIMP 2020 (Earthdata login), else land cover; "
+                "the American West inventory if already in Sources; else RGI 6.0. " + "; ".join(f"{k}: {v}" for k, v in glacier_catalog.ABOUT.items()),
+                default="automatic", choices=glacier_catalog.PROVIDERS),
+        Setting("year", "Year", "choice", "latest = provider's most recent. alaska: every second year, 1986-2020; gimp: 2020; land_cover: its provider's; others: latest only",
+                default=glacier_catalog.LATEST, choices=(glacier_catalog.LATEST, *map(str, glacier_catalog.ALL_YEARS))),
+        Setting("debris", "Debris-covered ice", "toggle", "alaska only. Off = only ice without rock debris on it", default=True),
+    )
+
+    def problems(self, ctx):
+        why = glacier_catalog.year_problem(ctx.s.provider, ctx.s.year)
+        return [why] if why else []
+
+    def params(self, ctx):
+        return {"catalogue": glacier_catalog.VERSION}
+
+    def brings(self, ctx):
+        root = shared_folder(ctx.project)
+        return [str(root / t["path"]) for t in read_plan(ctx.out("plan.json"))["tiles"]]
+
+    def preview(self, ctx):
+        return [("tiles", ctx.out("plan.json"))]
+
+    def areas(self, ctx):
+        return areas_of(ctx)
+
+    def run(self, ctx):
+        info(f"Glacier Data: {ctx.s.provider}, {'the most recent year' if ctx.s.year == glacier_catalog.LATEST else ctx.s.year}")
+        points = area(ctx.C, ctx.inputs["extents"], ctx.frame.shape, ctx.frame.cell_m, "Glacier Data")
+        root = shared_folder(ctx.project)
+        found = glacier_catalog.plan(points, ctx.s.provider, info, mask_cell=ctx.frame.mask_cell, have=lambda p: (root / p).is_file(),
+                                     year=ctx.s.year, debris=ctx.s.debris)
+        for text in found["warnings"]:
+            warn(f"  {text}")
+        ctx.write_json("plan.json", found)
+        tell_sources(found)
+
+
 class Glaciers(Node):
     type, label, menu = "glaciers", "Glaciers", "Layers"
     purpose = "glaciers"
     about = "Glacier outlines as in the source. Small ones are judged together with those next to them."
-    inputs = (In("extents", "mask", many=True),)
+    inputs = (In("data", "dataset.glaciers", required=False), In("extents", "mask", many=True))
     was = {"extents": "land"}
+    read_in_params = ("data",)         # there only with Glacier Data: a layer from a Source of its own keeps its signature
     outputs = (Out("layer", "layer", "glaciers.gpkg"),)
     others = ("debug.gpkg",)
     needs_frame = True
     for_others = ("filament",)
     settings = (
         *layer_settings(5),
-        Setting("source", "Source", "masks", "Polygons, or raster / tile folder with Raster values. Merged", default=""),
-        Setting("layer", "Layer", "layers", "Comma-separated; empty = first layer", default=""),
+        Setting("source", "Source", "masks", "Own files, instead of Glacier Data. Polygons, or raster / tile folder with Raster values. Merged", default=""),
+        Setting("layer", "Layer", "layers", "Own files only. Comma-separated; empty = first layer", default=""),
         Setting("values", "Raster values", "classes", "Raster sources only: values meaning ice", default=[]),
         Setting("cells", "Cell sizes", "classes", "Rasters with {cell} in the path: available sizes (m)", default=[]),
         size_setting("ice", "min_area_mm2", "Min. glacier", "Smaller dropped, judged with those less than the thinnest line apart", "keep all"),
@@ -93,27 +141,47 @@ class Glaciers(Node):
 
     def problems(self, ctx):
         files = as_list(ctx.s.source)
+        if "data" in ctx.inputs:
+            return ["both input data and Source are set: disconnect one or clear the other"] if files else []
         if not files:
-            return ["no source set yet"]
+            return ["input data is not connected, and no Source is set: one of them is needed"]
         return ["the source is a raster: set the Raster values that are ice, e.g. 1"] if not ctx.s.values and any(map(is_raster, self._files(ctx, None))) else []
 
     def _files(self, ctx, cell):
         return [filled_in(ctx.path(f), ctx.s.cells, cell, "the glacier source") for f in as_list(ctx.s.source)]
 
+    def _picked(self, ctx):
+        """(files or folders of tiles, their layer, raster values) of the data it is connected to, or of its own source."""
+        if "data" not in ctx.inputs:
+            return self._files(ctx, ctx.frame.mask_cell), ctx.s.layer or None, sorted(set(ctx.s.values)) or None
+        found = read_plan(ctx.inputs["data"])
+        if not found["tiles"]:
+            return [], None, None
+        source = found["sources"][0]
+        files = tiles_of(ctx, found, source)
+        if found["values"]:
+            return [str(shared_folder(ctx.project) / source["folder"])], None, found["values"]
+        return [f for f in files if Path(f).suffix.lower() in (".zip", ".shp")], None, None        # of a shapefile in parts: the one to open
+
     def sources(self, ctx):
-        return self._files(ctx, ctx.frame.mask_cell)
+        return self._picked(ctx)[0]
 
     def _gap(self, ctx):
         return gap_m(ctx.frame.page.nozzle_mm, ctx.frame.scale)
 
     def params(self, ctx):
-        return {"ground": self.ground(ctx), "gap_m": round(self._gap(ctx), 3)}
+        return {"ground": self.ground(ctx), "gap_m": round(self._gap(ctx), 3), **({"data": read_plan(ctx.inputs["data"])} if "data" in ctx.inputs else {})}
 
     def run(self, ctx):
-        s, files, gap = self.sized(ctx), self.sources(ctx), self._gap(ctx)
+        s, (files, layer, values), gap = self.sized(ctx), self._picked(ctx), self._gap(ctx)
+        if not files:
+            info("Glaciers: none on this map, an empty layer")
+            ctx.write_polygons("glaciers.gpkg", [])
+            ctx.write_debug("debug.gpkg", {k: parts_gdf([], ctx.crs) for k in ("off_land", "dropped_small")})
+            return
         info(f"Glaciers from {file_names(files)}")
         info(self.size_note(ctx))
-        made = make(ctx.C, files, sorted(set(s.values)) or None, s.layer or None, ctx.inputs["extents"], ctx.frame.shape, ctx.frame.mask_cell, s, gap, "Source")
+        made = make(ctx.C, files, values, layer, ctx.inputs["extents"], ctx.frame.shape, ctx.frame.mask_cell, s, gap, "Source" if s.source else "Glacier Data")
         ctx.write_polygons("glaciers.gpkg", made.final)
         ctx.write_debug("debug.gpkg", debug_layers(made, ctx.crs))
         tell(made, s, gap)

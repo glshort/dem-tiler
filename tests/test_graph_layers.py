@@ -382,7 +382,7 @@ def test_what_is_missing_is_said(tmp_path):
     g.save()
     gpd.GeoDataFrame(geometry=[LineString([(CENTRE[0] - 9_000, CENTRE[1]), (CENTRE[0] + 9_000, CENTRE[1])])], crs=CRS).to_file(tmp_path / "rivers.gpkg")
     seen = {s["node"]: (s["state"], s["text"]) for s in status(g)}
-    for node, why in (("beyond", "none known for the region"), ("ice", "no source set yet"), ("water", "input data is not connected"), ("keys", "input grid is not connected"),
+    for node, why in (("beyond", "none known for the region"), ("ice", "no Source is set"), ("water", "input data is not connected"), ("keys", "input grid is not connected"),
                       ("cover", "worldcover has no 1999")):
         assert seen[node][0] == "problem" and why in seen[node][1], (node, seen[node])
     run("tiler.core.graph", tmp_path, "--to", "rivers")                # lines alone make a layer
