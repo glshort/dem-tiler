@@ -1724,7 +1724,7 @@ def export_tile(cfg, mesh, out_base, inlay=None, paint=None):
         save_mesh(tmp, mesh.vertices, mesh.faces, None if inlay is None else (inlay.vertices, inlay.faces), paint)
         os.replace(tmp, out_base + ".npz")
     else:
-        tmp = out_base + ".3mf.part"
+        tmp = part_path(cfg, out_base + ".3mf")
         write_tile_project(cfg, tmp, os.path.basename(out_base), np.asarray(mesh.vertices, dtype=np.float32),
                            np.asarray(mesh.faces, dtype=np.int32),
                            None if inlay is None else (np.asarray(inlay.vertices, dtype=np.float32),
@@ -1758,10 +1758,19 @@ def output_bytes(path):
     return sum(f.stat().st_size for f in Path(path).iterdir()) if os.path.isdir(path) else os.path.getsize(path)
 
 
+def part_path(cfg, path):
+    """Where a file is written before it replaces path: next to it, or in PART_FOLDER (an output node's interim folder), so a run that is stopped
+    leaves no half file in the user's folder. Both are in the project folder: os.replace moves it."""
+    if not getattr(cfg, "PART_FOLDER", None):
+        return path + ".part"
+    os.makedirs(cfg.PART_FOLDER, exist_ok=True)
+    return os.path.join(cfg.PART_FOLDER, os.path.basename(path) + ".part")
+
+
 def write_plates(cfg, path, plates, bed_w, bed_d, **kw):
     """write_bambu_project into `path` by way of a .part. PrusaSlicer: `path` is a folder with one project per plate, each on its first bed:
     where it puts the other beds depends on the printer's bed model, which isn't known here."""
-    tmp = path + ".part"
+    tmp = part_path(cfg, path)
     remove_output(tmp)
     if is_prusa(cfg):
         os.makedirs(tmp)
@@ -2554,7 +2563,7 @@ def _refit_tile(cfg, job, idx):
         return ("skip", tag, "no tile file", [], [])
     V, F, flag, paint = read_tile_3mf(path)
     warns, details = [], []
-    tmp = path + ".part"
+    tmp = part_path(cfg, path)
     with captured(warns, details):
         write_tile_project(cfg, tmp, tag, V, F, flag if isinstance(flag, tuple) else None, paint)
     os.replace(tmp, path)
@@ -2574,7 +2583,7 @@ def _write_from_mesh(cfg, job, idx):
     tell(event="tile", tag=tag, state="running", text="Writing file")
     V, F, inlay, paint = load_mesh(job.meshes[tag]["file"])
     path = output_path(cfg, tag)
-    tmp, warns, details = path + ".part", [], []
+    tmp, warns, details = part_path(cfg, path), [], []
     with captured(warns, details):
         write_tile_project(cfg, tmp, tag, V, F, inlay, paint)
     os.replace(tmp, path)
@@ -2966,9 +2975,10 @@ def pick_tiles(job, wanted):
 def _ready_folder(cfg, record):
     os.makedirs(cfg.OUTPUT_FOLDER, exist_ok=True)
     record.save()
-    for leftover in os.listdir(cfg.OUTPUT_FOLDER):
-        if leftover.endswith(".part"):
-            os.remove(os.path.join(cfg.OUTPUT_FOLDER, leftover))
+    for folder in {cfg.OUTPUT_FOLDER, getattr(cfg, "PART_FOLDER", None) or cfg.OUTPUT_FOLDER}:
+        for leftover in os.listdir(folder) if os.path.isdir(folder) else ():
+            if leftover.endswith(".part"):
+                remove_output(os.path.join(folder, leftover))
 
 
 def _load_outline(cfg, job):

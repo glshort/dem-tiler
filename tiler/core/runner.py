@@ -341,44 +341,19 @@ class _Pipe:
         return False
 
 
-def _end_with_parent(parts=None):
-    """A child doesn't notice by itself that the main process was stopped: it would go on, for minutes. parts: the folder of the user's that it
-    writes tiles into, where it leaves no half file (its own workers are ended first: they hold them)."""
+def _end_with_parent():
+    """A child doesn't notice by itself that the main process was stopped: it would go on, for minutes."""
     multiprocessing.connection.wait([multiprocessing.parent_process().sentinel])
-    if parts is not None and parts.is_dir():
-        for p in multiprocessing.active_children():
-            p.kill()
-        end = time.time() + 5
-        while time.time() < end and (left := list(parts.glob("*.part"))):
-            for part in left:
-                try:
-                    part.unlink()
-                except OSError:                                # still held for a moment (Windows)
-                    time.sleep(0.1)
     os._exit(1)
 
 
-def _tile_folder(graph, node_id):
-    """The folder a node that builds tiles writes into; None for the others."""
-    kind = graph.kind(node_id)
-    try:
-        return kind.folder(graph.ctx(node_id)) if getattr(kind, "builds_tiles", False) else None
-    except (OSError, SystemExit, KeyError, ValueError):
-        return None
-
-
 def _child(connection, folder, text, node_id, force, overwrite, bring, events, downloads_at_once, wish):
-    try:
-        graph = Graph(folder, text)
-        parts = _tile_folder(graph, node_id)
-    except Exception:                                      # said below, by the run
-        graph = parts = None
-    threading.Thread(target=_end_with_parent, args=(parts,), daemon=True).start()
+    threading.Thread(target=_end_with_parent, daemon=True).start()
     sys.stdout = sys.stderr = _Pipe(connection)
     prep_tools.EVENTS, prep_tools.DOWNLOAD, prep_tools.DOWNLOADS_AT_ONCE = events, True, downloads_at_once
     error = ""
     try:
-        Job(graph or Graph(folder, text), node_id).run(force, overwrite, bring, wish)
+        Job(Graph(folder, text), node_id).run(force, overwrite, bring, wish)
     except SystemExit as e:
         error = str(e) or "failed"
     except BaseException as e:
@@ -403,7 +378,6 @@ class Processes:
         self.cancelled = set()
         self.tiles, self.workers = tiles or {}, workers
         self.helpers = {}                                  # {node id: the processes it started itself}
-        self.graph = graph
 
     def __call__(self, node_id):
         spawn = multiprocessing.get_context("spawn")
@@ -464,18 +438,6 @@ class Processes:
             except OSError:
                 pass                                       # gone already, as after every build that wasn't stopped
 
-    def _drop_parts(self, node_id, process):
-        """A node that writes tiles into a folder of the user's leaves no half file there when it is stopped (the next run would remove it, too)."""
-        kind = self.graph.kind(node_id)
-        if not getattr(kind, "builds_tiles", False):
-            return
-        process.join(5)                                    # Windows: its files are let go once it has ended
-        try:
-            folder = kind.folder(self.graph.ctx(node_id))
-            for part in folder.glob("*.part") if folder.is_dir() else ():
-                part.unlink(missing_ok=True)
-        except (OSError, SystemExit, KeyError, ValueError):
-            pass
 
     def stop(self):
         with self.lock:
@@ -483,7 +445,6 @@ class Processes:
             for node_id, process in self.alive.items():
                 process.kill()
                 self._end_helpers(node_id)
-                self._drop_parts(node_id, process)
 
     def cancel(self, node_id):
         """End one node, or don't start it."""
@@ -492,7 +453,6 @@ class Processes:
             if node_id in self.alive:
                 self.alive[node_id].kill()
                 self._end_helpers(node_id)
-                self._drop_parts(node_id, self.alive[node_id])
 
 
 def tile_picks(graph, node_id, tiles):

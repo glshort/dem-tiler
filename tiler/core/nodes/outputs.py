@@ -58,7 +58,8 @@ class SlicerOutput(Node):
     def config(self, ctx, workers=None):
         """The tiler's Config: that of Build Tiles, with this node's plates and folder."""
         kind, up = self._source(ctx)
-        return kind.config(up, workers, plate={**self.plate(ctx), "OUTPUT_FORMAT": "3mf", "OUTPUT_FOLDER": str(self.folder(ctx)), "TEMPLATES_HEIGHT_MM": ctx.s.sheet_mm})
+        return kind.config(up, workers, plate={**self.plate(ctx), "OUTPUT_FORMAT": "3mf", "OUTPUT_FOLDER": str(self.folder(ctx)), "TEMPLATES_HEIGHT_MM": ctx.s.sheet_mm,
+                                                 "PART_FOLDER": str(ctx.folder / "writing")})          # a stopped run leaves no half file in its folder
 
     def meshes(self, ctx):
         kind, up = self._source(ctx)
