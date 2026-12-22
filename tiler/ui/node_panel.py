@@ -165,6 +165,10 @@ def node_field(setting, values, change):
         field = PathField(setting.label, TEMPLATE_FILTER)
         field.edit.setPlaceholderText("Built-in (target printer)")
         field.show_setting(values, value)
+    elif setting.kind == "prusa_config":
+        field = PathField(setting.label, "PrusaSlicer config (*.ini)")
+        field.edit.setPlaceholderText("None (default wipe tower)")
+        field.show_setting(values, value)
     elif setting.kind in ("classes", "crs", "places"):
         field = {"classes": NumbersField, "crs": CrsField, "places": PlacesField}[setting.kind](value)
     else:
@@ -277,7 +281,7 @@ class NodePanel(DropPage):
         """Only the settings that do something with the others as they are."""
         for key, s in self.setting_of.items():
             if s.only:
-                self.form.setRowVisible(self.fields[key], self.values.get(s.only[0]) == s.only[1])
+                self.form.setRowVisible(self.fields[key], shown(s, self.values.get(s.only[0])))
 
     def _add_inputs(self, graph, kind, column):
         form = QFormLayout()
@@ -397,3 +401,9 @@ class GroupPanel(QWidget):
             item.setForeground(QColor(STATES.get(state, "#808890")))
             item.setToolTip(text)
             self.list.addItem(item)
+
+
+def shown(setting, value):
+    """Whether a setting with only = (key, value) shows while that key has this value; a value "!x": any but x."""
+    key, wanted = setting.only
+    return value != wanted[1:] if wanted.startswith("!") else value == wanted

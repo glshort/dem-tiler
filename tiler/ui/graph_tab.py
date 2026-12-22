@@ -507,7 +507,7 @@ class GraphTab(QWidget):
 
     def _builds(self, i):
         kind = self.graph.kind(i) if self.graph and i in self.graph.ids else None
-        return bool(kind) and any(o.type == "tiles" for o in kind.outputs)
+        return bool(kind) and kind.builds_tiles
 
     def _show_map(self):
         kind = self.graph.kind(self.picked) if self.graph and self.picked in self.graph.ids else None
@@ -714,7 +714,7 @@ class GraphTab(QWidget):
             if s["state"] == "problem" or not behind and s["state"] == "waiting":
                 continue
             kept = s["edited"] and g.kind(i).editable and i != to
-            if (behind or s["state"] != "current" or (again or tiles) and i == to) and not kept:
+            if (behind or s["state"] != "current" or (again or tiles) and i == to or tiles and self._builds(i)) and not kept:      # an output's Build Tiles gets its picks
                 queue.append(i)
                 if s["edited"] and (s["state"] != "current" or i == to or not g.kind(i).editable):
                     replace.append(i)

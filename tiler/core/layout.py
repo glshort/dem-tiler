@@ -4,6 +4,7 @@ Used by the tiler, the prep stages and the app's map, so nothing here prints: ca
 import json
 import os
 import zipfile
+from pathlib import Path
 from typing import NamedTuple
 
 import geopandas as gpd
@@ -243,11 +244,45 @@ RIB_TOWER_MM3 = 30.0               # ... in the Default one 5, if each needs thi
 PRUSA_TOWER_MM, PRUSA_TOWER_BRIM_MM = 60.0, 2.0      # PrusaSlicer's default wipe tower width and brim: no settings of its own are in the files to read
 
 
+def read_prusa_config(path):
+    """{key: text} of a PrusaSlicer config (File > Export > Export Config: lines `key = value`); {} without one."""
+    if not path:
+        return {}
+    out = {}
+    for line in Path(path).read_text(encoding="utf-8", errors="replace").splitlines():
+        key, eq, value = line.partition("=")
+        if eq and not line.lstrip().startswith("#"):
+            out[key.strip()] = value.strip()
+    return out
+
+
+def prusa_list(conf, key):
+    """A list setting of a PrusaSlicer config: texts are split at ';' (colours), numbers at ','."""
+    value = conf.get(key, "")
+    return [v.strip() for v in value.split(";" if ";" in value or value.startswith("#") else ",") if v.strip()]
+
+
+def prusa_colours(conf):
+    """The colour of each tool ("#rrggbb"): the extruder's own if it has one, else its filament's; [] if it doesn't say."""
+    filament, extruder = prusa_list(conf, "filament_colour"), prusa_list(conf, "extruder_colour")
+    n = max(len(filament), len(extruder))
+    return [(extruder[i] if i < len(extruder) and len(extruder[i]) == 7 else filament[i] if i < len(filament) else "#808080")[:7] for i in range(n)]
+
+
+def prusa_tools(conf):
+    """How many tools (extruders or tool heads) a PrusaSlicer config has; None if it doesn't say."""
+    return len(prusa_list(conf, "nozzle_diameter")) or None
+
+
 def tower_box(cfg, tpl):
     """(width, depth, brim) in mm of the prime tower to make room for; None if the template has none or it stays where the template has it.
-    PrusaSlicer (no template): its default wipe tower."""
+    PrusaSlicer (no template): its wipe tower, as its config says (PRUSA_CONFIG), else its default one."""
     if getattr(cfg, "SLICER", "bambu") == "prusa":
-        return (PRUSA_TOWER_MM, max(cfg.PRIME_TOWER_DEPTH_MM, PRUSA_TOWER_MM), PRUSA_TOWER_BRIM_MM) if cfg.PRIME_TOWER_AUTOPLACE else None
+        conf = read_prusa_config(getattr(cfg, "PRUSA_CONFIG", None))
+        if not cfg.PRIME_TOWER_AUTOPLACE or conf.get("wipe_tower", "1") == "0":
+            return None
+        w, brim = float(conf.get("wipe_tower_width") or PRUSA_TOWER_MM), float(conf.get("wipe_tower_brim_width") or PRUSA_TOWER_BRIM_MM)
+        return w, max(cfg.PRIME_TOWER_DEPTH_MM, w), brim
     if not (cfg.PRIME_TOWER_AUTOPLACE and tpl) or str(tpl.get("enable_prime_tower", "1")).lower() in ("0", "false"):
         return None
     w = (_tpl_values(tpl, "prime_tower_width") or [35.0])[0]

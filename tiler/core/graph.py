@@ -73,6 +73,8 @@ class Graph:
             if not isinstance(node, dict):
                 raise GraphError(f"{FILE}: nodes.{node_id} has to be a table")
             _rename_inputs(node)
+            if cls := REGISTRY.get(node.get("type")):
+                cls.upgrade(node)
 
     @classmethod
     def load(cls, folder):

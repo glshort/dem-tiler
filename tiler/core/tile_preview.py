@@ -306,7 +306,7 @@ def read_tile(cfg, name):
     land &= inside([flat])
 
     material = np.where(land, LAND, np.where(in_tile, SEA, 0)).astype("uint8")
-    if cfg.OUTPUT_FORMAT == "3mf":                                  # painting only exists there
+    if cfg.OUTPUT_FORMAT != "stl":                                  # painting only exists there
         drawn_there = np.zeros(shape, dtype=bool)                   # layers drawn on unmapped land too: the unmapped colour leaves them be
         for la in cfg.PAINT:
             g = _near(cfg, la.path, box(x0, y0, x1, y1))

@@ -24,8 +24,9 @@ from tiler.core.runner import status
 FIXED = ("fields", "veg", "trees", "water", "ice")                     # the order of a project file
 
 
-def tiles_graph(folder, layers=FIXED, beyond=("veg", "water"), size=70.0, **build):
-    """A map with everything on it, in four tiles. beyond: layers drawn on unmapped land, too."""
+def tiles_graph(folder, layers=FIXED, beyond=("veg", "water"), size=70.0, output="bambu_3mf", sheet_mm=None, **build):
+    """A map with everything on it, in four tiles, written by an output node "out" of type `output` into tiles/ (None: no output). beyond: layers
+    drawn on unmapped land, too."""
     make_project(folder, variant="veg")
     g = with_layers(folder)
     g.set("print", "size_mm", size)
@@ -51,6 +52,8 @@ def tiles_graph(folder, layers=FIXED, beyond=("veg", "water"), size=70.0, **buil
     add(g, "paint", "paint", {"layers": list(layers), "unmapped": "beyond"}, land_filament=4, unmapped_filament=8)
     add(g, "build_tiles", "build", {"heights": "dem", "mapped_land": "land", "paint": "paint", "grid": "grid", "connectors": "keys", "holes": "holes", "sheet": "sheet"},
         **{"vert_exag": 2.0, **build})
+    if output:
+        add(g, output, "out", {"tiles": "build"}, folder="tiles", **({"sheet_mm": sheet_mm} if sheet_mm else {}))
     g.save()
     return g
 
@@ -101,11 +104,11 @@ def files(folder):
 # ---------------------------------------------------------------- against the project file
 @pytest.mark.parametrize("slicer", ["bambu", "prusa"])
 def test_tiles_like_the_project_files(tmp_path, slicer):
-    g = tiles_graph(tmp_path, mark_id=True, coast_step_mm=0.32, connector_depth_mm=6.0, sheet_mm=4.0, reference="lowest", height_curve=0.8)
+    g = tiles_graph(tmp_path, mark_id=True, coast_step_mm=0.32, connector_depth_mm=6.0, sheet_mm=4.0, reference="lowest", height_curve=0.8, output=f"{slicer}_3mf")
     g.set("print", "rounded_edge", True)
     bed = {}
     if slicer == "prusa":
-        for k, v in (("slicer", "prusa"), ("bed_w_mm", 250.0), ("bed_d_mm", 210.0)):
+        for k, v in (("printer", "other"), ("bed_w_mm", 250.0), ("bed_d_mm", 210.0)):
             g.set("print", k, v)
         bed = {"SLICER": "prusa", "BED_W_MM": 250.0, "BED_D_MM": 210.0, "DUAL_W_MM": 250.0, "DUAL_D_MM": 210.0}
     g.save()
@@ -144,15 +147,18 @@ def agree(cfg, tag="tile_03"):
 
 def test_order_preview_and_picked_tiles(tmp_path):
     g = tiles_graph(tmp_path, beyond=("water",))
-    out = run("tiler.core.graph", tmp_path, "--to", "build", "--tiles", "3")
-    assert "1 built" in out and [p.name for p in (tmp_path / "tiles").iterdir()] == ["tile_03.3mf"], out
-    look = {s["node"]: s for s in status(g)}["build"]
-    assert (look["state"], look["text"]) == ("outdated", "1 of 6 files built")
-    said = run("tiler.core.graph", tmp_path, "--status", "--to", "build", "--tiles")
-    assert "tile_03: up to date" in said and "tile_01: pending" in said and "layout: pending" in said and "suggested vertical exaggeration" in said
-    out = run("tiler.core.graph", tmp_path, "--to", "build", "--tiles", "3", "layout")            # it is there already
-    assert "0 built" not in out and "FAILED" not in out and (tmp_path / "tiles" / "layout.3mf").is_file()
-    first = graph_config(tmp_path, "build")
+    out = run("tiler.core.graph", tmp_path, "--to", "out", "--tiles", "3")
+    assert "1 built" in out and "1 written" in out and [p.name for p in (tmp_path / "tiles").iterdir()] == ["tile_03.3mf"], out
+    assert [p.name for p in (tmp_path / "interim" / "build" / "meshes").iterdir()] == ["tile_03.npz"]
+    look = {s["node"]: s for s in status(g)}
+    assert look["out"]["state"] == "outdated"                            # its Build Tiles is
+    assert (look["build"]["state"], look["build"]["text"]) == ("outdated", "1 of 4 tiles built")
+    said = run("tiler.core.graph", tmp_path, "--status", "--to", "out", "--tiles")
+    assert "tile_03: up to date" in said and "tile_01: pending" in said and "layout: pending" in said
+    assert "suggested vertical exaggeration" in run("tiler.core.graph", tmp_path, "--status", "--to", "build", "--tiles")
+    out = run("tiler.core.graph", tmp_path, "--to", "out", "--tiles", "3", "layout")              # it is there already
+    assert "All 1 tiles up to date" in out and "FAILED" not in out and (tmp_path / "tiles" / "layout.3mf").is_file(), out
+    first = graph_config(tmp_path, "out")
     share, there = agree(first)
     assert share > 0.99 and {2, 3, 5, 6} <= there, (share, there)
 
@@ -163,11 +169,11 @@ def test_order_preview_and_picked_tiles(tmp_path):
     states = {s["node"]: s["state"] for s in status(g)}
     assert states["paint"] == "outdated" and states["trees"] == "current"
     run("tiler.core.graph", tmp_path, "--to", "paint")
-    second = graph_config(tmp_path, "build")
+    second = graph_config(tmp_path, "out")
     assert build_tiles.tile_signature(first) != build_tiles.tile_signature(second)
     assert {s["node"]: s["text"] for s in status(g)}["build"] == "out of date"
     before = seen_from_above(second, "tile_03", {build_tiles.paint_code(2): 2})[1]
-    run("tiler.core.graph", tmp_path, "--to", "build", "--tiles", "3")
+    run("tiler.core.graph", tmp_path, "--to", "out", "--tiles", "3")
     after = seen_from_above(second, "tile_03", {build_tiles.paint_code(2): 2})[1]
     share, there = agree(second)
     assert share > 0.99 and len(before) > 100 and len(after) == 0, (share, there, len(before), len(after))
@@ -176,19 +182,23 @@ def test_order_preview_and_picked_tiles(tmp_path):
 def test_what_keeps_tiles_from_being_built(tmp_path):
     g = tiles_graph(tmp_path)
     kind = lambda: g.problems("build")
-    for key, value, why in (("coast_step_mm", 0.2, "whole layers of 0.08 mm"), ("connector_depth_mm", 10.0, "below the base's 10 mm"), ("folder", "..", "in the project folder"),
-                            ("folder", "interim/x", "outside interim"), ("connector_gap_mm", 9.0, "must be below Connector depth")):
-        was = g.settings("build")[key]
-        g.set("build", key, value)
-        assert any(why in p for p in kind()), (key, kind())
-        g.set("build", key, was)
-    assert kind() == []
-    two = g.add("build_tiles", vert_exag=3)
-    for name, link in (("heights", "dem"), ("mapped_land", "land"), ("paint", "paint"), ("grid", "grid")):
-        g.connect(link, two, name)
-    assert "has the same Output folder" in g.problems(two)[0] and not kind()
+    for node, key, value, why in (("build", "coast_step_mm", 0.2, "whole layers of 0.08 mm"), ("build", "connector_depth_mm", 10.0, "below the base's 10 mm"),
+                                  ("out", "folder", "..", "in the project folder"), ("out", "folder", "interim/x", "outside interim"),
+                                  ("build", "connector_gap_mm", 9.0, "must be below Connector depth")):
+        was = g.settings(node)[key]
+        g.set(node, key, value)
+        assert any(why in p for p in g.problems(node)), (key, g.problems(node))
+        g.set(node, key, was)
+    assert kind() == [] and g.problems("out") == []
+    two = g.add("prusa_3mf", folder="tiles")
+    g.connect("build", two, "tiles")
+    assert "has the same Output folder" in g.problems(two)[0] and "has the same Output folder" in g.problems("out")[0]
     g.set(two, "folder", "small")
-    assert not g.problems(two)
+    assert not g.problems(two) and not g.problems("out")
+    g.set("print", "printer", "other")
+    assert g.problems("out") == ["Print Settings has no Bambu printer: pick one"]
+    g.set("out", "printer", "P1S")
+    assert g.problems("out") == []
     assert {"trees", "paint", "beyond", "border"} <= set(g.deps("build")) and "cover" not in g.deps("build")      # the layers themselves, too
     r = subprocess.run([sys.executable, "-m", "tiler.core.graph", str(tmp_path), "--to", "paint", "--tiles", "3"], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
     assert r.returncode and "paint builds no tiles" in r.stderr

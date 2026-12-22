@@ -179,7 +179,7 @@ def test_surface_water(tmp_path):
 
 
 def test_print_settings(tmp_path):
-    """Another printer puts it out of date, and only it runs; PrusaSlicer: no template or printer."""
+    """Another printer puts it out of date, and only it runs; another make (bed typed in): no template or printer."""
     make_project(tmp_path)
     g = prepare(tmp_path, now=False)
     run("tiler.core.graph", tmp_path)
@@ -190,7 +190,7 @@ def test_print_settings(tmp_path):
     now = states(g)
     assert now["print"] == "outdated"
     assert "1 of 7 nodes run, 6 up to date" in run("tiler.core.graph", tmp_path)          # the border doesn't mind
-    for k, v in (("slicer", "prusa"), ("bed_w_mm", 250.0), ("bed_d_mm", 210.0)):
+    for k, v in (("printer", "other"), ("bed_w_mm", 250.0), ("bed_d_mm", 210.0)):
         g.set("print", k, v)
     g.save()
     run("tiler.core.graph", tmp_path, "--to", "print")

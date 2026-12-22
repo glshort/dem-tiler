@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QComboBox
 from tiler.core.config import template_file
 from tiler.core.graph import split
 from tiler.core.layout import parse_template_settings, read_template_raw
+from tiler.core.nodes.print_ import slicer_of
 from tiler.core.settings import SLOTS
 
 
@@ -36,7 +37,7 @@ def colours_of(graph):
         return []
     s = graph.settings(i)
     try:
-        path = template_file("BAMBU_TEMPLATE_3MF", s["template"], graph.folder, s["printer"], s["slicer"])
+        path = template_file("BAMBU_TEMPLATE_3MF", s["template"], graph.folder, s["printer"], slicer_of(s["printer"]))
         return _known(str(path), Path(path).stat().st_mtime_ns) if path else []
     except (OSError, TypeError, ValueError, KeyError, SystemExit):                     # said at the Print node
         return []

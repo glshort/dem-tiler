@@ -44,7 +44,7 @@ from typing import NamedTuple
 from tiler.core import common
 from tiler.core.common import KEYS, LAYOUT, crs_label, file_bytes_id, map_extent_m, vector_id
 from tiler.core import relief
-from tiler.core.config import IN_UNMAPPED, UNMAPPED_CUT
+from tiler.core.config import IN_UNMAPPED, SLICERS, UNMAPPED_CUT
 from tiler.core.layout import (BULLNOSE_ANGLE_DEG, bowtie_pockets, key_shapes, load_bowties, _rot_bounds, _rot_cs, _tpl_values, best_plate_angle, bullnose_levels, dual_zone_x,
                                grid_clip_box, load_mount_points, load_outline, mount_circles, template_bed_size, tile_areas, tower_box,
                                 unprinted_parts_mm2)
@@ -322,6 +322,7 @@ class Job:
     paint_by_tile: dict = field(default_factory=dict)      # key of a paint layer (cfg.PAINT) -> the same for its polygons
     mount_points: list = field(default_factory=list)       # shapely Points
     dovetail_pockets: dict = field(default_factory=dict)   # tile index -> list of pocket polygons
+    meshes: dict = field(default_factory=dict)             # an output node's: tag -> {file, sig, state, text} of the tile made by Build Tiles (write_files)
 
     def layers_of(self, *tiles):
         """The *_by_tile layers with only these tiles in them, for dataclasses.replace: by far the biggest part of a job."""
@@ -1583,11 +1584,15 @@ def write_bambu_project(cfg, path, plates, bed_w, bed_d, template=None, profile=
         if profile and cfg.VARIABLE_LAYER_HEIGHT and obj_heights:
             z.writestr("Metadata/Slic3r_PE_layer_heights_profile.txt" if prusa else "Metadata/layer_heights_profile.txt", layer_profile_text(cfg, obj_heights))
         if prusa:                                         # no settings: PrusaSlicer uses those picked in it; the wipe tower goes where we found room
+            conf = layout.read_prusa_config(getattr(cfg, "PRUSA_CONFIG", None))
             if len(tower_xy) == 1 and has_tile:            # one bed, with colours to change (keys alone print in one)
                 x, y = tower_xy[0]
                 z.writestr("Metadata/Prusa_Slicer_wipe_tower_information.xml", '<?xml version="1.0" encoding="utf-8"?>\n'
                            f'<wipe_tower_information bed_idx="0" position_x="{x:.2f}" position_y="{y:.2f}" rotation_deg="0"/>\n')
-                detail(f"  wipe tower ({tower_w:g} mm wide assumed, PrusaSlicer's default) placed clear of the tile")
+                detail(f"  wipe tower ({tower_w:g} mm wide, " + ("from the PrusaSlicer config" if conf else "PrusaSlicer's default assumed") + ") placed clear of the tile")
+            if used_paint and (tools := layout.prusa_tools(conf)) and (need := max(used_paint | {cfg.BAMBU_SEA_FILAMENT})) > tools:
+                warn(f"painting uses tools up to {need}, but the PrusaSlicer config has {tools}. Use fewer colours, or a printer with more tools "
+                     f"(tool {cfg.BAMBU_SEA_FILAMENT} = sea, tools {sorted(used_paint)} = painted, tool {cfg.LAND_BASE_FILAMENT} = stone).")
         elif tpl_raw is not None:
             out = tpl_raw                                 # default: the template's settings byte for byte
             if used_paint and tpl:                        # colours come from the template; just check it has enough filament slots
@@ -1687,13 +1692,37 @@ def build_templates(cfg, job, ov, pockets, key_groups, path):
     return len(plates)
 
 
+def save_mesh(path, V, F, inlay=None, paint=None):
+    """A tile as no slicer writes it (OUTPUT_FORMAT "mesh"): the arrays write_tile_project gets, so a file written from them later is the same,
+    byte for byte. Paint as an index into a table of its strings: no pickle."""
+    found = {"V": np.asarray(V, dtype=np.float32), "F": np.asarray(F, dtype=np.int32)}
+    if inlay is not None:
+        found["inlay_V"], found["inlay_F"] = np.asarray(inlay[0], dtype=np.float32), np.asarray(inlay[1], dtype=np.int32)
+    if paint is not None:
+        table, index = np.unique(np.asarray(paint, dtype=str), return_inverse=True)
+        found["paint_table"], found["paint"] = table, index.astype(np.int32)
+    with open(path, "wb") as fh:
+        np.savez_compressed(fh, **found)
+
+
+def load_mesh(path):
+    """(V float32, F int32, inlay (V, F) or None, paint strings or None) of save_mesh's file."""
+    with np.load(path, allow_pickle=False) as z:
+        inlay = (z["inlay_V"], z["inlay_F"]) if "inlay_V" in z else None
+        return z["V"], z["F"], inlay, z["paint_table"][z["paint"]].tolist() if "paint" in z else None
+
+
 def export_tile(cfg, mesh, out_base, inlay=None, paint=None):
     """Write the tile in OUTPUT_FORMAT. The tile is one mesh; the marks inlay (if any) is a separate closed shell.
-    3MF: a complete one-plate Bambu project (write_tile_project)."""
+    3MF: a complete one-plate Bambu project (write_tile_project). mesh: save_mesh's file, for the output nodes of a graph."""
     if cfg.OUTPUT_FORMAT == "stl":
         tmp = out_base + ".stl.part"
         (trimesh.util.concatenate([mesh, inlay]) if inlay is not None else mesh).export(tmp, file_type="stl")
         os.replace(tmp, out_base + ".stl")
+    elif cfg.OUTPUT_FORMAT == "mesh":
+        tmp = out_base + ".npz.part"
+        save_mesh(tmp, mesh.vertices, mesh.faces, None if inlay is None else (inlay.vertices, inlay.faces), paint)
+        os.replace(tmp, out_base + ".npz")
     else:
         tmp = out_base + ".3mf.part"
         write_tile_project(cfg, tmp, os.path.basename(out_base), np.asarray(mesh.vertices, dtype=np.float32),
@@ -1710,7 +1739,7 @@ def output_path(cfg, tag):
     if tag in (KEYS, LAYOUT):
         name = cfg.DOVETAIL_KEYS_FILE if tag == KEYS else LAYOUT + ".3mf"
         return os.path.join(cfg.OUTPUT_FOLDER, os.path.splitext(name)[0] if is_prusa(cfg) else name)
-    return os.path.join(cfg.OUTPUT_FOLDER, tag + (".3mf" if cfg.OUTPUT_FORMAT == "3mf" else ".stl"))
+    return os.path.join(cfg.OUTPUT_FOLDER, tag + {"3mf": ".3mf", "stl": ".stl", "mesh": ".npz"}[cfg.OUTPUT_FORMAT])
 
 
 def output_exists(cfg, tag):
@@ -2477,7 +2506,7 @@ def _process_tile(cfg, job, idx):
     if n_flattened:
         details.append(f"{n_flattened:,} near-zero DEM cells (0 < z <= {cfg.SEA_THRESHOLD_M:g} m) flattened to sea")
     paint = None
-    if cfg.OUTPUT_FORMAT == "3mf" and has_land(cfg, clean_tile.vertices):
+    if cfg.OUTPUT_FORMAT != "stl" and has_land(cfg, clean_tile.vertices):
         def _fin(g):                                 # paint polygons -> the same final frame as clean_tile
             if g is None or g.is_empty:
                 return None
@@ -2539,13 +2568,41 @@ def refit_tile(cfg, job, idx):
         return ("fail", job.tile_tags.get(idx, str(idx)), f"{e!r}\n{traceback.format_exc()}", [], [])
 
 
+def _write_from_mesh(cfg, job, idx):
+    """An output node's file of a tile, from the mesh Build Tiles made (save_mesh): what export_tile would have written then."""
+    t0, tag = time.time(), job.tile_tags[idx]
+    tell(event="tile", tag=tag, state="running", text="Writing file")
+    V, F, inlay, paint = load_mesh(job.meshes[tag]["file"])
+    path = output_path(cfg, tag)
+    tmp, warns, details = path + ".part", [], []
+    with captured(warns, details):
+        write_tile_project(cfg, tmp, tag, V, F, inlay, paint)
+    os.replace(tmp, path)
+    return ("ok", tag, f"{len(F):,} faces, {_fmt_dur(time.time() - t0)}", warns, details)
+
+
+def write_from_mesh(cfg, job, idx):
+    try:
+        return _write_from_mesh(cfg, job, idx)
+    except Exception as e:
+        return ("fail", job.tile_tags.get(idx, str(idx)), f"{e!r}\n{traceback.format_exc()}", [], [])
+
+
 def plate_fit_signature(cfg):
-    """Everything the plate fitting depends on; when it changes, existing tile files are re-fitted (not rebuilt)."""
+    """Everything the plate fitting depends on; when it changes, existing tile files are re-fitted (not rebuilt). None for meshes: no plate."""
+    if cfg.OUTPUT_FORMAT == "mesh":
+        return None
     tpl = cfg.BAMBU_TEMPLATE_3MF if cfg.BAMBU_TEMPLATE_3MF and os.path.exists(cfg.BAMBU_TEMPLATE_3MF) else None
     return repr(("plate-fit-v2-any-angle", file_bytes_id(tpl) if tpl else None, cfg.BAMBU_APP_VERSION, cfg.BED_W_MM, cfg.BED_D_MM,
                  cfg.DUAL_W_MM, cfg.DUAL_D_MM, cfg.DUAL_X_MM, cfg.PRIME_TOWER_AUTOPLACE, cfg.PRIME_TOWER_DEPTH_MM, cfg.PRIME_TOWER_GAP_MM, cfg.PRIME_TOWER_CORNER,
                  cfg.TILE_SHIFT_FOR_TOWER, cfg.TILE_SHIFT_STEP_MM, cfg.ROTATE_FOR_BALANCE, cfg.ROTATE_MIN_GAIN_MM, cfg.PLATE_MARGIN_MM)
-                + layout.exclude_tag(parse_template_settings(read_template_raw(cfg))) + slicer_tag(cfg))
+                + layout.exclude_tag(parse_template_settings(read_template_raw(cfg))) + slicer_tag(cfg) + prusa_config_tag(cfg))
+
+
+def prusa_config_tag(cfg):
+    """What of a PrusaSlicer config the plate fit depends on (its wipe tower), in the signature only when there is one."""
+    conf = layout.read_prusa_config(getattr(cfg, "PRUSA_CONFIG", None)) if getattr(cfg, "SLICER", None) == "prusa" else {}
+    return ("prusa-config", *(conf.get(k) for k in ("wipe_tower", "wipe_tower_width", "wipe_tower_brim_width"))) if conf else ()
 
 
 def _need_connectors(cfg):
@@ -2688,9 +2745,115 @@ def tile_status(cfg):
             sig, fit = tile_signature(cfg), plate_fit_signature(cfg)
     except SystemExit as e:
         problem = str(e)
-    return [TileStatus(tag, tile_label(job, i), *_tile_state(cfg, record, tag, sig, fit), sig and f"{sig} {fit}") for i, tag in job.tile_tags.items()] + [
-        TileStatus(KEYS, "Bowties", *_keys_status(cfg, record))] * bool(cfg.BOWTIES_PATH) + [
-        TileStatus(LAYOUT, "Layout", *_layout_status(cfg, record))], problem
+    return [TileStatus(tag, tile_label(job, i), *_tile_state(cfg, record, tag, sig, fit), sig and f"{sig} {fit}") for i, tag in job.tile_tags.items()] + \
+        _extras_status(cfg, record), problem
+
+
+def _extras_status(cfg, record):
+    """Keys and layout, after the tiles; none for meshes (the output nodes make them, on their plates)."""
+    if cfg.OUTPUT_FORMAT == "mesh":
+        return []
+    return [TileStatus(KEYS, "Bowties", *_keys_status(cfg, record))] * bool(cfg.BOWTIES_PATH) + [TileStatus(LAYOUT, "Layout", *_layout_status(cfg, record))]
+
+
+def mesh_record(cfg):
+    """{tag: {file, sig, state, text}} of a Build Tiles node's meshes (cfg: its Config), as the output nodes after it take them."""
+    record, out = TileRecord(cfg), {}
+    for t in tile_status(cfg)[0]:
+        rec = record.of(t.tag)
+        out[t.tag] = {"file": output_path(cfg, t.tag), "label": t.label, "state": t.state, "text": t.text, "sig": rec.get("sig") if t.state in ("current", "empty") else None}
+    return out
+
+
+def output_status(cfg, meshes):
+    """Like tile_status, for an output node (cfg: its Config): its files of the tiles, as against the meshes they are written from
+    (mesh_record), then keys and layout."""
+    job, record, fit = load_grid(cfg), TileRecord(cfg), plate_fit_signature(cfg)
+    out = []
+    for i, tag in job.tile_tags.items():
+        m = meshes.get(tag) or {}
+        if m.get("state") == "empty":
+            state = ("empty", m["text"])
+        elif m.get("sig") is None:                                         # its mesh isn't built, or is out of date
+            state = ("outdated", "out of date") if output_exists(cfg, tag) else ("new", "pending")
+        else:
+            state = _tile_state(cfg, record, tag, m["sig"], fit)
+        out.append(TileStatus(tag, tile_label(job, i), *state, m.get("sig") and f"{m['sig']} {fit}"))
+    return out + _extras_status(cfg, record), ""
+
+
+def write_files(cfg, meshes, tiles=None, rebuild=False):
+    """An output node's files (cfg: its Config): the tiles from their meshes (mesh_record), on its plates, then keys and layout as build() makes
+    them. tiles: names, as for build(); None = all, the keys too. A tile whose mesh isn't built is said to have failed."""
+    global _VERBOSE
+    _VERBOSE = cfg.VERBOSE
+    _SEEN_WARN.clear()
+    t_run = time.time()
+    job = load_grid(cfg)
+    job.meshes = meshes
+    with_layout = tiles is not None and LAYOUT in tiles
+    with_keys = bool(cfg.BOWTIES_PATH) if tiles is None else KEYS in tiles
+    if with_layout:
+        layout_files(cfg)
+        check_replaceable(output_path(cfg, LAYOUT))
+    if with_keys:
+        keys_files(cfg)
+        check_replaceable(output_path(cfg, KEYS))
+    wanted = list(job.grid.index) if tiles is None else pick_tiles(job, [t for t in tiles if t not in (KEYS, LAYOUT)])
+    info(f"Writing {SLICERS.get(cfg.SLICER, cfg.SLICER)} files into {os.path.basename(cfg.OUTPUT_FOLDER)}")
+    record, fit = TileRecord(cfg), plate_fit_signature(cfg)
+    _ready_folder(cfg, record)
+    keep = cfg.RESUME and not (rebuild and tiles is not None)
+    counts, failed, todo = {"ok": 0, "exists": 0, "skip": 0, "fail": 0}, [], []
+    for i in wanted:
+        tag = job.tile_tags[i]
+        m = meshes.get(tag) or {}
+        if m.get("state") == "empty":
+            if record.of(tag).get("empty") is None or record.of(tag).get("sig") != m["sig"]:
+                record.empty(tag, m["sig"], m["text"].removeprefix("skipped: "))
+            tell(event="tile", tag=tag, state="skip", text=m["text"].removeprefix("skipped: "), warnings=[])
+            counts["skip"] += 1
+        elif m.get("sig") is None:
+            failed.append(tag)
+            warn(f"{tag}: its mesh isn't built: run Build Tiles", once=False)
+            tell(event="tile", tag=tag, state="fail", text="mesh not built", warnings=[])
+        elif keep and _tile_state(cfg, record, tag, m["sig"], fit)[0] == "current":
+            counts["exists"] += 1
+            tell(event="tile", tag=tag, state="ok", text="up to date", warnings=[])
+        else:
+            todo.append(i)
+
+    def report(res):
+        status, tag, text, warns, details = res
+        counts[status] += 1
+        if status == "ok":
+            record.done(tag, meshes[tag]["sig"], fit)
+            info(f"  {tag}  {text}")
+        else:
+            record.failed(tag)
+            failed.append(tag)
+            warn(f"{tag} FAILED: {text}", once=False)
+        tell(event="tile", tag=tag, state=status, text=text.split("\n")[0], warnings=warns)
+        for w_ in warns:
+            warn(f"{tag}: {w_}", once=False)
+        for d in details:
+            detail(f"      {d}")
+        return tag
+
+    if todo:
+        for i in todo:
+            check_replaceable(output_path(cfg, job.tile_tags[i]))
+        for i in todo:
+            record.starts([job.tile_tags[i]], meshes[job.tile_tags[i]]["sig"], fit)
+        run_jobs(cfg, job, write_from_mesh, todo, "Writing", "writing", report)
+    info(f"  {counts['ok']} written" + (f" ({counts['exists']} up to date)" if counts["exists"] else "")
+         + (f", {counts['skip']} skipped (nothing to build)" if counts["skip"] else ""))
+    if with_keys:
+        build_keys(cfg, job, record, rebuild and tiles is not None)
+    if with_layout:                                                      # after the tiles: it is turned on its plates as they are
+        build_layout(cfg, job, record, rebuild)
+    info(f"\nDone in {_fmt_dur(time.time() - t_run)}." + (f" Not written: {', '.join(failed)}" if failed else ""))
+    return failed
 
 
 def _tile_state(cfg, record, tag, sig, fit):
@@ -3046,26 +3209,30 @@ def build(cfg, rebuild=False, tiles=None):
     global _VERBOSE
     _VERBOSE = cfg.VERBOSE
     _SEEN_WARN.clear()
-    if (cfg.PAINT or cfg.UNMAPPED_PATH) and cfg.OUTPUT_FORMAT != "3mf":
+    if (cfg.PAINT or cfg.UNMAPPED_PATH) and cfg.OUTPUT_FORMAT == "stl":
         info("config: note - painting only exists in 3MF output; OUTPUT_FORMAT = 'stl' ignores every paint mask.")
     t_run = time.time()
     job = load_grid(cfg)
     with_layout = tiles is not None and LAYOUT in tiles
+    with_keys = bool(cfg.BOWTIES_PATH) if tiles is None else KEYS in tiles
+    tiles = None if tiles is None else [t for t in tiles if t not in (KEYS, LAYOUT)]
+    if cfg.OUTPUT_FORMAT == "mesh":                                      # the output nodes make keys and layout, on their plates
+        with_layout = with_keys = False
     if with_layout:
         layout_files(cfg)                                                # said now, not after the tiles
         check_replaceable(output_path(cfg, LAYOUT))
-        tiles = [t for t in tiles if t != LAYOUT]
-    with_keys = bool(cfg.BOWTIES_PATH) if tiles is None else KEYS in tiles
     if with_keys:
         keys_files(cfg)
         check_replaceable(output_path(cfg, KEYS))
-        tiles = tiles and [t for t in tiles if t != KEYS]
     wanted = list(job.grid.index) if tiles is None else pick_tiles(job, tiles)
     info(f"{Path(__file__).name}: {cfg.CONFIG_PATH.name} -> {os.path.basename(cfg.OUTPUT_FOLDER)}"
          + ("  (verbose)" if cfg.VERBOSE else ""))
     _w_mm, _h_mm = (v * 1000.0 / cfg.SCALE for v in map_extent_m(cfg.BORDER_PATH, cfg.CRS))
     info(f"Map: {crs_label(cfg.CRS)}, scale 1 : {cfg.SCALE:,.0f}" + (f" (from PRINT_SIZE_MM, {cfg.PRINT_SIZE_AXIS})" if cfg.SCALE_FROM_SIZE else " (fixed SCALE)")
          + f"; outermost border {_w_mm:,.0f} x {_h_mm:,.0f} mm")
+    if not (wanted or with_layout or with_keys):                                        # an output node asked only for its keys or layout
+        info("No tiles to build")
+        return
     if (with_layout or with_keys) and not wanted:                                       # needs no more than the outlines, and no layer of the tiles
         record = TileRecord(cfg)
         _ready_folder(cfg, record)
@@ -3102,6 +3269,12 @@ def build(cfg, rebuild=False, tiles=None):
             shutil.rmtree(cfg.OUTPUT_FOLDER)
             record.files = {}
     _ready_folder(cfg, record)
+    keep = cfg.RESUME and not (rebuild and tiles is not None)            # tiles that are up to date
+    if keep and not (with_keys or with_layout) and all(_tile_state(cfg, record, job.tile_tags[i], sig, fit)[0] in ("current", "empty") for i in wanted):
+        for i in wanted:                                                 # loading the layers takes minutes on a big map: not for nothing
+            tell(event="tile", tag=job.tile_tags[i], state="ok", text="up to date", warnings=[])
+        info(f"All {len(wanted)} tiles up to date")
+        return
     clip_box = _load_outline(cfg, job)
 
     job.unmapped_by_tile = {}
@@ -3175,7 +3348,7 @@ def build(cfg, rebuild=False, tiles=None):
                    f"painted filament slot {la.filament}, {place} of {len(cfg.PAINT)}, later over earlier")
             return out
 
-    job.paint_by_tile = {la.key: load_paint_mask(la, n) for n, la in enumerate(cfg.PAINT, 1)} if cfg.OUTPUT_FORMAT == "3mf" else {}
+    job.paint_by_tile = {la.key: load_paint_mask(la, n) for n, la in enumerate(cfg.PAINT, 1)} if cfg.OUTPUT_FORMAT != "stl" else {}
     gc.collect()
     # ---- minimum bounding rectangles (as built: borders cut to the tile grid), for fitting a backer board ----
     with step("Measuring backer board"):

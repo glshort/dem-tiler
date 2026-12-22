@@ -15,8 +15,8 @@ from tiler.core.prep_tools import parts_gdf, read_union, write_layers
 
 # what can go through a noodle (node_editor_spec.md, section 2)
 TYPES = ("outline", "print", "frame", "mask", "heights", "dataset.heights", "dataset.cover", "dataset.water", "layer", "grid", "connectors", "holes", "sheet",
-         "tiles", "paint", "info")
-MENUS = ("Map", "Data Sources", "Layers", "Filters", "Terrain", "Tiles")      # the groups of the Add menu, in order
+         "tiles", "files", "paint", "info")
+MENUS = ("Map", "Data Sources", "Layers", "Filters", "Terrain", "Tiles", "Outputs")      # the groups of the Add menu, in order
 REGISTRY = {}                      # {type: class}
 SAME = "same"                      # an output's type: that of what comes into the node's first input (filters: mask in, mask out; layer in, layer out)
 
@@ -60,6 +60,14 @@ class Node:
     purpose = ""                   # what its sources are used for, for the citations
     pages = False                  # its result is a text to read, not a map
     for_others = ()                # settings only the nodes after it read (a layer's filament): they don't put its own result out of date
+    builds_tiles = False           # has a list of tiles to pick from (Build Tiles, the outputs): --tiles, the tile page
+    gone = ()                      # settings it no longer has: dropped when a graph is read
+
+    @classmethod
+    def upgrade(cls, node):
+        """A node as an older graph file has it (tomlkit table) brought up to date, in place: settings in `gone` dropped."""
+        for key in cls.gone:
+            node.pop(key, None)
 
     @property
     def may_drop(self):

@@ -20,10 +20,10 @@ PACE = PING_S                                          # a run starts the nodes 
 GLOW = 12.0                                            # how far a node's glow reaches out of it
 COLOURS = {"outline": "#d9a441", "print": "#b58be0", "frame": "#4f9fe0", "mask": "#6dbb6d", "heights": "#c98a5e", "dataset.heights": "#45b8b0",
            "dataset.cover": "#45b8b0", "dataset.water": "#45b8b0", "layer": "#8fb04a", "grid": "#d07ba6", "connectors": "#a0a0a0", "holes": "#a0a0a0",
-           "sheet": "#a0a0a0", "paint": "#e0708c", "tiles": "#58b4d8", "info": "#a0a0a0", SAME: "#9a9fd8"}     # same: a filter with nothing in it yet
+           "sheet": "#a0a0a0", "paint": "#e0708c", "tiles": "#58b4d8", "files": "#4f86c6", "info": "#a0a0a0", SAME: "#9a9fd8"}     # same: a filter with nothing in it yet
 GROUPS = {"Map": ("Map", "#d9a441"), "Data Sources": ("Data source", "#45b8b0"), "Layers": ("Layer", "#6dbb6d"),     # menu: caption, tint of the head
           "Filters": ("Filter", "#9a9fd8"),
-          "Terrain": ("Terrain", "#c98a5e"), "Tiles": ("Tiles", "#58b4d8")}
+          "Terrain": ("Terrain", "#c98a5e"), "Tiles": ("Tiles", "#58b4d8"), "Outputs": ("Outputs", "#4f86c6")}
 TINT = 0.28                                            # how much of the group's colour is in the head
 GROUP_TINT = "#9aa4b0"                                 # of a group of nodes, collapsed or open
 MY_GROUPS, TEMPLATE = "My Groups", "template:"         # the Add menu's section of one's own group templates; their "type": TEMPLATE + folder

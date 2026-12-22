@@ -1,5 +1,5 @@
-"""What the Graph tab shows under the canvas for a node that builds tiles: its tiles, connector keys and layout with their states, to pick what is
-built, and the one picked in the list as it will look (tile_view.py), before it is built."""
+"""What the Graph tab shows under the canvas for a node that builds tiles: Build Tiles (its meshes) or an output node (its files: tiles, connector keys
+and layout), with their states, to pick what is built, and the one picked in the list as it will look (tile_view.py), before it is built."""
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -9,13 +9,14 @@ from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QHeaderView, QLab
                                QVBoxLayout, QWidget)
 
 from tiler.core.common import KEYS, LAYOUT
-from tiler.core.config import FALLBACK_EXAG, PATH_KEYS
+from tiler.core.config import FALLBACK_EXAG, PATH_KEYS, defaults
 from tiler.ui.filaments import colours_of, in_order
 from tiler.ui.node_map import LAYERS, LOOKS
 from tiler.ui.fields import COLOURS, _dot, capital
 from tiler.ui.map_view import _stamp
 from tiler.ui.tile_view import NOT_READ, READ_FOR, TileProcess, TileView
 
+SHEET_MM = defaults()["TEMPLATES_HEIGHT_MM"]                       # layout thickness where a node has none (Build Tiles: no layout)
 TO_BUILD = ("new", "outdated", "refit", "failed")                   # states of tiles that a build does something for
 DOTS = {**COLOURS, "empty": "", "unknown": "", "unavailable": "", "refit": COLOURS["outdated"], "failed": COLOURS["problem"]}
 EXTRAS = KEYS, LAYOUT                                               # in the list after the tiles, in this order
@@ -29,15 +30,27 @@ def count_text(tags):
     return " + ".join(([f"{n} tile{'' if n == 1 else 's'}"] if n else []) + [{KEYS: "keys", LAYOUT: "layout"}[t] for t in EXTRAS if t in tags])
 
 
+def builder(graph, node):
+    """The Build Tiles node whose meshes a node shows: itself, or the one before an output node; None if not connected."""
+    return node if graph.raw(node)["type"] == "build_tiles" else graph.source_of(node, "tiles")
+
+
 def tile_colours(graph, node):
     """{material of a tile picture: (r, g, b)}: the filament in its slot now, run or not; a colour of the map's if the slicer template doesn't say."""
-    filaments, s = colours_of(graph), graph.settings(node)
+    filaments = colours_of(graph)
+    if hasattr(kind := graph.kind(node), "colours"):                 # an output: its own template's or PrusaSlicer config's
+        try:
+            filaments = kind.colours(graph.ctx(node)) or filaments
+        except (OSError, KeyError, ValueError, SystemExit):         # said at the node
+            pass
+    node = builder(graph, node) or node
+    s = graph.settings(node)
     paint = graph.source_of(node, "paint")
     p = graph.settings(paint) if paint else {}
     sea = p.get("sea_filament"), LOOKS["outline"][0]
     slots = {"BAMBU_SEA_FILAMENT": sea, "LAND_BASE_FILAMENT": (p.get("land_filament"), LOOKS["mask"][0]),
              "UNMAPPED_FILAMENT": (p.get("unmapped_filament"), LAYERS["unmapped_land"][0]),
-             "MARK_FILAMENT": (s["mark_filament"], "#808080") if s["mark_id"] or s["mark_arrow"] else sea}        # no marks: the back is plain
+             "MARK_FILAMENT": (s.get("mark_filament"), "#808080") if s.get("mark_id") or s.get("mark_arrow") else sea}        # no marks: the back is plain
     for link in graph.feeding(paint, "layers") if paint else ():
         i = link.partition(".")[0]
         slots[i] = graph.settings(i).get("filament"), LAYERS.get(graph.raw(i)["type"], LOOKS["mask"])[0]
@@ -155,9 +168,10 @@ class TilesPage(QWidget):
         self.view.redraw()
 
     def _look(self):
-        s = self.graph.settings(self.node)
+        own, b = self.graph.settings(self.node), builder(self.graph, self.node)
+        s = self.graph.settings(b) if b else {"vert_exag": None, "height_curve": 1.0}
         exag = s["vert_exag"] or (self.heights["factor"] if self.heights else FALLBACK_EXAG)
-        return tile_colours(self.graph, self.node), exag, s["sheet_mm"], s["height_curve"]
+        return tile_colours(self.graph, self.node), exag, own.get("sheet_mm", SHEET_MM), s["height_curve"]
 
     def got_tiles(self, event):
         """What the core says about the tiles of a node."""
@@ -257,11 +271,13 @@ class TilesPage(QWidget):
             self.buttons[name].setEnabled(bool(self.items))
         self.buttons["build"].setText(f"Build {count_text(self.ticked)}" if n else "Build")
         self.buttons["build"].setEnabled(n > 0 and not self._busy)
-        self.buttons["open"].setEnabled(bool(tag) and Path(self._tiles[tag]["file"]).exists())
+        meshes = self.graph is not None and self.node in self.graph.ids and self.graph.raw(self.node)["type"] == "build_tiles"
+        self.buttons["build"].setToolTip("Meshes only: the output nodes write files" if meshes else "Only those ticked, and what they need")
+        self.buttons["open"].setEnabled(bool(tag) and not meshes and Path(self._tiles[tag]["file"]).exists())
         folder = self._folder()
         self.buttons["folder"].setEnabled(folder is not None and folder.is_dir())
         lines = [capital(known["problem"]) if known else "Checking tiles..." if self.node else ""]
-        if self.heights:
+        if self.heights and meshes:
             used = self.graph.settings(self.node)["vert_exag"]
             lines.append(f"Suggested vertical exaggeration: \u00d7 {self.heights['text']}" + ("" if used else " (used)"))
         self.note.setText("\n".join(t for t in lines if t))

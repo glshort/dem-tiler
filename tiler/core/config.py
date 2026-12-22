@@ -40,7 +40,7 @@ OPTIONAL_KEYS = (                  # may be omitted in the file -> None (or the 
     "SURFACE_WATER_MIN_WIDTH_MM", "BULLNOSE_ENABLED", "UNMAPPED_PATH", "UNMAPPED_FILAMENT", "SURFACE_ICE_FILAMENT",
     "ALL_VEG_PATH", "ALL_VEG_FILAMENT", "FOREST_PATH", "FOREST_FILAMENT", "CROPS_PATH", "CROPS_FILAMENT", "WALL_COLOR_DEPTH_MM",
     "TARGET_PRINTER", "DUAL_X_MM", "OVERHANG_PATH", "BOWTIES_PATH", "HEIGHTS_FROM_LOWEST_LAND", "HEIGHT_CURVE",
-    "MARKS_ENABLED", "MARK_ID_ENABLED", "MARK_ARROW_ENABLED", "SLICER", *UNUSED_KEYS, *(f"{p}_IN_UNMAPPED" for p in ("ALL_VEG", "CROPS", "FOREST", "WATER", "ICE")),
+    "MARKS_ENABLED", "MARK_ID_ENABLED", "MARK_ARROW_ENABLED", "SLICER", "PRUSA_CONFIG", *UNUSED_KEYS, *(f"{p}_IN_UNMAPPED" for p in ("ALL_VEG", "CROPS", "FOREST", "WATER", "ICE")),
 )
 SLICERS = {"bambu": "Bambu Studio", "prusa": "PrusaSlicer"}       # SLICER; omitted = bambu
 IN_UNMAPPED = {"ALL_VEG": "ALL_VEG_PATH", "CROPS": "CROPS_PATH", "FOREST": "FOREST_PATH", "WATER": "SURFACE_WATER_PATH", "ICE": "SURFACE_ICE_PATH"}  # <p>_IN_UNMAPPED: the layer of that path is drawn on unmapped land too
@@ -220,7 +220,7 @@ def _check(v):
     x = v["DUAL_X_MM"]
     if x is not None and not (isinstance(x, (int, float)) and 0 <= x <= v["BED_W_MM"] - v["DUAL_W_MM"]):
         raise SystemExit("config: DUAL_X_MM must be a number from 0 to BED_W_MM - DUAL_W_MM (or omit it: centred on the bed).")
-    if v["OUTPUT_FORMAT"] not in ("3mf", "stl"):
+    if v["OUTPUT_FORMAT"] not in ("3mf", "stl", "mesh"):          # mesh: a graph's Build Tiles, for the output nodes after it
         raise SystemExit(f"config: OUTPUT_FORMAT must be '3mf' or 'stl', got {v['OUTPUT_FORMAT']!r} (the 'stl_pair' sea/land split no longer exists).")
     if not (isinstance(v["PAINT_MAX_DEPTH"], int) and 0 <= v["PAINT_MAX_DEPTH"] <= 12):
         raise SystemExit("config: PAINT_MAX_DEPTH must be a whole number from 0 to 12 (0 = whole triangles only, the old behaviour).")

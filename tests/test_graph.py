@@ -597,7 +597,7 @@ def basics(folder, size_mm=300.0):
 
 def test_empty_project_is_wired_and_placed(tmp_path):
     g = templates.empty(tmp_path / "Map", 400)
-    assert g.ids == ["region", "print", "border", "land", "heights", "dem", "grid", "paint", "tiles", "info"]       # no layers: as main's empty project
+    assert g.ids == ["region", "print", "border", "land", "heights", "dem", "grid", "paint", "tiles", "bambu", "info"]       # no layers: as main's empty project
     assert g.settings("print")["size_mm"] == 400
     assert all(g.position(i) for i in g.ids) and len({g.position(i) for i in g.ids}) == len(g.ids)
     assert all(not x % 24 for i in g.ids for x in g.position(i))                     # on the dots

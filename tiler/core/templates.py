@@ -71,6 +71,7 @@ def chain(folder, size_mm, region, *, border=None, unmapped=None, cover=(), glac
     node("tile_grid", "grid", (4, 0))
     node("paint", "paint", (4, max(1.25, (1.25 + row - 1) / 2)), layers=layers, **({"unmapped": "unmapped"} if unmapped is not None else {}))
     node("build_tiles", "tiles", (5, 0), heights="dem", mapped_land="land", paint="paint", grid="grid")
+    node("bambu_3mf", "bambu", (6, 0), tiles="tiles")
     node("info", "info", (5, 2), info)
     return g
 

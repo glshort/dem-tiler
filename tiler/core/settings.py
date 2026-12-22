@@ -6,7 +6,7 @@ from typing import NamedTuple
 class Setting(NamedTuple):
     key: str
     label: str
-    kind: str                      # vector, vectors (one or a list), raster, rasters (a list), mask / masks (vectors or rasters), edits, text, layers, filters (a text or a list, one per file), number, size (mm or mm2 on the print; "" = from the nozzle, see print_sizes.py), whole, slot (of a filament), classes, toggle (true / false), choice (one of `choices`), texts (a list), places (a list of codes), crs, template
+    kind: str                      # vector, vectors (one or a list), raster, rasters (a list), mask / masks (vectors or rasters), edits, text, layers, filters (a text or a list, one per file), number, size (mm or mm2 on the print; "" = from the nozzle, see print_sizes.py), whole, slot (of a filament), classes, toggle (true / false), choice (one of `choices`), texts (a list), places (a list of codes), crs, template, prusa_config (a file)
     help: str = ""
     unit: str = ""
     zero: str = ""                 # what 0 means, shown instead of it

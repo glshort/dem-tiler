@@ -154,9 +154,9 @@ def test_every_change_is_saved_and_can_be_undone(tab):
     tab.panel.fields["size_mm"].setValue(215)                                          # typed on: one step
     field = tab.panel.fields["size_mm"]
     assert on_disk(tab).settings("print")["size_mm"] == 215 and tab.panel.fields["size_mm"] is field       # keeps the cursor
-    slicer = tab.panel.fields["slicer"]
-    slicer.setCurrentIndex(slicer.findText("PrusaSlicer"))
-    assert tab.panel.form.isRowVisible(tab.panel.fields["bed_w_mm"]) and not tab.panel.form.isRowVisible(tab.panel.fields["printer"])
+    printer = tab.panel.fields["printer"]
+    printer.setCurrentIndex(printer.findText("Other (bed size)"))
+    assert tab.panel.form.isRowVisible(tab.panel.fields["bed_w_mm"]) and not tab.panel.form.isRowVisible(tab.panel.fields["template"])
     assert "bed size is not set" in shown(tab)["print"][1]
     tab.undo()
     tab.undo()
@@ -440,7 +440,7 @@ def test_light_and_dark(tab):
 def test_the_add_menu_follows_the_registry(app):
     m = AddMenu(None)
     rows = [m.list.item(k).text() for k in range(m.list.count())]
-    assert [r for r in rows if not r.startswith(" ")] == ["Map", "Data Sources", "Layers", "Filters", "Terrain", "Tiles"] and {cls.label for cls in REGISTRY.values()} == {r.strip() for r in rows if r.startswith(" ")}
+    assert [r for r in rows if not r.startswith(" ")] == ["Map", "Data Sources", "Layers", "Filters", "Terrain", "Tiles", "Outputs"] and {cls.label for cls in REGISTRY.values()} == {r.strip() for r in rows if r.startswith(" ")}
     m.search.setText("nothing like this")
     assert m.list.count() == 0
     m.close()

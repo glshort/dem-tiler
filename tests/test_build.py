@@ -115,7 +115,7 @@ def test_every_optional_feature(tmp_path, capsys):
     first = contents(tmp_path / "tiles")
     assert list(first) == ["dovetail_keys.3mf"] + TILES
     assert b'name" value="marks"' in first["tile_01.3mf"]["Metadata/model_settings.config"]
-    assert "4 already built" in built(cfg, capsys)
+    assert "4 already built" in built(cfg, capsys)                    # with the keys: the layers are loaded
     assert contents(tmp_path / "tiles") == first
 
 
@@ -239,7 +239,7 @@ def test_moved_project_and_rebuild(tmp_path, capsys):
         if f.suffix in (".gpkg", ".tif"):
             os.utime(f, (1, 1))
     cfg = moved / "project.toml"
-    assert "4 already built" in built(cfg, capsys)
+    assert "All 4 tiles up to date" in built(cfg, capsys)
     assert contents(moved / "tiles") == first
 
     forest = gpd.read_file(moved / "forest.gpkg")

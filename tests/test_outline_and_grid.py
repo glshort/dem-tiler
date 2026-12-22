@@ -191,15 +191,17 @@ def test_map_without_border_and_grid(tmp_path):
     g.set("region", "crs", "EPSG:3338")
     for k, v in (("margin_mm", 8.0), ("close_gaps_mm", 2.0), ("smooth_mm", 0.5), ("smooth_passes", 3), ("straight_min_mm", 60.0), ("min_part_percent", 0)):
         g.set("border", k, v)
-    for k, v in (("slicer", "prusa"), ("bed_w_mm", 100.0), ("bed_d_mm", 90.0)):
+    for k, v in (("printer", "other"), ("bed_w_mm", 100.0), ("bed_d_mm", 90.0)):
         g.set("print", k, v)
     g.set("heights", "files", ["dem_source.tif"])
     g.set("dem", "fill_max_dist_km", 5.0)
     g.set("grid", "margin_mm", 2.0)
     g.set("grid", "join_below_percent", 10.0)
     g.set("tiles", "vert_exag", 2.0)
+    g.remove("bambu")                                     # a printer of another make: its own output
+    g.connect("tiles", g.add("prusa_3mf", "prusa", folder="tiles"), "tiles")
     g.save()
-    out = run("tiler.core.graph", tmp_path, "--to", "tiles")
+    out = run("tiler.core.graph", tmp_path, "--to", "prusa")
     border, grid = (gpd.read_file(tmp_path / "interim" / n / f) for n, f in (("border", "outer_border.gpkg"), ("grid", "tile_grid.gpkg")))
     x0, y0, x1, y1 = border.total_bounds
     scale = (x1 - x0) / 80 * 1000
@@ -207,7 +209,7 @@ def test_map_without_border_and_grid(tmp_path):
     assert list(grid.tile_id) == list(range(1, len(grid) + 1)) and grid.union_all().contains(border.union_all())
     assert len(border) == 2 and grid.geometry.iloc[-1].contains(land[1]) and not grid.geometry.iloc[:-1].intersects(land[1]).any()
     assert len(list((tmp_path / "tiles").glob("*.3mf"))) == len(grid) > 1, out
-    assert run("tiler.core.graph", tmp_path, "--to", "tiles").startswith("0 of")
+    assert run("tiler.core.graph", tmp_path, "--to", "prusa").startswith("0 of")
     g.set("print", "size_mm", 70.0)
     g.save()
     states = {s["node"]: s["state"] for s in status(Graph.load(tmp_path))}

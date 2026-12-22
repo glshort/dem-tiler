@@ -80,7 +80,7 @@ class Job:
         label, kind = self.graph.label(self.id), self.kind
         sig = self.signature()
         self.ctx.wish = {**(wish or {}), "again": force}
-        if force or (wish or {}).get("tiles") or not self.is_current(sig) or kind.left_to_do(self.ctx) or not all(p.exists() for p in self.outs):       # the last: not kept on disk, needed again
+        if force or (wish or {}).get("tiles") is not None or not self.is_current(sig) or kind.left_to_do(self.ctx) or not all(p.exists() for p in self.outs):       # the last: not kept on disk, needed again
             if self.edited() and not overwrite:
                 if kind.editable:
                     info(f"{label}: out of date, but edited by hand: kept as it is")
@@ -187,7 +187,9 @@ def tiles_status(graph, node_id):
         with known_content():
             if wrong := graph.problems(node_id):
                 raise SystemExit("; ".join(wrong))
-            if first := next((d for d in graph.deps(node_id) if not all(p.exists() for p in Job(graph, d).outs)), None):
+            def needed(i):                                      # an output's tiles are known before its Build Tiles has run: from what that reads
+                return [x for d in graph.deps(i) for x in (needed(d) if getattr(graph.kind(d), "builds_tiles", False) else [d])]
+            if first := next((d for d in needed(node_id) if not all(p.exists() for p in Job(graph, d).outs)), None):
                 raise SystemExit(f"waiting for {graph.label(first)}")
             tiles, problem, heights = kind.tiles(graph.ctx(node_id))
     except SystemExit as e:
@@ -339,19 +341,44 @@ class _Pipe:
         return False
 
 
-def _end_with_parent():
-    """A child doesn't notice by itself that the main process was stopped: it would go on, for minutes."""
+def _end_with_parent(parts=None):
+    """A child doesn't notice by itself that the main process was stopped: it would go on, for minutes. parts: the folder of the user's that it
+    writes tiles into, where it leaves no half file (its own workers are ended first: they hold them)."""
     multiprocessing.connection.wait([multiprocessing.parent_process().sentinel])
+    if parts is not None and parts.is_dir():
+        for p in multiprocessing.active_children():
+            p.kill()
+        end = time.time() + 5
+        while time.time() < end and (left := list(parts.glob("*.part"))):
+            for part in left:
+                try:
+                    part.unlink()
+                except OSError:                                # still held for a moment (Windows)
+                    time.sleep(0.1)
     os._exit(1)
 
 
+def _tile_folder(graph, node_id):
+    """The folder a node that builds tiles writes into; None for the others."""
+    kind = graph.kind(node_id)
+    try:
+        return kind.folder(graph.ctx(node_id)) if getattr(kind, "builds_tiles", False) else None
+    except (OSError, SystemExit, KeyError, ValueError):
+        return None
+
+
 def _child(connection, folder, text, node_id, force, overwrite, bring, events, downloads_at_once, wish):
-    threading.Thread(target=_end_with_parent, daemon=True).start()
+    try:
+        graph = Graph(folder, text)
+        parts = _tile_folder(graph, node_id)
+    except Exception:                                      # said below, by the run
+        graph = parts = None
+    threading.Thread(target=_end_with_parent, args=(parts,), daemon=True).start()
     sys.stdout = sys.stderr = _Pipe(connection)
     prep_tools.EVENTS, prep_tools.DOWNLOAD, prep_tools.DOWNLOADS_AT_ONCE = events, True, downloads_at_once
     error = ""
     try:
-        Job(Graph(folder, text), node_id).run(force, overwrite, bring, wish)
+        Job(graph or Graph(folder, text), node_id).run(force, overwrite, bring, wish)
     except SystemExit as e:
         error = str(e) or "failed"
     except BaseException as e:
@@ -376,6 +403,7 @@ class Processes:
         self.cancelled = set()
         self.tiles, self.workers = tiles or {}, workers
         self.helpers = {}                                  # {node id: the processes it started itself}
+        self.graph = graph
 
     def __call__(self, node_id):
         spawn = multiprocessing.get_context("spawn")
@@ -436,12 +464,26 @@ class Processes:
             except OSError:
                 pass                                       # gone already, as after every build that wasn't stopped
 
+    def _drop_parts(self, node_id, process):
+        """A node that writes tiles into a folder of the user's leaves no half file there when it is stopped (the next run would remove it, too)."""
+        kind = self.graph.kind(node_id)
+        if not getattr(kind, "builds_tiles", False):
+            return
+        process.join(5)                                    # Windows: its files are let go once it has ended
+        try:
+            folder = kind.folder(self.graph.ctx(node_id))
+            for part in folder.glob("*.part") if folder.is_dir() else ():
+                part.unlink(missing_ok=True)
+        except (OSError, SystemExit, KeyError, ValueError):
+            pass
+
     def stop(self):
         with self.lock:
             self.stopped = True
             for node_id, process in self.alive.items():
                 process.kill()
                 self._end_helpers(node_id)
+                self._drop_parts(node_id, process)
 
     def cancel(self, node_id):
         """End one node, or don't start it."""
@@ -450,6 +492,15 @@ class Processes:
             if node_id in self.alive:
                 self.alive[node_id].kill()
                 self._end_helpers(node_id)
+                self._drop_parts(node_id, self.alive[node_id])
+
+
+def tile_picks(graph, node_id, tiles):
+    """{id: the tiles it is to build} for building some tiles of a node: the node itself, and the nodes with tiles before it (an output's Build Tiles),
+    which get the same names; keys and layout are the output's own, so a Build Tiles may get none."""
+    from tiler.core.nodes.tiles import OUTPUT_ONLY
+    before = [i for i in graph.before(node_id) if not graph.muted(i) and getattr(graph.kind(i), "builds_tiles", False)]
+    return {node_id: list(tiles), **{i: [t for t in tiles if t not in OUTPUT_ONLY] for i in before}}
 
 
 # ---------------------------------------------------------------- command line
@@ -520,12 +571,13 @@ def main():
         for s in found if not a.events else ():
             info(f"{s['node']}: {s['text']}")
         return
-    if a.tiles is not None and (not a.tiles or not any(o.type == "tiles" for o in graph.kind(a.to).outputs)):
+    if a.tiles is not None and (not a.tiles or not getattr(graph.kind(a.to), "builds_tiles", False)):
         raise GraphError(f"{a.to} builds no tiles" if a.tiles else "--tiles: which ones?")
     force = a.force or ({a.to} if a.again else ())
+    picks = tile_picks(graph, a.to, a.tiles) if a.tiles else {}
     t0, processes = time.time(), Processes(graph, force, a.overwrite_edits_of, [a.to] if a.find_only else (), a.downloads_at_once, a.events,
-                                      {a.to: a.tiles} if a.tiles else {}, a.workers)
-    run = Run(graph, a.to, processes, a.at_once, force if force is True or not a.tiles else {*force, a.to}, say=info if not a.events else lambda text: None, stop=processes.stop,
+                                           picks, a.workers)
+    run = Run(graph, a.to, processes, a.at_once, force if force is True or not a.tiles else {*force, *picks}, say=info if not a.events else lambda text: None, stop=processes.stop,
               pace=a.pace)
     if a.listen:
         def cancel(node_id):
