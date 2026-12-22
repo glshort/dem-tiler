@@ -48,9 +48,9 @@ def _slots(picture):
 
     def colour(slot, other):
         return filaments[slot - 1] if isinstance(slot, int) and 0 < slot <= len(filaments) else other
-    layers = [x.partition(".")[0] for x in g.feeding(picture.node, "layers")]
+    layers = [(x.partition(".")[0], g.layer(x)) for x in g.feeding(picture.node, "layers")]          # through filters, to the node that made it
     return (("", colour(s.unmapped_filament, LAYERS["unmapped_land"][0])),
-            *((i, colour(g.settings(i)["filament"], LAYERS.get(g.raw(i)["type"], LOOKS["mask"])[0])) for i in layers))
+            *((i, colour(la.filament, LAYERS.get(g.raw(la.origin)["type"], LOOKS["mask"])[0])) for i, la in layers))
 
 
 def _painted(picture, path, crs):

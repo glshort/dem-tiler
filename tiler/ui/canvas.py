@@ -7,7 +7,7 @@ from PySide6.QtGui import QColor, QCursor, QFont, QFontMetricsF, QPainter, QPain
 from PySide6.QtWidgets import QApplication, QFrame, QGraphicsItem, QGraphicsScene, QGraphicsView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QVBoxLayout
 
 from tiler.core.graph import split
-from tiler.core.nodes.base import MENUS, REGISTRY
+from tiler.core.nodes.base import MENUS, REGISTRY, SAME
 
 GRID = 24
 WIDTH, HEAD, ROW, FOOT = 8 * GRID, 36.0, 21.0, 22.0    # of a box; the head has the name and, below it, the caption
@@ -19,8 +19,9 @@ PACE = PING_S                                          # a run starts the nodes 
 GLOW = 12.0                                            # how far a node's glow reaches out of it
 COLOURS = {"outline": "#d9a441", "print": "#b58be0", "frame": "#4f9fe0", "mask": "#6dbb6d", "heights": "#c98a5e", "dataset.heights": "#45b8b0",
            "dataset.cover": "#45b8b0", "dataset.water": "#45b8b0", "layer": "#8fb04a", "grid": "#d07ba6", "connectors": "#a0a0a0", "holes": "#a0a0a0",
-           "sheet": "#a0a0a0", "paint": "#e0708c", "tiles": "#58b4d8", "info": "#a0a0a0"}
+           "sheet": "#a0a0a0", "paint": "#e0708c", "tiles": "#58b4d8", "info": "#a0a0a0", SAME: "#9a9fd8"}     # same: a filter with nothing in it yet
 GROUPS = {"Map": ("Map", "#d9a441"), "Data Sources": ("Data source", "#45b8b0"), "Layers": ("Layer", "#6dbb6d"),     # menu: caption, tint of the head
+          "Filters": ("Filter", "#9a9fd8"),
           "Terrain": ("Terrain", "#c98a5e"), "Tiles": ("Tiles", "#58b4d8")}
 TINT = 0.28                                            # how much of the group's colour is in the head
 STATES = {"current": "#2e9e4f", "outdated": "#e0a100", "new": "#e0a100", "waiting": "#e0a100", "queued": "#e0a100", "problem": "#d03a3a", "running": "#2f7fd6"}
@@ -28,6 +29,14 @@ DARK = {"back": "#26282c", "dots": "#3a3e44", "box": "#34373c", "head": "#3f434a
         "picked": "#ffffff", "done": "#24507f"}
 LIGHT = {"back": "#eef0f2", "dots": "#d2d6da", "box": "#ffffff", "head": "#dfe3e8", "foot": "#f2f4f6", "edge": "#9aa1a9", "text": "#1d1f22", "dim": "#5f666e",
          "picked": "#1463b8", "done": "#b9d5f2"}
+
+
+def fitting(cls, kind, to_input):
+    """The name of a socket of a node type that something of this kind can be connected to: one of its inputs (to_input), else one of its
+    outputs, which a filter's is for a mask or a layer; None if there is none."""
+    if to_input:
+        return next((s.name for s in cls.inputs if s.takes(kind)), None)
+    return next((o.name for o in cls.outputs if o.type == kind or o.type == SAME and cls.inputs and cls.inputs[0].takes(kind)), None)
 
 
 def colour_of(kind):
@@ -91,7 +100,7 @@ class NodeItem(QGraphicsItem):
         self.label, self.muted = graph.label(node_id), graph.muted(node_id)
         self.caption, self.tint = caption_of(graph, node_id)
         self.badge = bool(kind and kind.needs_frame)
-        self.inputs, self.outputs = (kind.inputs, kind.outputs) if kind else ((), ())
+        self.inputs, self.outputs = (kind.inputs, graph.outputs(node_id)) if kind else ((), ())
         self.state, self.text, self.share = "", "", None
         self.picked, self.fits = False, None               # fits: names of the sockets a noodle on its way can go to; None = no noodle
         self.h = height_of(kind)
@@ -709,7 +718,7 @@ class Canvas(QGraphicsView):
             self.disconnect_.emit(*pulled)
         elif not end and not clicked and not self.node_at(at):
             kind = self._type(off)
-            fits = {t for t, cls in REGISTRY.items() if any(s.type == kind for s in (cls.inputs if off[2] else cls.outputs))}
+            fits = {t for t, cls in REGISTRY.items() if fitting(cls, kind, off[2])}
             if fits:
                 self.ask_add(self.viewport().mapToGlobal(event.position().toPoint()), at, fits, off)
             else:

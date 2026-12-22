@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QCheckBox, QFrame, QHBoxLayout, QLabel, QMenu, QP
 from tiler.core.graph import FILE, Graph, GraphError
 from tiler.core.take_in import take_in
 from tiler.ui.by_hand import DownloadsWatch
-from tiler.ui.canvas import PACE, Canvas
+from tiler.ui.canvas import PACE, Canvas, fitting
 from tiler.ui.node_map import NodeMap, Picture
 from tiler.ui.node_panel import NodePanel
 from tiler.ui.open_file import open_file
@@ -241,17 +241,17 @@ class GraphTab(QWidget):
             made.append(g.add(kind, at=at))
             if end:
                 other, socket, is_output = end
-                mine = g.kind(made[0]).inputs if is_output else g.kind(made[0]).outputs
-                wanted = next(s.type for s in (g.kind(other).outputs if is_output else g.kind(other).inputs) if s.name == socket)
-                if not is_output:                                   # a node that can give several things: this one
-                    for key, value in g.kind(made[0]).start_with(wanted).items():
-                        g.set(made[0], key, value)
-                    mine = g.kind(made[0]).outputs
-                name = next(s.name for s in mine if s.type == wanted)
                 if is_output:
+                    wanted = next(s.type for s in g.outputs(other) if s.name == socket)
+                    name = fitting(g.kind(made[0]), wanted, True)
                     g.connect(f"{other}.{socket}" if g.kind(other).outputs[0].name != socket else other, made[0], name)
                 else:
-                    g.connect(made[0] if mine[0].name == name else f"{made[0]}.{name}", other, socket)
+                    wanted = next(s for s in g.kind(other).inputs if s.name == socket)
+                    for key, value in g.kind(made[0]).start_with(wanted.type).items():      # a node that can give several things: this one
+                        g.set(made[0], key, value)
+                    mine = g.kind(made[0])
+                    name = next(n for t in (wanted.type, *wanted.accepts) if (n := fitting(mine, t, False)))
+                    g.connect(made[0] if mine.outputs[0].name == name else f"{made[0]}.{name}", other, socket)
         if self.change(act):
             self.canvas.pick(made)
             self.canvas.setFocus()

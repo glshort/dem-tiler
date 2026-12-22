@@ -27,7 +27,7 @@ from tomlkit.exceptions import TOMLKitError
 from tomlkit.items import Whitespace
 
 from tiler.core import nodes, settings
-from tiler.core.nodes.base import REGISTRY, Ctx, Frame
+from tiler.core.nodes.base import REGISTRY, SAME, Ctx, Frame
 from tiler.core.prep_tools import replace_file
 
 FILE = "graph.toml"
@@ -139,12 +139,36 @@ class Graph:
             return {}
         return {name: [x for x in (v if isinstance(v, list) else [v]) if isinstance(x, str)] for name, v in inputs.items()}
 
-    def out(self, link):
-        """The output (nodes.base.Out) a link comes from; None if there is no such thing."""
+    def out(self, link, seen=()):
+        """The output (nodes.base.Out) a link comes from, its type as it is now (see outputs()); None if there is no such thing."""
         node_id, socket = split(link)
+        return next((o for o in self.outputs(node_id, seen) if socket in (None, o.name)), None)
+
+    def outputs(self, node_id, seen=()):
+        """A node's outputs; one of type SAME gets the type of what comes into its first input: a filter gives a layer for a layer, else a mask."""
         kind = self.kind(node_id)
-        outs = kind.outputs if kind else ()
-        return next((o for o in outs if socket in (None, o.name)), None)
+        if not kind:
+            return ()
+        return tuple(o._replace(type=self._same(node_id, kind, seen)) if o.type == SAME else o for o in kind.outputs)
+
+    def _same(self, node_id, kind, seen):
+        first = kind.inputs[0] if kind.inputs else None
+        links = self.links(node_id).get(first.name, []) if first and node_id not in seen else []
+        made = self.out(links[0], (*seen, node_id)) if links and split(links[0])[0] in self.ids else None
+        if not made:
+            return SAME if first else "mask"               # not known until its input is connected: it may go anywhere a mask or a layer goes
+        return made.type if first.takes(made.type) else first.type
+
+    def origin(self, link):
+        """The link a layer comes from, through the filters on it: of the node that made it."""
+        seen = set()
+        while (node_id := split(link)[0]) in self.ids and node_id not in seen and (kind := self.kind(node_id)) and any(o.type == SAME for o in kind.outputs):
+            seen.add(node_id)
+            links = self.feeding(node_id, kind.inputs[0].name)
+            if not links:
+                break
+            link = links[0]
+        return link
 
     def position(self, node_id):
         """(x, y) of its box; None if it has none yet."""
@@ -221,8 +245,8 @@ class Graph:
 
     def layer(self, link):
         """What a layer brings along besides its mask: its file, filament slot and name."""
-        node_id = split(link)[0]
-        return SimpleNamespace(path=str(self.path(link)), filament=self.settings(node_id)["filament"], name=self.label(node_id))
+        node_id = split(self.origin(link))[0]
+        return SimpleNamespace(path=str(self.path(link)), filament=self.settings(node_id)["filament"], name=self.label(node_id), origin=node_id)
 
     # ---------------------------------------------------------------- what is wrong
     def problems(self, node_id):
@@ -289,7 +313,10 @@ class Graph:
         made = self.out(link)
         if not made:
             return f"{source} has no output {socket or ''}".rstrip()
-        return "" if made.type == wanted.type else f"{source} gives {made.type}, {wanted.type} is needed"
+        if made.type == SAME:                              # a filter with nothing in it yet
+            first = self.kind(source).inputs[0]
+            return "" if any(wanted.takes(t) for t in (first.type, *first.accepts)) else f"{source} gives {first.type}, {wanted.type} is needed"
+        return "" if wanted.takes(made.type) else f"{source} gives {made.type}, {' or '.join((wanted.type, *wanted.accepts))} is needed"
 
     def unreadable(self):
         """Why it can't be told which source files this project uses; "" if it can."""

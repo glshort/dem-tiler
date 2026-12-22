@@ -37,14 +37,15 @@ class Paint(Node):
     )
 
     def _layers(self, ctx):
-        """[(link, its layer, is it drawn on unmapped land, too)]: it is, if it got the unmapped land among the land it was made for."""
+        """[(node, its layer, is it drawn on unmapped land, too)]: it is, if the node that made it (through any filters) got the unmapped land among
+        the land it was made for. node: the one Paint gets it from."""
         g = ctx.graph
         unmapped = set(g.feeding(ctx.id, "unmapped"))
         out = []
         for link in g.feeding(ctx.id, "layers"):
-            node = link.partition(".")[0]
-            masks = [i.name for i in g.kind(node).inputs if i.type == "mask"]
-            out.append((node, g.layer(link), any(unmapped & set(g.feeding(node, name)) for name in masks)))
+            layer = g.layer(link)
+            masks = [i.name for i in g.kind(layer.origin).inputs if i.type == "mask"]
+            out.append((link.partition(".")[0], layer, any(unmapped & set(g.feeding(layer.origin, name)) for name in masks)))
         return out
 
     def problems(self, ctx):
@@ -62,7 +63,7 @@ class Paint(Node):
             "sea_filament": s.sea_filament, "land_filament": s.land_filament, "unmapped_filament": s.unmapped_filament,
             "unmapped": unmapped and rel(unmapped), "unmapped_content": unmapped and content_id(unmapped),
             "layers": [{"node": node, "file": rel(la.path), "content": content_id(la.path), "filament": la.filament, "name": la.name, "on_unmapped": there,
-                        "cut": CUTS.get(ctx.graph.raw(node)["type"], OTHER_CUT)} for node, la, there in layers]})
+                        "cut": CUTS.get(ctx.graph.raw(la.origin)["type"], OTHER_CUT)} for node, la, there in layers]})
         info("Paint, later over earlier: " + ", ".join([f"bare land (slot {s.land_filament})", *(f"{la.name} ({la.filament})" for _, la, _ in layers),
                                                         *([f"unmapped land ({s.unmapped_filament})"] if unmapped else [])]))
         if unmapped and (some := [la.name for _, la, there in layers if there]):

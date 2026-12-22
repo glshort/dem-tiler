@@ -16,8 +16,9 @@ from tiler.core.prep_tools import parts_gdf, read_union, write_layers
 # what can go through a noodle (node_editor_spec.md, section 2)
 TYPES = ("outline", "print", "frame", "mask", "heights", "dataset.heights", "dataset.cover", "dataset.water", "layer", "grid", "connectors", "holes", "sheet",
          "tiles", "paint", "info")
-MENUS = ("Map", "Data Sources", "Layers", "Terrain", "Tiles")      # the groups of the Add menu, in order
+MENUS = ("Map", "Data Sources", "Layers", "Filters", "Terrain", "Tiles")      # the groups of the Add menu, in order
 REGISTRY = {}                      # {type: class}
+SAME = "same"                      # an output's type: that of what comes into the node's first input (filters: mask in, mask out; layer in, layer out)
 
 
 class In(NamedTuple):
@@ -26,6 +27,10 @@ class In(NamedTuple):
     many: bool = False             # a list of nodes
     required: bool = True
     ordered: bool = False          # the order of a list matters (Paint)
+    accepts: tuple = ()            # other types it takes besides `type`
+
+    def takes(self, kind):
+        return kind == self.type or kind in self.accepts
 
 
 class Out(NamedTuple):
@@ -136,7 +141,7 @@ class Node:
     def preview(self, ctx):
         """What to draw: [(kind, path)]. Kind mask, outline, lines, connectors, holes or raster: the file itself; grid: tiles that fit the plate or
         don't, as its fits() says; land, tiles or plate: the node's own land(), areas(), or the print's plate."""
-        kinds = {"mask": "mask", "layer": "mask", "frame": "outline", "heights": "raster", "grid": "grid", "connectors": "connectors", "holes": "holes",
+        kinds = {"mask": "mask", "layer": "mask", SAME: "mask", "frame": "outline", "heights": "raster", "grid": "grid", "connectors": "connectors", "holes": "holes",
                  "sheet": "outline"}
         return [(kinds[o.type], ctx.folder / o.file) for o in self.outputs if o.type in kinds]
 
