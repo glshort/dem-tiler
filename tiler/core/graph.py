@@ -63,9 +63,12 @@ class Graph:
             raise GraphError(f"{FILE} can't be read: {e}")
         if self.doc.get("format") != FORMAT:
             raise GraphError(f"{FILE} has format {self.doc.get('format')}, this version reads format {FORMAT}")
-        for part in ("nodes", "view"):
+        for part in ("nodes", "view", "groups"):
             if not isinstance(self.doc.get(part, {}), dict):
                 raise GraphError(f"{FILE}: {part} has to be a table")
+        for group_id, group in self.doc.get("groups", {}).items():
+            if not isinstance(group, dict):
+                raise GraphError(f"{FILE}: groups.{group_id} has to be a table")
         for node_id, node in self.doc.get("nodes", {}).items():
             if not isinstance(node, dict):
                 raise GraphError(f"{FILE}: nodes.{node_id} has to be a table")
@@ -170,8 +173,128 @@ class Graph:
             link = links[0]
         return link
 
+    # ---------------------------------------------------------------- groups: a way of looking at the graph, never read by the runner
+    @property
+    def groups(self):
+        return list(self.doc.get("groups", {}))
+
+    def members(self, group_id):
+        """Its nodes, as far as they are there and in no group listed before it."""
+        listed = self.doc["groups"][group_id].get("nodes")
+        listed = [i for i in listed if isinstance(i, str)] if isinstance(listed, list) else []
+        earlier = {i for g in self.groups[:self.groups.index(group_id)] for i in self.members(g)}
+        return [i for i in dict.fromkeys(listed) if i in self.ids and i not in earlier]
+
+    def group_of(self, node_id):
+        """The group a node is in; None if it is in none."""
+        return next((g for g in self.groups if node_id in self.members(g)), None)
+
+    def group_label(self, group_id):
+        label = self.doc["groups"][group_id].get("label")
+        return str(label) if isinstance(label, str) and label else "Group"
+
+    def is_open(self, group_id):
+        return self.doc["groups"][group_id].get("open") is True
+
+    def sockets(self, group_id):
+        """(ins, outs) of a group as one box. ins: [(name, type, many, [(node, input)])]: the inputs of its nodes that nothing in it feeds; those with
+        the same name and type that get the same links are one socket. outs: [(name, link)]: its nodes' outputs that are used outside it, or
+        nowhere."""
+        inside = set(self.members(group_id))
+        ins, seen = [], {}
+        for i in self.members(group_id):
+            kind = self.kind(i)
+            for x in kind.inputs if kind else ():
+                links = self.links(i).get(x.name, [])
+                if any(split(link)[0] in inside for link in links):
+                    continue
+                key = (x.name, x.type, tuple(sorted(links)))
+                if key in seen:
+                    ins[seen[key]][3].append((i, x.name))
+                    continue
+                seen[key] = len(ins)
+                n = sum(s[0].split(" ")[0] == x.name.replace("_", " ") for s in ins)
+                ins.append((x.name.replace("_", " ") + (f" {n + 1}" if n else ""), x.type, x.many, [(i, x.name)]))
+        users = {}                                         # {(node, output): the nodes that get it}
+        for i in self.ids:
+            for links in self.links(i).values():
+                for link in links:
+                    if made := self.out(link):
+                        users.setdefault((split(link)[0], made.name), set()).add(i)
+        outs = []
+        for i in self.members(group_id):
+            made = self.outputs(i)
+            for k, o in enumerate(made):
+                used = users.get((i, o.name), set())
+                if not used or used - inside:
+                    outs.append((self.label(i) + (f" {o.name}" if len(made) > 1 else ""), i if k == 0 else f"{i}.{o.name}"))
+        return ins, outs
+
+    def group(self, ids, group_id=None, label="Group"):
+        """A new group of these nodes; returns its id. A node in another group already is refused."""
+        ids = list(dict.fromkeys(ids))
+        for i in ids:
+            self._must_be(i)
+            if other := self.group_of(i):
+                raise GraphError(f"{i} is in {self.group_label(other)} already")
+        if not ids:
+            raise GraphError("a group needs at least one node")
+        taken = {i.lower() for i in (*self.ids, *self.groups)}
+        if group_id is None:
+            group_id = next(i for n in range(1, len(taken) + 2) if (i := "group" if n == 1 else f"group_{n}") not in taken)
+        elif bad := id_problem(group_id):
+            raise GraphError(bad)
+        elif group_id.lower() in taken:
+            raise GraphError(f"there is a node or group {group_id} already")
+        if "groups" not in self.doc:
+            self.doc["groups"] = tomlkit.table(is_super_table=True)
+        table = tomlkit.table()
+        if label != "Group":
+            table["label"] = label
+        table["nodes"] = ids
+        table.add(tomlkit.nl())
+        self.doc["groups"][group_id] = table
+        return group_id
+
+    def ungroup(self, group_id):
+        """The group goes; its nodes stay where they are."""
+        self._must_be_group(group_id)
+        del self.doc["groups"][group_id]
+        if group_id in self.doc.get("view", {}):
+            del self.doc["view"][group_id]
+        if not self.groups:
+            del self.doc["groups"]
+
+    def set_group(self, group_id, key, value):
+        """label or open."""
+        self._must_be_group(group_id)
+        table = self.doc["groups"][group_id]
+        default = {"label": "Group", "open": False}.get(key, ...)
+        if default is ...:
+            raise GraphError(f"a group has no setting {key}")
+        if value == default:
+            table.pop(key, None)
+        elif key in table:
+            table[key] = value
+        else:
+            _insert(table, key, value)
+
+    def leave_group(self, node_id):
+        """Take a node out of its group; a group left empty goes."""
+        group_id = self.group_of(node_id)
+        if group_id:
+            left = [i for i in self.doc["groups"][group_id].get("nodes", []) if i != node_id]
+            if left:
+                self.doc["groups"][group_id]["nodes"] = left
+            else:
+                self.ungroup(group_id)
+
+    def _must_be_group(self, group_id):
+        if group_id not in self.groups:
+            raise GraphError(f"there is no group {group_id!r}")
+
     def position(self, node_id):
-        """(x, y) of its box; None if it has none yet."""
+        """(x, y) of its box (or a collapsed group's); None if it has none yet."""
         at = self.doc.get("view", {}).get(node_id)
         good = isinstance(at, list) and len(at) == 2 and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in at)
         return (float(at[0]), float(at[1])) if good else None
@@ -379,7 +502,7 @@ class Graph:
         """A new node of this type; returns its id. values: its settings."""
         if kind not in REGISTRY:
             raise GraphError(f"unknown node type: {kind!r}")
-        cls, taken = REGISTRY[kind], {i.lower() for i in self.ids}
+        cls, taken = REGISTRY[kind], {i.lower() for i in (*self.ids, *self.groups)}
         if any(o.type == "frame" for o in cls.outputs) and self.frames():
             raise GraphError(f"a graph can have only one {cls.label} node, and there is {self.frames()[0]} already")
         if node_id is None:
@@ -387,7 +510,7 @@ class Graph:
         elif bad := id_problem(node_id):
             raise GraphError(bad)
         elif node_id.lower() in taken:
-            raise GraphError(f"there is a node {node_id} already")
+            raise GraphError(f"there is a {'node' if node_id.lower() in {i.lower() for i in self.ids} else 'group'} {node_id} already")
         if "nodes" not in self.doc:
             self.doc["nodes"] = tomlkit.table(is_super_table=True)
         table = tomlkit.table()
@@ -403,6 +526,7 @@ class Graph:
     def remove(self, node_id):
         """Take a node out, and the links from it. Its results stay on disk."""
         self._must_be(node_id)
+        self.leave_group(node_id)
         for other in self.ids:
             for name, links in self.links(other).items():
                 left = [x for x in links if split(x)[0] != node_id]
@@ -412,8 +536,17 @@ class Graph:
         if node_id in self.doc.get("view", {}):
             del self.doc["view"][node_id]
 
+    def targets(self, node_id, name):
+        """The inputs a noodle to this socket goes to: [(node_id, name)], or, for a socket of a collapsed group (see sockets), the inputs behind it."""
+        if node_id in self.groups and node_id not in self.ids:
+            return next((t for s, *_, t in self.sockets(node_id)[0] if s == name), [])
+        return [(node_id, name)]
+
     def refusal(self, link, node_id, name):
-        """Why this noodle can't be; "" if it can."""
+        """Why this noodle can't be; "" if it can. node_id may be a group's, name one of its sockets."""
+        if node_id in self.groups and node_id not in self.ids:
+            found = self.targets(node_id, name)
+            return next((bad for t in found if (bad := self.refusal(link, *t))), "" if found else f"{node_id} has no input {name}")
         source = split(link)[0]
         wanted = next((i for i in (self.kind(node_id).inputs if self.kind(node_id) else ()) if i.name == name), None)
         if not wanted:
@@ -426,7 +559,13 @@ class Graph:
 
     def connect(self, link, node_id, name, index=None):
         """A noodle from `link` (a node's id, or node.socket) to an input. An input that takes one node: instead of what was there. index: its place
-        in a list."""
+        in a list. To a socket of a collapsed group: to every input behind it."""
+        if node_id in self.groups and node_id not in self.ids:
+            if bad := self.refusal(link, node_id, name):
+                raise GraphError(f"can't connect {link} to {name} of {self.group_label(node_id)}: {bad}")
+            for target in self.targets(node_id, name):
+                self.connect(link, *target)
+            return
         self._must_be(node_id)
         if bad := self.refusal(link, node_id, name):
             raise GraphError(f"can't connect {link} to {name} of {node_id}: {bad}")
@@ -458,7 +597,9 @@ class Graph:
             _insert(node, key, value)
 
     def move(self, node_id, x, y):
-        self._must_be(node_id)
+        """A node's box, or a collapsed group's."""
+        if node_id not in self.groups:
+            self._must_be(node_id)
         if "view" not in self.doc:
             self.doc["view"] = tomlkit.table()
         self.doc["view"][node_id] = [round(x), round(y)]
