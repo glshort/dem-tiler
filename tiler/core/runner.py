@@ -53,6 +53,8 @@ class Job:
                 found = [self.content(x) for x in self.graph.feeding(self.id, i.name)]
                 inputs[kind.was.get(i.name, i.name)] = found if i.ordered else sorted(found)
         frame = [content_id(ctx.frame.path), ctx.frame.crs.to_wkt(), ctx.frame.scale, ctx.frame.cell_m] if kind.needs_frame else None
+        if frame and ctx.frame.rim_m:                      # only then: maps without a rim keep their signature
+            frame.append(["rim", ctx.frame.page.rim_mm])
         changed = {s.key: v for s in kind.settings if s.key not in kind.for_others and (v := getattr(ctx.s, s.key)) != s.default}
         blob = json.dumps({"node": kind.type, "version": kind.version, "settings": changed, "params": kind.params(ctx), "inputs": inputs, "frame": frame,
                            "sources": [s for p in prep_tools.raw_files(ctx.base, paths) for s in prep_tools._file_stamp(p)]}, sort_keys=True, default=str)

@@ -52,7 +52,7 @@ class TilePicture(NamedTuple):
     marks: np.ndarray              # triangles of those of number and north arrow on the back that are switched on: n x 3 x (x, y)
     others: np.ndarray             # pieces of line along the outermost border and between the tiles, without this one's own: n x 2 ends x (x, y)
     posts: np.ndarray              # where a seam between two tiles ends, at the outermost border or at other seams, not on this tile: n x (x, y)
-    base_mm: float                 # thickness up to the sea
+    base_mm: float                 # thickness up to the sea, or to the rim with raise_mm
     rim_mm: float                  # width of the rounded edge, 0 = none
     wall_colour_mm: float          # how far the colour on top runs down a wall
     pixel_mm: float
@@ -63,6 +63,9 @@ class TilePicture(NamedTuple):
     top_m: float = 0.0             # the whole map's highest land, which HEIGHT_CURVE leaves where it is; 0 = none
     curve: float = 1.0             # HEIGHT_CURVE the heights are bent by; read_tile leaves them straight, bent() bends them
     layers: np.ndarray = np.empty(0, dtype=str)      # a graph's paint layers: names of the materials OWN, OWN + 1, ...
+    raise_mm: float = 0.0          # the map lies this much above its flat rim, which is at base_mm; `sea` is then only the map's, without the rim
+    flat: np.ndarray = np.empty((0, 3, 2), dtype=np.float32)       # with raise_mm: triangles of that rim, n x 3 x (x, y)
+    raised: np.ndarray = np.empty((0, 2, 2), dtype=np.float32)     # with raise_mm: edge of the raised part, n x 2 ends x (x, y); it is on the left
 
     def highest_mm(self, exaggeration):
         """How far the highest land rises above the sea on the print."""
@@ -282,7 +285,7 @@ def read_tile(cfg, name):
         return rasterize(polygons, out_shape=shape, transform=from_origin(x0, y1, pixel, pixel), dtype="uint8").astype(bool)
 
     # the land, as in the tiler's build() and _process_tile()
-    unmapped = None
+    unmapped, terrain = None, tiler.terrain_box(cfg)
     if cfg.LAND_MASK_PATH:
         window = box(xs[0], ys[-1], xs[-1], ys[0]).buffer(abs(xs[1] - xs[0]), join_style=2)
         mask = shapely.union_all(_near(cfg, cfg.LAND_MASK_PATH, window))
@@ -291,7 +294,7 @@ def read_tile(cfg, name):
             if len(unmapped):                                       # close hairline gaps along the shared border
                 eps = 0.01 * cfg.MM_TO_M
                 mask = mask.union(shapely.union_all(unmapped)).buffer(eps, join_style=2).buffer(-eps, join_style=2)
-        mask = tiler.polys_only(mask)
+        mask = tiler.polys_only(mask if terrain is None else mask.intersection(terrain))
         z, _, _, land_in, _ = tiler.apply_land_mask(cfg, z, xs, ys, mask, z_land, land_ok)
     z = np.where(z <= cfg.SEA_THRESHOLD_M, 0.0, z).astype(np.float32)
     if cfg.LAND_MASK_PATH:
@@ -353,7 +356,10 @@ def read_tile(cfg, name):
         outer = (past > rim_mm - 0.01).all(axis=1)                  # the outer edge itself, which is no wall but a line
         sides, past = sides[~outer], past[~outer]
     rim, squares = _rim(tile, job.border_union, mm) if rim_mm else (np.empty((0, 5)), np.empty((0, 4), dtype=np.uint32))
-    sea = _triangles(flat.simplify(0.01 * mm))
+    map_part = tiler.polys_only(flat.intersection(terrain)) if cfg.RAISE_MM else flat
+    around = _triangles(tiler.polys_only(flat.difference(terrain))) if cfg.RAISE_MM else np.empty((0, 3, 2))
+    raised = _edge(map_part, np.inf) if cfg.RAISE_MM else np.empty((0, 2, 2))
+    sea = _triangles(map_part.simplify(0.01 * mm))
 
     others, posts = _other_tiles(job.areas, idx, job.border_union, mm)
 
@@ -367,7 +373,8 @@ def read_tile(cfg, name):
                        on_print(others), on_print(posts), cfg.BASE_MM, float(rim_mm),
                        cfg.WALL_COLOR_DEPTH_MM, pixel_mm, float(heights.max()) if heights.size else 0.0, 1 / mm, cfg.COAST_STEP_MM, coast,
                        tiler.map_top(cfg) or 0.0,
-                       layers=np.array([la.key for la in cfg.PAINT if la.material >= OWN], dtype=str))      # heights straight: HEIGHT_CURVE is put on when drawing, like VERT_EXAG
+                       layers=np.array([la.key for la in cfg.PAINT if la.material >= OWN], dtype=str),
+                       raise_mm=float(cfg.RAISE_MM or 0), flat=on_print(around), raised=on_print(raised))      # heights straight: HEIGHT_CURVE is put on when drawing, like VERT_EXAG
 
 
 def _flat(shapes):

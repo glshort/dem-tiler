@@ -1,5 +1,7 @@
 """The side panel of the Graph tab: one node with what it does, its state, its settings (made from the node type's Setting list) and its inputs.
 It says what the user changes; the graph itself is changed by the tab."""
+from types import SimpleNamespace
+
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QCheckBox, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QVBoxLayout,
@@ -259,6 +261,14 @@ class NodePanel(DropPage):
                 self.form.addRow(label, field)
             column.addLayout(self.form)
             self._show_rows()
+            if kind.type == "print" and (sizer := graph.sizer()):   # a Frame Picker sets the print size; what is here stays in the file, unused
+                for key in ("size_mm", "axis"):
+                    self.form.setRowVisible(self.fields[key], False)
+                try:
+                    size = graph.kind(sizer).print_size(SimpleNamespace(**graph.settings(sizer)))
+                except TypeError:                                   # a text in the file
+                    size = None
+                self.form.insertRow(0, "Print size", QLabel((f"{size[0]:g} \u00d7 {size[1]:g} mm, " if size else "") + f"set by {graph.label(sizer)}"))
         if kind and (kind.inputs or kind.needs_frame):
             line = QFrame()
             line.setFrameShape(QFrame.Shape.HLine)
@@ -298,7 +308,7 @@ class NodePanel(DropPage):
             frames = graph.frames()
             title = QLabel(f"<span style='color:{colour_of('frame').name()}'>&#9632;</span> frame")
             title.setToolTip("Outline and scale; no noodle needed")
-            form.addRow(title, QLabel(f"{graph.label(frames[0])} (automatic)" if frames else "No Outer Border node"))
+            form.addRow(title, QLabel(f"{graph.label(frames[0])} (automatic)" if frames else "No Outer Border node (or Frame Picker)"))
         column.addLayout(form)
 
     def _order_of(self, graph, name, links, names):
@@ -404,6 +414,8 @@ class GroupPanel(QWidget):
 
 
 def shown(setting, value):
-    """Whether a setting with only = (key, value) shows while that key has this value; a value "!x": any but x."""
+    """Whether a setting with only = (key, value) shows while that key has this value; a value "!x": any but x; ">0": a number above 0."""
     key, wanted = setting.only
+    if wanted == ">0":
+        return isinstance(value, (int, float)) and value > 0
     return value != wanted[1:] if wanted.startswith("!") else value == wanted

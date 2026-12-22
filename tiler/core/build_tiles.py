@@ -443,7 +443,7 @@ def build_bullnose_cutters(cfg, job, tile_area, minx, miny):
                 cutters.append(c)
     skirt = polys_only(grown[0].difference(border_local).intersection(tile_area))
     if not skirt.is_empty:
-        top = cfg.SEA_Z + BULLNOSE_SKIRT_EPS_MM
+        top = cfg.BASE_MM + BULLNOSE_SKIRT_EPS_MM
         c = extrude_any_poly(cfg, skirt, minx, miny, height=cfg.CUT_TOP_MM - top, z_offset=top)
         if c is not None:
             cutters.append(c)
@@ -941,7 +941,7 @@ def read_dem_lattice(cfg, src, minx, miny, maxx, maxy):
 
 
 # ---------------------------------------------------------------- single mesh + writers
-# A tile is ONE closed mesh. There is no sea/land split: the sea surface is exactly flat at BASE_MM (z_avg is clamped to 0), so sea
+# A tile is ONE closed mesh. There is no sea/land split: the sea surface is exactly flat at SEA_Z (z_avg is clamped to 0), so sea
 # level is a layer boundary, and colour comes only from painting (see paint_tile):
 #   - everything unpainted prints in the object's default filament, BAMBU_SEA_FILAMENT (flat ocean, bullnose, back, lower walls)
 #   - every face above sea level is painted LAND_BASE_FILAMENT (stone), then vegetation, forest, water and ice on top
@@ -1699,8 +1699,11 @@ def save_mesh(path, V, F, inlay=None, paint=None):
     if inlay is not None:
         found["inlay_V"], found["inlay_F"] = np.asarray(inlay[0], dtype=np.float32), np.asarray(inlay[1], dtype=np.int32)
     if paint is not None:
-        table, index = np.unique(np.asarray(paint, dtype=str), return_inverse=True)
-        found["paint_table"], found["paint"] = table, index.astype(np.int32)
+        table = sorted(set(paint))                       # as text end to end: an array of strings gives each the room of the longest, tens of GB on a big flat tile
+        place = {text: k for k, text in enumerate(table)}
+        found["paint"] = np.fromiter((place[text] for text in paint), dtype=np.int32, count=len(paint))
+        found["paint_text"] = np.frombuffer("".join(table).encode("ascii"), dtype=np.uint8)
+        found["paint_ends"] = np.cumsum([0, *map(len, table)], dtype=np.int64)
     with open(path, "wb") as fh:
         np.savez_compressed(fh, **found)
 
@@ -1709,7 +1712,14 @@ def load_mesh(path):
     """(V float32, F int32, inlay (V, F) or None, paint strings or None) of save_mesh's file."""
     with np.load(path, allow_pickle=False) as z:
         inlay = (z["inlay_V"], z["inlay_F"]) if "inlay_V" in z else None
-        return z["V"], z["F"], inlay, z["paint_table"][z["paint"]].tolist() if "paint" in z else None
+        if "paint" not in z:
+            return z["V"], z["F"], inlay, None
+        if "paint_table" in z:                               # files from before 2026-12-21
+            table = z["paint_table"].tolist()
+        else:
+            text, ends = z["paint_text"].tobytes().decode("ascii"), z["paint_ends"].tolist()
+            table = [text[a:b] for a, b in zip(ends, ends[1:])]
+        return z["V"], z["F"], inlay, [table[k] for k in z["paint"].tolist()]
 
 
 def export_tile(cfg, mesh, out_base, inlay=None, paint=None):
@@ -2304,16 +2314,17 @@ def paint_tile(cfg, mesh, layers, unmapped=None, sea=None):
     base = np.where(stone, cfg.LAND_BASE_FILAMENT, 0).astype(np.int32)
     del zf
     eligible = [(g, la.filament, elig) for la, g in painted]
+    # The walls get their own colours below. Left out here: unmapped land ends at the coast, at tile edges and at a frame's rim, so its outline runs
+    # along them, and each was split 8 levels deep for nothing (minutes for a tile with much of such an edge)
+    walls = _wall_faces(P, F, stone, elig) if cfg.WALL_COLOR_DEPTH_MM > 0 else np.zeros(len(F), dtype=bool)
     if unmapped is not None:
-        eligible.append((unmapped, cfg.UNMAPPED_FILAMENT, stone))                      # every land face
+        eligible.append((unmapped, cfg.UNMAPPED_FILAMENT, stone & ~walls))             # every land face
     codes, n_trees, n_leaves = paint_trees(cfg, P, F, eligible, base)
     n_wall = 0
-    if cfg.WALL_COLOR_DEPTH_MM > 0:
-        walls = _wall_faces(P, F, stone, elig)
-        if walls.any():
-            wc, wt, wl = paint_walls(cfg, P, F, walls, elig, [(g, la.filament) for la, g in painted], (unmapped, cfg.UNMAPPED_FILAMENT), sea)
-            codes[walls] = wc
-            n_wall = int(walls.sum())
+    if walls.any():
+        wc, wt, wl = paint_walls(cfg, P, F, walls, elig, [(g, la.filament) for la, g in painted], (unmapped, cfg.UNMAPPED_FILAMENT), sea)
+        codes[walls] = wc
+        n_wall = int(walls.sum())
     note = (f" [paint: {n_sea_cut:+,} triangles from the sea-level cut, {len(F) - n0:+,} from outline cuts, "
             f"{int(stone.sum()):,} stone base, {int(sum(1 for c in codes if c)):,} painted, "
             f"{n_trees:,} subdivided ({n_leaves:,} leaves), {n_wall:,} wall faces coloured from the top]")
@@ -2426,9 +2437,9 @@ def _process_tile(cfg, job, idx):
                        f"{n_raised:,} raised to {cfg.MIN_LAND_ELEV_M:g} m")
     del z_land, land_ok
     n_flattened = int(((z_avg > 0) & (z_avg <= cfg.SEA_THRESHOLD_M)).sum())     # near-zero positive cells (noise) -> sea
-    z_avg = np.where(z_avg <= cfg.SEA_THRESHOLD_M, 0.0, z_avg).astype(np.float32)   # sea -> exactly flat at BASE_MM
+    z_avg = np.where(z_avg <= cfg.SEA_THRESHOLD_M, 0.0, z_avg).astype(np.float32)   # sea -> exactly flat at SEA_Z
     z_avg = bend(cfg, z_avg)                               # HEIGHT_CURVE: the same rule for every tile, so seams meet
-    z_mm = ((z_avg * 1000.0 / cfg.SCALE) * cfg.VERT_EXAG + cfg.BASE_MM).astype(np.float32)
+    z_mm = ((z_avg * 1000.0 / cfg.SCALE) * cfg.VERT_EXAG + cfg.SEA_Z).astype(np.float32)
     if cfg.COAST_STEP_MM > 0:
         z_mm = np.where(z_avg > 0, z_mm + cfg.COAST_STEP_MM, z_mm).astype(np.float32)
     del z_avg
@@ -2446,7 +2457,7 @@ def _process_tile(cfg, job, idx):
     del z_mm
     gc.collect()
 
-    prism = extrude_any_poly(cfg, tile_poly, minx, miny, height=100.0, z_offset=-10.0)
+    prism = extrude_any_poly(cfg, tile_poly, minx, miny, height=100.0 + (cfg.RAISE_MM or 0), z_offset=-10.0)
     if prism is None:
         return ("skip", tag, "could not build clip prism", [], [])
 
@@ -2488,11 +2499,17 @@ def _process_tile(cfg, job, idx):
         if not sea.is_empty:
             coast_cut = extrude_any_poly(cfg, sea, minx, miny, height=cfg.CUT_TOP_MM - cfg.SEA_Z, z_offset=cfg.SEA_Z)
 
+    rim_cut = None
+    if cfg.RAISE_MM:                                     # the map is raised, its rim is not
+        rim = polys_only(tile_area.difference(terrain_box(cfg)))
+        if not rim.is_empty:
+            rim_cut = extrude_any_poly(cfg, rim, minx, miny, height=cfg.CUT_TOP_MM - cfg.BASE_MM, z_offset=cfg.BASE_MM)
+
     at("Trimming mesh")
-    clean_tile, note = boolean_chain(verts, faces, prism, cutters, [c for c in (coast_cut,) if c is not None])
+    clean_tile, note = boolean_chain(verts, faces, prism, cutters, [c for c in (coast_cut, rim_cut) if c is not None])
     if note:
         warns.append(_bare(note))
-    del verts, faces, prism, cutters, coast_cut
+    del verts, faces, prism, cutters, coast_cut, rim_cut
     gc.collect()
 
     if len(clean_tile.faces) == 0:
@@ -2657,6 +2674,8 @@ def tile_signature(cfg):
         parts += ("from-lowest-land-v1",)
     if cfg.MARK_ID_ENABLED != cfg.MARK_ARROW_ENABLED:      # only one of the marks: both or neither keep their signature
         parts += ("one-mark-v1", cfg.MARK_ID_ENABLED)
+    if cfg.RIM_MM:                                         # only then: maps without a rim keep their signature
+        parts += ("rim-v1", cfg.RIM_MM, cfg.RAISE_MM)
     if cfg.HEIGHT_CURVE != 1:                              # only then: straight tiles keep their signature
         parts += ("height-curve-v1", cfg.HEIGHT_CURVE)
     if on := [p for p, path in IN_UNMAPPED.items() if getattr(cfg, f"{p}_IN_UNMAPPED") and getattr(cfg, path) and cfg.UNMAPPED_PATH]:
@@ -2981,6 +3000,14 @@ def _ready_folder(cfg, record):
                 remove_output(os.path.join(folder, leftover))
 
 
+def terrain_box(cfg):
+    """What the flat rim along the outermost border (RIM_MM, a frame's backer) leaves for the map; None without a rim."""
+    if not cfg.RIM_MM:
+        return None
+    (x0, y0, x1, y1), r = gpd.read_file(cfg.BORDER_PATH).to_crs(cfg.CRS).total_bounds, cfg.RIM_MM * cfg.MM_TO_M
+    return box(x0 + r, y0 + r, x1 - r, y1 - r)
+
+
 def _load_outline(cfg, job):
     """Outermost border, tile outline and what each tile may fill -> job. Returns the box around the grid that all layers are cut to."""
     with step(f"Loading outermost border ({os.path.basename(cfg.BORDER_PATH)})"):
@@ -3286,6 +3313,8 @@ def build(cfg, rebuild=False, tiles=None):
         info(f"All {len(wanted)} tiles up to date")
         return
     clip_box = _load_outline(cfg, job)
+    if (terrain := terrain_box(cfg)) is not None:         # no land and no paint on the rim
+        clip_box = clip_box.intersection(terrain)
 
     job.unmapped_by_tile = {}
     _unm = None
@@ -3346,6 +3375,7 @@ def build(cfg, rebuild=False, tiles=None):
                 r = la.min_width_mm / 2.0 * cfg.MM_TO_M
                 narrow = u.difference(u.buffer(-r).buffer(r))
                 u = polys_only(u.union(narrow.buffer(r)))
+                u = u if terrain is None else polys_only(u.intersection(terrain))
                 detail(f"  {la.name.lower()}: parts narrower than {la.min_width_mm:g} mm widened to it")
             shapely.prepare(u)
             out = {}

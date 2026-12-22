@@ -46,10 +46,11 @@ class Print(Node):
 
     def problems(self, ctx):
         s = ctx.s
-        if not s.size_mm:
+        sized = bool(ctx.graph and ctx.graph.sizer())      # the frame node sets the print size: the one here isn't used
+        if not s.size_mm and not sized:
             return ["no print size set yet"]
         try:
-            check_print_settings(s.size_mm, s.axis, s.nozzle_mm, s.cell_nozzle_ratio)
+            check_print_settings(1.0 if sized else s.size_mm, s.axis, s.nozzle_mm, s.cell_nozzle_ratio)
         except SystemExit as e:
             return [str(e).removeprefix("config: ")]
         layers = s.base_mm / LAYER_MM
@@ -89,7 +90,8 @@ class Print(Node):
             "bed_mm": list(template_bed_size(settings, bed["BED_W_MM"], bed["BED_D_MM"])), "tile_zone_mm": [bed["DUAL_W_MM"], bed["DUAL_D_MM"]],
             "tile_zone_from_left_mm": bed["DUAL_X_MM"] or None, "template": s.template or None, "prime_tower_mm": tower and list(tower),
             "rounded_edge": s.rounded_edge, "base_mm": s.base_mm})
-        info(f"Print Settings: {s.size_mm:g} mm along the {ALONG[s.axis]}; {s.nozzle_mm:g} mm nozzle; "
+        sizer = ctx.graph and ctx.graph.sizer()
+        info("Print Settings: " + (f"print size from {ctx.graph.label(sizer)}" if sizer else f"{s.size_mm:g} mm along the {ALONG[s.axis]}") + f"; {s.nozzle_mm:g} mm nozzle; "
              + (s.printer if slicer == "bambu" else f"other printer, bed {s.bed_w_mm:g} x {s.bed_d_mm:g} mm"))
 
 

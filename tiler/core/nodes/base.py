@@ -7,12 +7,13 @@ from types import SimpleNamespace
 from typing import NamedTuple
 
 import geopandas as gpd
+import shapely
 from rasterio.crs import CRS as RioCRS
 from tomlkit.items import Whitespace
 
 from tiler.core import prep_tools, print_sizes
 from tiler.core.common import cell_size_m, parse_crs, print_scale
-from tiler.core.prep_tools import parts_gdf, read_union, write_layers
+from tiler.core.prep_tools import parts_gdf, polys_only, read_union, write_layers
 
 # what can go through a noodle (node_editor_spec.md, section 2)
 TYPES = ("outline", "print", "frame", "mask", "heights", "dataset.heights", "dataset.cover", "dataset.water", "layer", "grid", "connectors", "holes", "sheet",
@@ -62,6 +63,8 @@ class Node:
     pages = False                  # its result is a text to read, not a map
     for_others = ()                # settings only the nodes after it read (a layer's filament): they don't put its own result out of date
     builds_tiles = False           # has a list of tiles to pick from (Build Tiles, the outputs): --tiles, the tile page
+    sizes_print = False            # makes the frame and sets the print size itself (Frame Picker): Print Settings' own then counts for nothing
+    suits = {}                     # {node type: {setting: value}}: what goes well with it, set in nodes left at their default when it is swapped in (Graph.swap)
     gone = ()                      # settings it no longer has: dropped when a graph is read
 
     @classmethod
@@ -143,6 +146,13 @@ class Node:
         """{name: value} of what else its result depends on, besides settings, inputs and frame."""
         return {}
 
+    def page(self, ctx, page):
+        """Of the node that makes the frame: put its own print size (size_mm, axis), rim (rim_mm) and raise_mm into the page of Print Settings."""
+
+    def has_sea(self, ctx, masks):
+        """Of the node that makes the frame: is there sea on the map? masks: the files with its land."""
+        return True
+
     def run(self, ctx):
         """Make the results. Returns what went wrong if they count all the same (some tiles failed, the others are fine); nothing otherwise."""
         raise NotImplementedError
@@ -174,6 +184,26 @@ class Frame:
         if self._shape is None:
             self._shape = read_union(str(self.path), self.crs)[0]
         return self._shape
+
+    @property
+    def rim_m(self):
+        """Width of the flat rim inside the border (a backer), on the ground; 0 = none."""
+        return getattr(self.page, "rim_mm", 0.0) * self.scale / 1000.0
+
+    @property
+    def terrain(self):
+        """Where there can be land: the border's shape, or what a rim leaves of it."""
+        if not self.rim_m:
+            return self.shape
+        x0, y0, x1, y1 = self.shape.bounds
+        return shapely.box(x0 + self.rim_m, y0 + self.rim_m, x1 - self.rim_m, y1 - self.rim_m)
+
+    def cut(self, polygons):
+        """Polygons cut to the terrain, if there is a rim; else as they are."""
+        if not self.rim_m:
+            return polygons
+        cut = (shapely.intersection(g, self.terrain) for g in polygons)
+        return [p for g in cut for p in shapely.get_parts(polys_only(g)) if not p.is_empty]
 
     @property
     def mask_cell(self):

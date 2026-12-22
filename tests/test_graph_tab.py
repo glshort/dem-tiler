@@ -236,7 +236,7 @@ def test_adding_and_removing(tab):
     at = QPointF(100, 330)
     assert not c.node_at(at)
     drag(c, socket(c, "region", "outline", True), at)                                  # into the empty: what fits, connected
-    assert [c.adding.list.item(k).text().strip() for k in range(c.adding.list.count())] == ["Map", "Outer Border", "Mapped Land Mask"]
+    assert [c.adding.list.item(k).text().strip() for k in range(c.adding.list.count())] == ["Map", "Outer Border", "Frame Picker", "Mapped Land Mask"]
     c.adding.search.setText("land")
     c.adding.search.returnPressed.emit()
     assert on_disk(tab).links("land_mask_2") == {"outline": ["region"]} and c.picked == ["land_mask_2"] and tab.panel.id == "land_mask_2"

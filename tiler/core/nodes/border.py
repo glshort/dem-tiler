@@ -182,6 +182,9 @@ class Border(Node):
         page = ctx.json("print")
         return {k: page[k] for k in ("size_mm", "axis", "nozzle_mm", "cell_nozzle_ratio")}
 
+    def has_sea(self, ctx, masks):
+        return bool(ctx.s.margin_mm or ctx.s.sea_mm)
+
     def run(self, ctx):
         outline, crs = Outline.load(ctx)
         ctx.crs = parse_crs(crs)

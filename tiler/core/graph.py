@@ -62,7 +62,7 @@ class Graph:
             raise GraphError(f"{FILE} can't be read: {e}")
         if self.doc.get("format") != FORMAT:
             raise GraphError(f"{FILE} has format {self.doc.get('format')}, this version reads format {FORMAT}")
-        for part in ("nodes", "view", "groups"):
+        for part in ("nodes", "view", "groups", "swapped"):
             if not isinstance(self.doc.get(part, {}), dict):
                 raise GraphError(f"{FILE}: {part} has to be a table")
         for group_id, group in self.doc.get("groups", {}).items():
@@ -325,6 +325,16 @@ class Graph:
         """The nodes that make a frame; a graph needs exactly one."""
         return [i for i in self.ids if not self.muted(i) and (k := self.kind(i)) and any(o.type == "frame" for o in k.outputs)]
 
+    def sizer(self):
+        """The node that makes the frame, if it also sets the print size (Frame Picker); else None."""
+        return next((i for i in self.frames()[:1] if self.kind(i).sizes_print), None)
+
+    def _second_frame(self, kind):
+        there = self.frames()[0]
+        if self.kind(there).type == kind.type:
+            return f"a graph can have only one {kind.label} node, and there is {there} already"
+        return f"{self.label(there)} sets the map's outline already: replace it instead (its menu: Replace with {kind.label})"
+
     def tiles_node(self):
         """The node that builds the map's tiles, None without one; the first of several."""
         return next((i for i in self.ids if not self.muted(i) and (k := self.kind(i)) and any(o.type == "tiles" for o in k.outputs)), None)
@@ -396,9 +406,9 @@ class Graph:
         wrong_value = any(out)
         out += self._input_problems(node_id, raw, kind)
         if kind.needs_frame and not self.frames():
-            out.append("there is no Outer Border node, which sets the map's outline and scale")
+            out.append("there is no Outer Border node (or Frame Picker), which sets the map's outline and scale")
         if node_id in self.frames()[1:]:
-            out.append(f"a graph can have only one {kind.label} node, and there is {self.frames()[0]} already")
+            out.append(self._second_frame(kind))
         if node_id in self.before(node_id):
             out.append("it is part of a loop: its result would depend on itself")
         if not wrong_value:
@@ -476,7 +486,9 @@ class Graph:
         node_id = self.frames()[0]
         ctx = self.ctx(node_id)
         out = next(o for o in self.kind(node_id).outputs if o.type == "frame")
-        return Frame(ctx.out(out.file), ctx.json("outline")["crs"], SimpleNamespace(**ctx.json("print")))
+        page = SimpleNamespace(**ctx.json("print"), rim_mm=0.0, raise_mm=0.0)
+        self.kind(node_id).page(ctx, page)
+        return Frame(ctx.out(out.file), ctx.json("outline")["crs"], page)
 
     def crs(self):
         """The map's projection as text, from what a Region node made; None before that."""
@@ -508,7 +520,7 @@ class Graph:
             raise GraphError(f"unknown node type: {kind!r}")
         cls, taken = REGISTRY[kind], {i.lower() for i in (*self.ids, *self.groups)}
         if any(o.type == "frame" for o in cls.outputs) and self.frames():
-            raise GraphError(f"a graph can have only one {cls.label} node, and there is {self.frames()[0]} already")
+            raise GraphError(self._second_frame(cls))
         if node_id is None:
             node_id = next(i for n in range(1, len(taken) + 2) if (i := kind if n == 1 else f"{kind}_{n}") not in taken)
         elif bad := id_problem(node_id):
@@ -537,6 +549,8 @@ class Graph:
                 if other != node_id and left != links:
                     self._write_links(other, name, left)
         del self.doc["nodes"][node_id]
+        if node_id in self.doc.get("swapped", {}):
+            del self.doc["swapped"][node_id]
         if node_id in self.doc.get("view", {}):
             del self.doc["view"][node_id]
 
@@ -599,6 +613,52 @@ class Graph:
             node[key] = value
         else:
             insert_key(node, key, value)
+
+    def swaps(self, node_id):
+        """The node types this one can be replaced with (swap)."""
+        old = self.kind(node_id)
+
+        def frames(k):
+            return any(o.type == "frame" for o in k.outputs)
+        same = lambda k: [(i.name, i.type) for i in k.inputs]
+        return [k for k in REGISTRY.values() if k.type != old.type and frames(k) and same(k) == same(old)] if old and frames(old) else []
+
+    def swap(self, node_id, kind):
+        """The node that makes the frame becomes one of another type: same id, inputs and name. Its settings are kept ([swapped]) and come back when it is
+        swapped back; so do those of other nodes set to suit the new type (Node.suits)."""
+        self._must_be(node_id)
+        old, new, node = self.kind(node_id), REGISTRY.get(kind), self.doc["nodes"][node_id]
+        if new not in self.swaps(node_id):
+            raise GraphError(f"{node_id} can't be replaced with {new.label if new else kind}")
+        kept = self.doc.get("swapped", {}).get(node_id, {})
+        kept = kept.unwrap() if hasattr(kept, "unwrap") else dict(kept)
+        for other in kept.pop("suited", []):                       # as they were before the old type came
+            if other in self.ids and (k := self.kind(other)):
+                for key, value in old.suits.get(k.type, {}).items():
+                    if self.settings(other).get(key) == value:
+                        self.set(other, key, next(s.default for s in k.settings if s.key == key))
+        kept[old.type] = {k: v for k, v in self.raw(node_id).items() if k not in OWN_KEYS}
+        for key in kept[old.type]:
+            node.pop(key)
+        node["type"] = kind
+        for key, value in kept.pop(kind, {}).items():
+            insert_key(node, key, value)
+        suited = []
+        for other in self.ids:
+            k = self.kind(other)
+            for key, value in new.suits.get(k.type, {}).items() if k else ():
+                if key not in self.raw(other):
+                    self.set(other, key, value)
+                    suited.append(other)
+        if suited:
+            kept["suited"] = suited
+        if "swapped" not in self.doc:
+            self.doc["swapped"] = tomlkit.table(is_super_table=True)
+        table = tomlkit.table()
+        for key, value in sorted(kept.items(), key=lambda kv: isinstance(kv[1], dict)):
+            if value:
+                table[key] = value
+        self.doc["swapped"][node_id] = table
 
     def move(self, node_id, x, y):
         """A node's box, or a collapsed group's."""

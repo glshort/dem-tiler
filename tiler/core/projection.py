@@ -42,6 +42,12 @@ def suggest(bounds):
             f"+datum=WGS84 +units=m +no_defs")
 
 
+def centred(lat, lon):
+    """One centred on a point, as a CRS setting: north is straight up there and to its north and south, and little is stretched around it. Lambert
+    azimuthal equal-area: the same recipe anywhere (poles, equator) and for a map of any size."""
+    return f"+proj=laea +lat_0={lat:.4f} +lon_0={lon:.4f} +datum=WGS84 +units=m +no_defs"
+
+
 def for_file(path, layer=None):
     """suggest() for the features of a vector file."""
     return suggest(lonlat_bounds(gpd.read_file(path, layer=layer)))

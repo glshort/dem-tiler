@@ -81,3 +81,17 @@ def test_a_depth_leaves_the_placement_alone(tmp_path):
     assert (4.0, 0.2) in {(round(z, 6), round(h, 6)) for z, h in layers} and (4.0, 0.08) in {(round(z, 6), round(h, 6)) for z, h in layers}
     tile = tile_preview.read_tile(cfg, "3")
     assert tile.base_mm == 4 and V[:, 2].max() - cfg.SEA_Z == pytest.approx(tile.highest_mm(cfg.VERT_EXAG), abs=0.05)
+
+
+def test_mesh_files(tmp_path):
+    """Written and read back; also as they were before the paint's strings were stored end to end."""
+    V, F = np.eye(3, dtype=np.float32), np.array([[0, 1, 2]] * 5)
+    paint, inlay = ["", "8", "4" * 5000, "8", "1C"], (V + 1, F[:1])
+    build_tiles.save_mesh(tmp_path / "new.npz", V, F, inlay, paint)
+    table = sorted(set(paint))
+    np.savez_compressed(tmp_path / "old.npz", V=V, F=F, inlay_V=inlay[0], inlay_F=inlay[1], paint=[table.index(t) for t in paint], paint_table=np.array(table))
+    for name in ("new", "old"):
+        v, f, (iv, if_), found = build_tiles.load_mesh(tmp_path / f"{name}.npz")
+        assert found == paint and all(np.array_equal(a, b) for a, b in ((v, V), (f, F), (iv, inlay[0]), (if_, inlay[1])))
+    build_tiles.save_mesh(tmp_path / "plain.npz", V, F)
+    assert build_tiles.load_mesh(tmp_path / "plain.npz")[2:] == (None, None)

@@ -40,7 +40,7 @@ OPTIONAL_KEYS = (                  # may be omitted in the file -> None (or the 
     "SURFACE_WATER_MIN_WIDTH_MM", "BULLNOSE_ENABLED", "UNMAPPED_PATH", "UNMAPPED_FILAMENT", "SURFACE_ICE_FILAMENT",
     "ALL_VEG_PATH", "ALL_VEG_FILAMENT", "FOREST_PATH", "FOREST_FILAMENT", "CROPS_PATH", "CROPS_FILAMENT", "WALL_COLOR_DEPTH_MM",
     "TARGET_PRINTER", "DUAL_X_MM", "OVERHANG_PATH", "BOWTIES_PATH", "HEIGHTS_FROM_LOWEST_LAND", "HEIGHT_CURVE",
-    "MARKS_ENABLED", "MARK_ID_ENABLED", "MARK_ARROW_ENABLED", "SLICER", "PRUSA_CONFIG", "PART_FOLDER", *UNUSED_KEYS, *(f"{p}_IN_UNMAPPED" for p in ("ALL_VEG", "CROPS", "FOREST", "WATER", "ICE")),
+    "MARKS_ENABLED", "MARK_ID_ENABLED", "MARK_ARROW_ENABLED", "SLICER", "PRUSA_CONFIG", "PART_FOLDER", "RIM_MM", "RAISE_MM", *UNUSED_KEYS, *(f"{p}_IN_UNMAPPED" for p in ("ALL_VEG", "CROPS", "FOREST", "WATER", "ICE")),
 )
 SLICERS = {"bambu": "Bambu Studio", "prusa": "PrusaSlicer"}       # SLICER; omitted = bambu
 IN_UNMAPPED = {"ALL_VEG": "ALL_VEG_PATH", "CROPS": "CROPS_PATH", "FOREST": "FOREST_PATH", "WATER": "SURFACE_WATER_PATH", "ICE": "SURFACE_ICE_PATH"}  # <p>_IN_UNMAPPED: the layer of that path is drawn on unmapped land too
@@ -110,7 +110,7 @@ def template_printer(path):
 class Config:
     """Read-only settings. Besides the keys of the TOML file it has these derived values:
     CONFIG_PATH; SCALE_FROM_SIZE (SCALE was worked out from PRINT_SIZE_MM); MM_TO_M (model mm -> projected metres);
-    TARGET_CELL_M (mesh cell the print size and nozzle call for); SEA_Z (model height of sea level);
+    TARGET_CELL_M (mesh cell the print size and nozzle call for); SEA_Z (model height of sea level: BASE_MM, and RAISE_MM if set);
     BELOW_SEA_LAYER_PROFILE [(z, layer height), ...]; GLACIER_FILAMENT; PAINT (PaintLayers, in order; the unmapped colour goes over them);
     PAINT_ORDERED (that order was picked: a graph); PAINT_SLOTS (filament slots painting may use);
     IGNORED_KEYS (UNUSED_KEYS found in the file)."""
@@ -289,7 +289,7 @@ def make_config(v, path):
     if v["SCALE_FROM_SIZE"]:
         if not v["BORDER_PATH"] or not Path(v["BORDER_PATH"]).is_file():
             raise SystemExit(f"There is no outermost border yet, and the scale depends on it (BORDER_PATH: {v['BORDER_PATH'] or 'not set'}). "
-                             f"Run the node Outer Border first.")
+                             f"Run the node Outer Border (or Frame Picker) first.")
         v["SCALE"] = print_scale(v["BORDER_PATH"], v["CRS"], v["PRINT_SIZE_MM"], v["PRINT_SIZE_AXIS"])
     elif not v["SCALE"] > 0:
         raise SystemExit("config: SCALE must be > 0 (or omit it to work it out from PRINT_SIZE_MM)")
@@ -305,8 +305,10 @@ def make_config(v, path):
 
     v["TARGET_CELL_M"] = cell_size_m(v["SCALE"], v["NOZZLE_MM"], v["CELL_NOZZLE_RATIO"])
     v["MM_TO_M"] = v["SCALE"] / 1000.0
-    v["SEA_Z"] = v["BASE_MM"]
-    v["BELOW_SEA_LAYER_PROFILE"] = [(0.0, v["OCEAN_LAYER_MM"]), (v["BASE_MM"], v["OCEAN_LAYER_MM"])]
+    v["SEA_Z"] = v["BASE_MM"] + (v["RAISE_MM"] or 0)                # RAISE_MM: the whole map, sea included, above its flat rim (RIM_MM), which stays at BASE_MM
+    v["BELOW_SEA_LAYER_PROFILE"] = [(0.0, v["OCEAN_LAYER_MM"]), (v["SEA_Z"], v["OCEAN_LAYER_MM"])]
+    if v["RAISE_MM"]:
+        v["CUT_TOP_MM"] += v["RAISE_MM"]
     v["GLACIER_FILAMENT"] = v["SURFACE_ICE_FILAMENT"]
     v["PAINT_ORDERED"] = "PAINT" in v
     if not v["PAINT_ORDERED"]:

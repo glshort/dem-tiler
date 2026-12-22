@@ -136,10 +136,13 @@ class UnmappedLand(Node):
     def run(self, ctx):
         s, files = ctx.s, self.sources(ctx)
         info(f"Unmapped land from {file_names(files)}")
-        where, hint = s.where or None, "Own source and Filter, and the border's Coast margin"
+        picked = bool(ctx.graph and ctx.graph.sizer())     # a box, not a border around the land
+        where, hint = s.where or None, "Own source and Filter, and " + ("the box of the Frame Picker" if picked else "the border's Coast margin")
         if not as_list(s.source):
-            where, hint = [w for _, w, _ in self.around(ctx)], "the border's Coast margin (0 = the map ends at its own land)"
+            where, hint = [w for _, w, _ in self.around(ctx)], ("the box of the Frame Picker (within the region there is none)" if picked
+                                                                  else "the border's Coast margin (0 = the map ends at its own land)")
         made = make(ctx.C, files, s.layer or None, where, ctx.inputs["mapped_land"], ctx.frame.shape, s, hint)
+        made.final = ctx.frame.cut(made.final)
         ctx.write_polygons("unmapped_land.gpkg", made.final)
         ctx.write_debug("unmapped_land_debug.gpkg", debug_layers(made, ctx.crs))
         tell(made, s)

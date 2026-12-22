@@ -153,7 +153,12 @@ def mesh(tile):
         h = np.sqrt(np.maximum(2 * radius * in_from_edge - in_from_edge ** 2, 0))
         return h, h / radius
 
-    out = [_corners(tile.sea[:, :, 0], tile.sea[:, :, 1], base).reshape(-1, NUMBERS)]
+    sea = base + tile.raise_mm
+    out = [_corners(tile.sea[:, :, 0], tile.sea[:, :, 1], sea).reshape(-1, NUMBERS)]
+    if tile.raise_mm:                                               # the rim, and the raised part's edge: the base's colour
+        (ax, ay), (bx, by), n = tile.raised[:, 0].T, tile.raised[:, 1].T, _outward(tile.raised)
+        out.append(_corners(tile.flat[:, :, 0], tile.flat[:, :, 1], base).reshape(-1, NUMBERS))
+        out.append(_quads(*(_corners(x, y, z, 0, n) for x, y, z in ((ax, ay, base), (bx, by, base), (bx, by, sea), (ax, ay, sea)))))
     if len(tile.sides):
         (ax, ay, a), (bx, by, b) = tile.sides[:, 0].T, tile.sides[:, 1].T
         n, (ha, _), (hb, _) = _outward(tile.sides), arc(a), arc(b)
@@ -182,8 +187,8 @@ def mesh(tile):
         down, da, db = step, a, b                                   # how far below the top the foot is: stone where more than wall_colour_mm
         if tile.wall_colour_mm > 0:                                 # coast walls: the colour runs all the way down to the sea
             down, da, db = (np.where(tile.coast, 0.0, v) for v in (step, a, b))
-        out.append(_quads(_corners(ax, ay, base, 0, n, down, da, m), _corners(bx, by, base, 0, n, down, db, m),
-                          _corners(bx, by, base + step, b, n, 0, 0, m), _corners(ax, ay, base + step, a, n, 0, 0, m)))
+        out.append(_quads(_corners(ax, ay, sea, 0, n, down, da, m), _corners(bx, by, sea, 0, n, down, db, m),
+                          _corners(bx, by, sea + step, b, n, 0, 0, m), _corners(ax, ay, sea + step, a, n, 0, 0, m)))
     return np.concatenate(out)
 
 
@@ -327,7 +332,7 @@ class SolidView(QWidget):
             return self.tile.base_mm
         if isinstance(self.tile, KeysPicture):
             return max(self.tile.high_mm if self.tile.tile_keys else 0, self.rise if self.tile.layout_keys else 0)
-        return self.tile.base_mm + self.tile.step_mm + max(self.tile.highest_m, 0) * self.rise
+        return self.tile.base_mm + self.tile.raise_mm + self.tile.step_mm + max(self.tile.highest_m, 0) * self.rise
 
     def _low(self):
         return -self.rise if isinstance(self.tile, LayoutPicture) else 0.0
@@ -354,7 +359,7 @@ class SolidView(QWidget):
     def _plane(self):
         if self.up < 0:
             return self._low()
-        return 0.0 if isinstance(self.tile, PLAIN) else self.tile.base_mm
+        return 0.0 if isinstance(self.tile, PLAIN) else self.tile.base_mm + self.tile.raise_mm
 
     def _matrix(self):
         _right, up, near = self._axes()
@@ -419,7 +424,7 @@ class SolidView(QWidget):
             p.bind()
             p.setUniformValue(p.uniformLocation("view"), view)
             p.setUniformValue(p.uniformLocation("eye"), eye)
-            for name, value in (("sea", t.base_mm), ("rise", self.rise), ("lift", t.step_mm)):
+            for name, value in (("sea", t.base_mm + t.raise_mm), ("rise", self.rise), ("lift", t.step_mm)):
                 p.setUniformValue1f(p.uniformLocation(name), value)
             p.setUniformValue(p.uniformLocation("lattice"), *(float(v) for v in t.lattice))
             p.setUniformValue(p.uniformLocation("size"), *(float(v) for v in t.size_mm))

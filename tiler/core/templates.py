@@ -171,6 +171,7 @@ def save_template(graph, folder, name, about="", group=None, replace=False):
             for key in [k for k in doc.get(part, {}) if k not in wanted]:
                 del doc[part][key]
         doc["groups"][group]["open"] = False
+        doc.pop("swapped", None)
     info = tomlkit.table()
     info.update({"name": name, "about": about.strip(), "kind": "group" if group else "project", "saved": date.today().isoformat()})
     doc["template"] = info

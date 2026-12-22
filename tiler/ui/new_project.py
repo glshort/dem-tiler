@@ -2,6 +2,7 @@
 states / provinces, counties / districts), with its source data and settings filled in by the place's recipe (tiler/ui/regions.py). Places without a
 recipe are greyed out. Parts of a place are made when it is first opened (or found by a search): the tree has about 50,000 places."""
 from pathlib import Path
+from types import SimpleNamespace
 
 from PySide6.QtCore import QEvent, QFile, Qt
 from PySide6.QtGui import QPalette
@@ -111,6 +112,7 @@ class NewProjectDialog(QDialog):
         self._open_default()
 
         self.size = QDoubleSpinBox(minimum=10, maximum=100_000, decimals=0, value=300, singleStep=50, suffix=" mm")
+        self._own_size = None                                       # of the picked template's frame (Frame Picker), which then sets the print size
         self.size.setToolTip("Longer side of the print. Changeable later: Print Settings node")
         self.edge = QComboBox()
         self.edge.addItems(["State line", "State + surroundings"])
@@ -250,7 +252,9 @@ class NewProjectDialog(QDialog):
         if 0 <= row < len(self._templates) and self.kind.currentIndex() == MINE:     # its print size
             t = self._templates[row]
             try:
-                size = Graph.load(t.folder).settings("print")["size_mm"]
+                g = Graph.load(t.folder)
+                self._own_size = g.kind(sizer).print_size(SimpleNamespace(**g.settings(sizer))) if (sizer := g.sizer()) else None
+                size = max(self._own_size) if self._own_size else g.settings("print")["size_mm"]
             except (GraphError, KeyError, TypeError):
                 size = None
             if size:
@@ -413,6 +417,7 @@ class NewProjectDialog(QDialog):
             self.name.blockSignals(False)
 
     def _update(self):
+        self.size.setEnabled(not (self.template and self._own_size))        # a template with a Frame Picker: the frame says
         kind, states, sea, around, country = self.kind.currentIndex(), self.states, self.sea_mm, self.around, self.country
         self.sea.setEnabled(self._coastal() and not around)
         self.places_part.setVisible(kind == REGION)

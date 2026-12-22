@@ -16,6 +16,7 @@ from tiler.core.take_in import take_in
 from tiler.core.templates import insert_group, own_templates, save_template, templates_in
 from tiler.ui.by_hand import DownloadsWatch
 from tiler.ui.canvas import PACE, TEMPLATE, Canvas, fitting
+from tiler.ui.frame_page import FramePage
 from tiler.ui.node_map import NodeMap, Picture
 from tiler.ui.node_panel import GroupPanel, NodePanel
 from tiler.ui.open_file import open_file
@@ -69,7 +70,11 @@ class GraphTab(QWidget):
         self.tiles = TilesPage(window, lambda: not self.running)
         self.tiles.build.connect(lambda node, tags, again: self.run(node, tiles=tags, again=again))
         self.below = QStackedWidget()                               # what the picked node made: on a map, tile by tile, or as text
-        for page in (self.map, self.tiles, self.text):
+        self.frame = FramePage()
+        self.frame.apply_.connect(self._apply)
+        self.frame.run.connect(self.run)
+        self.frame.recentre.connect(self._recentre)
+        for page in (self.map, self.tiles, self.text, self.frame):
             self.below.addWidget(page)
         self.buttons, bar = {}, QHBoxLayout()
         for name, text, tip, action, gap in (
@@ -321,6 +326,26 @@ class GraphTab(QWidget):
         if self._outputs(node) != before:                           # a File node of another kind: other buttons. Not now: it is that panel's field that calls
             QTimer.singleShot(0, self._show_panel)
 
+    def _apply(self, node, values):
+        """Several settings of a node, one step for Undo."""
+        def act(g):
+            for key, value in values.items():
+                g.set(node, key, value)
+        self.change(act)
+
+    def _recentre(self, values, region):
+        """Settings of several nodes, one step for Undo; then the region runs again, so the map shows it."""
+        def act(g):
+            for node, found in values.items():
+                for key, value in found.items():
+                    g.set(node, key, value)
+        if self.change(act):
+            self.run(region)
+
+    def swap(self, node, kind):
+        """The node that makes the frame replaced with one of the other type."""
+        self.change(lambda g: g.swap(node, kind))
+
     def _outputs(self, node):
         kind = self.graph.kind(node)
         return [o.file for o in kind.outputs] if kind else []
@@ -348,6 +373,8 @@ class GraphTab(QWidget):
             run = menu.addAction("Rerun" if state == "current" else "Run to here", self.run_picked)
             run.setEnabled(not self.running and state not in ("problem", "off"))
             menu.addAction("Stop", lambda: self.stop_node(node)).setEnabled(state in ("running", "queued"))
+            for kind in g.swaps(node):
+                menu.addAction(f"Replace with {kind.label}", lambda kind=kind.type: self.swap(node, kind))
             menu.addSeparator()
         nodes = [i for i in ids if i in g.ids]
         group = menu.addAction("Group", lambda: self.group(nodes))
@@ -512,7 +539,10 @@ class GraphTab(QWidget):
     def _show_map(self):
         kind = self.graph.kind(self.picked) if self.graph and self.picked in self.graph.ids else None
         tiles, page = self._builds(self.picked), bool(kind and kind.pages)
-        self.below.setCurrentWidget(self.tiles if tiles else self.text if page else self.map)
+        frame = bool(kind and kind.sizes_print)
+        self.below.setCurrentWidget(self.tiles if tiles else self.text if page else self.frame if frame else self.map)
+        if frame:
+            self.frame.show_node(self.graph, self.picked, self.running or self._todo is not None)
         if tiles:
             self.tiles.show_node(self.graph, self.picked, self.running or self._todo is not None)
         if page:

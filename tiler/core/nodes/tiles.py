@@ -80,7 +80,7 @@ class BuildTiles(Node):
         layers, colours = paint.load(ctx.inputs["paint"], ctx.project)
         holes = {x.key: x.default for x in MountingHoles.settings}
         sheets = template_file("TEMPLATES_BAMBU_TEMPLATE_3MF", "none" if page.template == "none" else "", ctx.project, page.printer, page.slicer)
-        v = {**defaults(), **printer_settings(ctx.project, page), "BASE_MM": base,
+        v = {**defaults(), **printer_settings(ctx.project, page), "BASE_MM": base, "RIM_MM": page.rim_mm or None, "RAISE_MM": page.raise_mm or None,
              "DEM_PATH": ctx.inputs["heights"], "LAND_MASK_PATH": ctx.inputs["mapped_land"], "UNMAPPED_PATH": colours.unmapped_path, "GRID_PATH": ctx.inputs["grid"],
              "BORDER_PATH": str(ctx.frame.path), "BOWTIES_PATH": ctx.inputs.get("connectors"), "MOUNT_POINTS_PATH": ctx.inputs.get("holes"),
              "OVERHANG_PATH": ctx.inputs.get("sheet"), "OUTPUT_FOLDER": str(self.folder(ctx)),
@@ -109,7 +109,7 @@ class BuildTiles(Node):
     def params(self, ctx):
         """Plate and slicer aren't counted: an output with another printer doesn't put the meshes out of date (their files' records tell)."""
         cfg = self.config(ctx)
-        return {"config": {k: v for k, v in vars(cfg).items() if k not in NOT_COUNTED | PLATE_KEYS}}
+        return {"config": {k: v for k, v in vars(cfg).items() if k not in NOT_COUNTED | PLATE_KEYS and (v or k not in ("RIM_MM", "RAISE_MM"))}}
 
     # ---------------------------------------------------------------- its tiles
     def tiles(self, ctx):

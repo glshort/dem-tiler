@@ -53,6 +53,15 @@ def _slots(picture):
             *((i, colour(la.filament, LAYERS.get(g.raw(la.origin)["type"], LOOKS["mask"])[0])) for i, la in layers))
 
 
+def _frame_size(picture):
+    """(width, height) of the print a Frame Picker sets; None: Print Settings says."""
+    g = picture.ctx.graph
+    try:
+        return g.kind(sizer).print_size(g.ctx(sizer).s) or (0, 0) if (sizer := g.sizer()) else None
+    except TypeError:                                               # a text in the file
+        return 0, 0
+
+
 def _painted(picture, path, crs):
     """Unmapped land, then the layers in their order. Those that aren't drawn on unmapped land end at it, so it can go first."""
     found, colours = json.loads(path.read_text(encoding="utf-8")), dict(_slots(picture))
@@ -90,7 +99,7 @@ def read(picture, crs):
             if p.exists():
                 shutil.copyfile(p, Path(tmp) / p.name)
         if kind == PLATE:
-            page = json.loads(path.read_text(encoding="utf-8"))
+            page = json.loads(path.read_text(encoding="utf-8")) | {"print_mm": _frame_size(picture)}
             return [(PLATE, page)], _legend(page)
         if kind == "paint":
             return _painted(picture, path, crs)
@@ -196,6 +205,8 @@ class NodeMap(QWidget):
         """What else a picture depends on. A list of files: how many of them have come; tiles: the border and the plate they are checked with."""
         if p.kind == "paint":
             return _slots(p)
+        if p.kind == PLATE:
+            return _frame_size(p)
         if p.kind not in ("tiles", "grid", "holes", "connectors"):
             return None
         try:
@@ -281,9 +292,10 @@ class NodeMap(QWidget):
         out = [rect(0, 0, w, d, "#e3e6ea", "#6a7078"), rect(left, (d - td) / 2, tw, td, "#cfe6d3", "#2e9e4f")]
         if tower := page["prime_tower_mm"]:
             out.append(rect(w - tower[0], 0, tower[0], tower[1], "#e9d9c4", "#c98a5e"))
-        long = {"long": (size, size), "width": (size, d), "height": (w, size)}[page["axis"]]
-        out.append(rect(0, 0, *long, "", "#1463b8", True))
-        out.append(text(0, -0.0, f" {_number(size)} mm print"))
+        long = page.get("print_mm") or {"long": (size, size), "width": (size, d), "height": (w, size)}[page["axis"]]
+        if long[0] and long[1]:
+            out.append(rect(0, 0, *long, "", "#1463b8", True))
+            out.append(text(0, -0.0, f" {' \u00d7 '.join(map(_number, page['print_mm'])) if page.get('print_mm') else _number(size)} mm print"))
         return out
 
     def _set_extent(self):

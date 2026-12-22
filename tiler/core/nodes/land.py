@@ -70,6 +70,7 @@ class LandMask(Node):
         outline, _ = Outline.load(ctx)
         info(f"Land mask from {outline.name}")
         made = make(ctx.C, outline, ctx.frame.shape, ctx.frame.mask_cell, ctx.s)
+        made.kept = ctx.frame.cut(made.kept)               # exactly, with a rim: that stays flat
         ctx.write_polygons("land_mask.gpkg", made.kept)
         ctx.write_debug("land_mask_debug.gpkg", debug_layers(made, ctx.crs))
         tell(made, ctx.s, "land_mask_debug.gpkg")

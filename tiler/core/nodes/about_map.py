@@ -57,7 +57,7 @@ class Info(Node):
     def run(self, ctx):
         g = ctx.graph
         node = g.tiles_node()
-        tiles, border = g.ctx(node), g.settings(g.frames()[0])
+        tiles, border = g.ctx(node), g.frames()[0]
         cfg, frame, page = g.kind(node).config(tiles), tiles.frame, tiles.frame.page
         uses = self._uses(ctx)
         plan_of = lambda purposes: next((read_plan(p) for u, p, _ in uses if u in purposes and p), None)
@@ -74,7 +74,7 @@ class Info(Node):
             name, made_from = self._region(ctx)
             C = {"_PROJECT": ctx.project, "REGION": name, "REGION_TEMPLATE": made_from, "PROJECTION_LABEL": crs_label(frame.crs), "DEM_RES_M": frame.cell_m,
                  "NOZZLE_MM": page.nozzle_mm, "BUILD": {"TARGET_PRINTER": page.printer}, "DEM_FROM_PLAN": bool(dem),
-                 "HAS_SEA": bool(border["margin_mm"] or border["sea_mm"])}
+                 "HAS_SEA": g.kind(border).has_sea(g.ctx(border), [p for p in (cfg.LAND_MASK_PATH, cfg.UNMAPPED_PATH) if p])}
             found = about.facts(C, cfg, len(gpd.read_file(tiles.inputs["grid"])), heights, template, dem, cover,
                                 size_mm=tuple(v * 1000.0 / frame.scale for v in ground), ground_m=ground, credits=credits)
         out = ctx.out("info.md")
