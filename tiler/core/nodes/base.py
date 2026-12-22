@@ -66,6 +66,7 @@ class Node:
     sizes_print = False            # makes the frame and sets the print size itself (Frame Picker): Print Settings' own then counts for nothing
     suits = {}                     # {node type: {setting: value}}: what goes well with it, set in nodes left at their default when it is swapped in (Graph.swap)
     gone = ()                      # settings it no longer has: dropped when a graph is read
+    notes = ()                     # keys the program keeps with its settings in graph.toml, which are none themselves
 
     @classmethod
     def upgrade(cls, node):
@@ -76,6 +77,9 @@ class Node:
     @classmethod
     def upgrade_links(cls, node, nodes):
         """The same for settings that moved to other nodes: called after upgrade() of all. nodes: {id: node}, as in the file."""
+
+    def before_set(self, graph, node_id, key, value):
+        """Called before a setting is changed (Graph.set): to keep its notes right."""
 
     @property
     def may_drop(self):

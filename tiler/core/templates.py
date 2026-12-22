@@ -275,7 +275,9 @@ def insert_group(graph, template, at):
         raw, place = source.raw(node_id), source.position(node_id)
         graph.add(raw["type"], new[node_id], at=(at[0] + place[0] - x0, at[1] + place[1] - y0) if place else None)
         for key, value in raw.items():
-            if key not in ("type", "inputs"):
+            if source.kind(node_id) and key in source.kind(node_id).notes:
+                graph.note(new[node_id], key, value)
+            elif key not in ("type", "inputs"):
                 try:
                     graph.set(new[node_id], key, value)
                 except GraphError:                          # a setting this version doesn't have

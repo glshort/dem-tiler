@@ -61,6 +61,36 @@ class NumbersField(QWidget):
             self.changed.emit([int(n) if n == int(n) else n for n in numbers])
 
 
+class ClassesField(NumbersField):
+    """Land cover classes: what is there counts, nothing else. Blank with a hint only until the data's provider is known."""
+    reset = Signal()
+
+    def __init__(self, value):
+        super().__init__(value)
+        self.hint = "Set once Land Cover Data has run"
+        self.edit.setPlaceholderText(self.hint if value is None else "None: nothing counts")
+        self.defaults = QPushButton("Defaults")
+        self.defaults.setToolTip("The data provider's classes for this layer")
+        self.defaults.clicked.connect(self._reset)
+        line = QHBoxLayout()
+        self.layout().removeWidget(self.edit)
+        line.addWidget(self.edit, 1)
+        line.addWidget(self.defaults)
+        self.layout().insertLayout(0, line)
+
+    def _edited(self, text):
+        self.edit.setPlaceholderText("None: nothing counts")
+        super()._edited(text)
+
+    def _reset(self):
+        self.edit.blockSignals(True)
+        self.edit.clear()
+        self.edit.blockSignals(False)
+        self.note.hide()
+        self.edit.setPlaceholderText(self.hint)
+        self.reset.emit()
+
+
 class CrsField(QWidget):
     changed = Signal(str)
 
@@ -171,6 +201,9 @@ def node_field(setting, values, change):
         field = PathField(setting.label, "PrusaSlicer config (*.ini)")
         field.edit.setPlaceholderText("None (default wipe tower)")
         field.show_setting(values, value)
+    elif setting.kind == "classes" and setting.default is None:
+        field = ClassesField(value)
+        field.reset.connect(lambda: change(None))
     elif setting.kind in ("classes", "crs", "places"):
         field = {"classes": NumbersField, "crs": CrsField, "places": PlacesField}[setting.kind](value)
     else:

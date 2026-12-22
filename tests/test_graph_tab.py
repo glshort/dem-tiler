@@ -682,3 +682,30 @@ def test_stopping_a_run_puts_out_the_glow(tab):
     tab.stop_clicked()
     until(lambda: tab.canvas.nodes[i].glow == 0.0, "the glow to go")
     assert not tab.canvas._lit
+
+
+def test_classes_are_written_into_the_layers(tab):
+    """What the data's provider gives is in the field and the file; cleared = nothing counts, until Defaults."""
+    def act(g):
+        g.add("cover_data", "cover")
+        g.add("forest", "trees")
+        g.connect("land_mask", "cover", "extents")
+        g.connect("land_mask", "trees", "extents")
+        g.connect("cover", "trees", "data")
+    tab.change(act)
+    tab.canvas.pick(["trees"])
+    assert tab.panel.fields["classes"].edit.text() == "" and "classes" not in on_disk(tab).raw("trees")
+    plan = {"provider": "x", "roles": {"forest": [41, 42], "all_veg": [52], "crops": [82]}, "sources": [{"name": "x", "label": "X", "folder": "land_cover/x/"}],
+            "tiles": [], "warnings": []}
+    (tab.graph.interim / "cover").mkdir(parents=True)
+    (tab.graph.interim / "cover" / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    steps = len(tab._undo)
+    tab.check()
+    settle(tab)
+    assert tab.panel.fields["classes"].edit.text() == "41, 42" and on_disk(tab).settings("trees")["classes"] == [41, 42] and len(tab._undo) == steps
+    tab.panel.fields["classes"].edit.setText("")
+    settle(tab)
+    assert on_disk(tab).raw("trees")["classes"] == [] and tab.panel.fields["classes"].edit.text() == ""
+    tab.panel.fields["classes"].defaults.click()
+    settle(tab)
+    assert on_disk(tab).settings("trees")["classes"] == [41, 42] and tab.panel.fields["classes"].edit.text() == "41, 42"

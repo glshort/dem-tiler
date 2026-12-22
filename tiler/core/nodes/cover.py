@@ -43,14 +43,48 @@ def fine_sources(which, cell):
     return [*cover_catalog.FINE, "ccap_canopy"] if which == "automatic" and cover_catalog.fine_wanted(cell) else None
 
 
-def picked(found, role, own_classes, join_crops=False):
-    """(the source of a plan a layer reads, its classes): the layer's own classes, else the role's; a finer source for that role alone (forest:
-    C-CAP canopy) goes first. join_crops: cropland counts as vegetation."""
-    own = found.get(role) if not own_classes else None
-    if own:
-        return own["source"], own["classes"]
-    roles = found["roles"]
-    return found["sources"][0], own_classes or (sorted(roles[role] + roles["crops"]) if join_crops else roles[role])
+OWN = "own "                       # classes_from: numbers of the user's own, for the source named after it
+
+
+def suggested(found, role, join_crops=False):
+    """(source, classes, name) a plan has for a role; a finer source for that role alone (forest: C-CAP canopy) goes first. join_crops: cropland
+    counts as vegetation. name: what classes_from says of a layer filled in from it."""
+    if finer := found.get(role):
+        return finer["source"], finer["classes"], finer["source"]["name"]
+    roles, source = found["roles"], found["sources"][0]
+    if join_crops:
+        return source, sorted(roles[role] + roles["crops"]), source["name"] + " with cropland"
+    return source, roles[role], source["name"]
+
+
+def picked(found, role, classes, join_crops=False, classes_from=""):
+    """(the source of a plan a layer reads, its classes). classes: the layer's list, taken as it is: [] = nothing counts. Only where there is no
+    list yet (None), or one filled in from another source (classes_from), whose numbers mean something else here: the plan's own."""
+    source, theirs, name = suggested(found, role, join_crops)
+    if classes is None or classes_from and not classes_from.startswith(OWN) and classes_from != name:
+        return source, theirs
+    return (source if classes_from.removeprefix(OWN) == name else found["sources"][0]), classes
+
+
+def fill_classes(graph):
+    """Write the classes of the data's provider into the layers that have no list yet, or one filled in from another source; a list of the user's
+    own stays, an empty one, too. The ids of the layers that changed; the graph isn't saved."""
+    changed = []
+    for i in graph.ids:
+        kind = graph.kind(i)
+        if not isinstance(kind, CoverLayer):
+            continue
+        raw = graph.raw(i)
+        note = raw.get("classes_from", "")
+        if "classes" in raw and (not note or note.startswith(OWN)) or not (found := kind.plan(graph, i)):
+            continue
+        classes, name = (None, "") if found.get("files") else suggested(found, kind.role, kind.joins_crops(graph, i))[1:]
+        if raw.get("classes") is None and classes is None or "classes" in raw and note == name:
+            continue
+        graph.set(i, "classes", classes)
+        graph.note(i, "classes_from", name)
+        changed.append(i)
+    return changed
 
 
 def _years(ys):
@@ -219,14 +253,15 @@ class CoverLayer(Node):
     inputs = (In("data", "dataset.cover"), In("extents", "mask", many=True))
     was = {"extents": "land"}
     others = ("debug.gpkg", "cover.tif")
-    for_others = ("filament",)
+    for_others = ("filament", "classes")                    # the classes are in params()
+    notes = ("classes_from",)                               # the source its classes were filled in from; none: they are the user's own
 
     @staticmethod
     def options(role, filament, passes):
         def size(key, *text):
             return size_setting(role, key, *text)
         return (*layer_settings(filament),
-                Setting("classes", "Classes", "classes", "Comma-separated; empty = from the data's provider", default=[]),
+                Setting("classes", "Classes", "classes", "Comma-separated; empty = nothing counts. Filled in from the data's provider", default=None),
                 size("res_mm", "Cell size", "Land cover averaged to this", ""),
                 Setting("min_cover", "Min. cell cover", "number", "Fraction, 0.5 = half", default=0.5, maximum=1, minimum=0.001),
                 size("min_patch_mm2", "Min. patch", "Smaller patches and gaps dropped", "keep all"),
@@ -240,22 +275,46 @@ class CoverLayer(Node):
         s, out = ctx.s, []
         if s.res_mm == 0:
             out.append("Cell size must be above 0")
-        if not all(isinstance(c, int) for c in s.classes):
+        if not all(isinstance(c, int) for c in s.classes or ()):
             out.append("Classes must be whole numbers")
         return out
 
-    def joins_crops(self, ctx):
+    @staticmethod
+    def joins_crops(graph, node_id):
         """Whether cropland counts as this layer's."""
         return False
 
+    @staticmethod
+    def plan(graph, node_id):
+        """The plan of the data it is connected to; None if there is none yet."""
+        source = graph.source_of(node_id, "data")
+        try:
+            return read_plan(graph.ctx(node_id).inputs["data"]) if source else None
+        except (OSError, ValueError):
+            return None
+
+    def before_set(self, graph, node_id, key, value):
+        """New classes are the user's own, unless they are what the data suggests. Those that change a list for a finer source stay for that one."""
+        if key != "classes":
+            return
+        raw, note = graph.raw(node_id), ""
+        found = self.plan(graph, node_id) if value is not None else None
+        if found and not found.get("files"):
+            source, theirs, name = suggested(found, self.role, self.joins_crops(graph, node_id))
+            if value and sorted(value) == sorted(theirs):
+                note = name
+            elif source is not found["sources"][0] and source != found["sources"][0] and ("classes" not in raw or raw.get("classes_from")):
+                note = OWN + name
+        graph.note(node_id, "classes_from", note)
+
     def picked(self, ctx):
         """(raster sources, classes) of the data it is connected to."""
-        found = read_plan(ctx.inputs["data"])
+        found, note = read_plan(ctx.inputs["data"]), ctx.graph.raw(ctx.id).get("classes_from", "") if ctx.graph else ""
         if files := found.get("files"):
-            if not ctx.s.classes:
+            if ctx.s.classes is None or note and not note.startswith(OWN):
                 raise SystemExit("own land cover files say nothing about their classes: set Classes")
             return [ctx.path(f) for f in files], ctx.s.classes
-        source, classes = picked(found, self.role, ctx.s.classes, self.joins_crops(ctx))
+        source, classes = picked(found, self.role, ctx.s.classes, self.joins_crops(ctx.graph, ctx.id), note)
         tiles_of(ctx, found, source)
         return [str(shared_folder(ctx.project) / source["folder"])], classes
 
@@ -271,7 +330,7 @@ class CoverLayer(Node):
         info(f"{self.label} from {' and '.join(Path(f).name for f in files)}: classes {', '.join(map(str, sorted(set(classes)))) or 'none'}, {s.res_m:g} m cells")
         info(self.size_note(ctx))
         out = self.outputs[0].file
-        # no classes: a provider without this role (no cropland in a city's land cover)
+        # no classes: nothing counts, or a provider without this role (no cropland in a city's land cover)
         cover, transform = share(ctx.C, files, classes, float(s.res_m), pad_of(s), ctx.frame.shape, ctx.out("cover.tif"))
         made = outlines(ctx.C, cover, transform, ctx.inputs["extents"], s, self.label, "Classes")
         ctx.write_polygons(out, made.final)
@@ -286,9 +345,9 @@ class AllVegetation(CoverLayer):
     outputs = (Out("layer", "layer", "all_vegetation.gpkg"),)
     settings = CoverLayer.options("all_veg", 3, 2)
 
-    def joins_crops(self, ctx):
-        graph = ctx.graph
-        source = graph and graph.source_of(ctx.id, "data")
+    @staticmethod
+    def joins_crops(graph, node_id):
+        source = graph and graph.source_of(node_id, "data")
         return not source or not any(getattr(graph.kind(i), "role", "") == "crops" and graph.source_of(i, "data") == source for i in graph.fed_by(source))
 
 

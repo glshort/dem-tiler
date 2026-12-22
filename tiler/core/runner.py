@@ -19,6 +19,7 @@ from pathlib import Path
 from tiler.core import fetch, prep_tools
 from tiler.core.common import utf8_output
 from tiler.core.graph import Graph, GraphError, split
+from tiler.core.nodes.cover import fill_classes
 from tiler.core.prep_tools import ByHand, Download, content_id, info, need_files
 
 AT_ONCE = 3                        # nodes side by side
@@ -552,7 +553,10 @@ def main():
         left = run.run()
     except KeyboardInterrupt:
         raise SystemExit("Stopped. The next run goes on from here.")
-    if not a.events:
+    if not a.events:                                       # the app does this itself: it has the graph open
+        now = Graph.load(graph.folder)
+        if fill_classes(now):
+            now.save()
         info(f"{len(run.made)} of {len(run.wanted)} nodes run, {len(run.wanted) - len(run.made) - len(left)} up to date"
              + (f", {len(left)} not possible" if left else "") + f" ({prep_tools._fmt_dur(time.time() - t0)})")
     if left:

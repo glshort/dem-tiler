@@ -32,7 +32,7 @@ def test_recipe(tmp_path):
     assert path("region", "source") == str(zipped / "NP_S100_SHP" / "S100_Land_f.shp")
     assert path("ice", "source") == str(zipped / "NP_S100_SHP" / "S100_Isbreer_f.shp")
     assert path("water_data", "files") == str(zipped / "NP_S100_SHP" / "S100_Vann_f.shp") and g.settings("water_data")["where"].isascii()
-    assert "unmapped" not in g.ids and "forest" not in g.ids and g.settings("veg")["classes"] == []
+    assert "unmapped" not in g.ids and "forest" not in g.ids and g.settings("veg")["classes"] is None
     files = [f for ds in fetch.read(g.folder) for f in ds.files]
     assert [f.path for f in files] == [svalbard.S100] and not files[0].by_hand and "10.21334/npolar.2014.645336c7" in files[0].get("cite")
     assert fetch.not_there(g.folder, path("region", "source")) == [svalbard.S100]

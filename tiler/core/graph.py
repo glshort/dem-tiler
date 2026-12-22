@@ -399,7 +399,7 @@ class Graph:
         for key, value in raw.items():
             if key in by_key:
                 out.append(settings.problem(by_key[key], value))
-            elif key not in OWN_KEYS:
+            elif key not in OWN_KEYS and key not in kind.notes:
                 out.append(f"unknown setting: {key}")
             elif key in ("keep", "muted") and not isinstance(value, bool):
                 out.append(f"{key} must be true or false")
@@ -603,10 +603,19 @@ class Graph:
         setting = next((s for s in (kind.settings if kind else ()) if s.key == key), None)
         if setting:
             default = setting.default
+            kind.before_set(self, node_id, key, value)
         elif key in ("label", "keep", "muted"):
             default = {"label": "", "keep": kind.keep if kind else None, "muted": False}[key]
         else:
             raise GraphError(f"{node_id} has no setting {key}")
+        self._write(node, key, value, default)
+
+    def note(self, node_id, key, value):
+        """One of the notes of its type (Node.notes); "" = none."""
+        self._write(self.doc["nodes"][node_id], key, value, "")
+
+    @staticmethod
+    def _write(node, key, value, default):
         if value == default:
             node.pop(key, None)
         elif key in node:

@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QCheckBox, QFrame, QHBoxLayout, QLabel, QMenu, QP
                                QPushButton, QScrollArea, QSplitter, QStackedWidget, QTextBrowser, QVBoxLayout, QWidget)
 
 from tiler.core.graph import FILE, Graph, GraphError, split
+from tiler.core.nodes.cover import fill_classes
 from tiler.core.take_in import take_in
 from tiler.core.templates import insert_group, own_templates, save_template, templates_in
 from tiler.ui.by_hand import DownloadsWatch
@@ -323,8 +324,17 @@ class GraphTab(QWidget):
     def _set(self, node, key, value):
         before = self._outputs(node)
         self.change(lambda g: g.set(node, key, value), together=(node, key), check=key != "label", panel=False)
+        if key == "classes" and value is None:
+            self._fill()
         if self._outputs(node) != before:                           # a File node of another kind: other buttons. Not now: it is that panel's field that calls
             QTimer.singleShot(0, self._show_panel)
+
+    def _fill(self):
+        """Classes the data's provider gives, written into the layers without any. No step for Undo: it would be done again at once."""
+        if self.graph and (filled := fill_classes(self.graph)):
+            self._save()
+            if self.panel and self.panel.id in filled:
+                QTimer.singleShot(0, self._show_panel)              # not now: it may be that panel's field that calls
 
     def _apply(self, node, values):
         """Several settings of a node, one step for Undo."""
@@ -675,6 +685,7 @@ class GraphTab(QWidget):
             self._todo = todo
             self.check()
             return
+        self._fill()
         self._want_files()
         self._show_states()
         if todo and ok:
@@ -817,6 +828,7 @@ class GraphTab(QWidget):
                     self._say(f"{label}: Stopped.\n")
                 elif event["state"] == "current":
                     self.status[i] = {**self.status.get(i, {}), "state": "current", "text": event["text"], "edited": False, "by_hand": []}
+                    self._fill()
                 else:
                     self.status[i] = {**self.status.get(i, {}), "state": "waiting", "text": event["text"], "edited": False}
         self._show_states()

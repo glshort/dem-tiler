@@ -157,11 +157,14 @@ def test_forest_from_a_finer_canopy_layer(tmp_path):
     assert "forest" not in cover_catalog.plan(pts, "worldcover", True, say=lambda *a: None, catalogue=national, cell_m=3.0)  # picked by hand
     gone = {"worldcover": lambda y: Layer(10), "ccap_canopy": lambda y: Layer(1, there=False)}
     assert "forest" not in cover_catalog.plan(pts, "automatic", True, say=lambda *a: None, catalogue=gone, cell_m=3.0)
-    source, classes = picked(found, "forest", [])
+    source, classes = picked(found, "forest", None)
     assert (source["name"], classes) == ("layer_1", [1])
-    source, classes = picked(found, "all_veg", [])
+    source, classes = picked(found, "all_veg", None)
     assert (source["name"], classes) == ("layer_10", [2])
     assert picked(found, "forest", [7])[0]["name"] == "layer_10"           # classes of its own: the provider's
+    source, classes = picked(found, "forest", [1, 2], classes_from="own layer_1")          # changed from what was filled in: still the finer one's
+    assert (source["name"], classes) == ("layer_1", [1, 2])
+    assert picked(found, "forest", [])[1] == [] and picked(found, "forest", [41], classes_from="other")[1] == [1]
 
 
 def test_ccap_refined_asks_only_in_its_regions(monkeypatch):

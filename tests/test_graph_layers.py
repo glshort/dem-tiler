@@ -20,6 +20,7 @@ from test_water_collect import osm_zip, region
 from tiler.core import archive, dem_catalog, fetch, prep_tools
 from tiler.core.graph import Graph
 from tiler.core.nodes.base import MENUS, REGISTRY
+from tiler.core.nodes.cover import fill_classes
 from tiler.core.runner import status
 
 def stages(folder, tables, only, **project):
@@ -166,6 +167,35 @@ def test_layers_of_the_same_kind_and_joined_crops(tmp_path):
     assert classes() == [2]
     g.set("fields", "muted", True)
     assert classes() == [2, 3]
+
+    # the numbers are written into the layers, and follow the data until the user changes them; an empty list stays empty: nothing counts
+    def written():
+        fill_classes(g)
+        return {i: (g.raw(i).get("classes"), g.raw(i).get("classes_from")) for i in ("veg", "fields", "none")}
+    assert written() == {"veg": ([2, 3], "x with cropland"), "fields": ([3], "x"), "none": ([1], "x")} and not fill_classes(g)
+    assert g.raw("fine")["classes"] == [1] and g.problems("veg") == []
+    g.set("fields", "muted", False)
+    assert written()["veg"] == ([2], "x")
+    g.set("none", "classes", [])
+    g.set("fields", "classes", [3, 4])
+    plan["sources"][0]["name"], plan["roles"] = "y", {"forest": [10], "all_veg": [20], "crops": [30]}
+    (interim / "cover" / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    assert classes() == [20]                                           # at once, also before it is written
+    assert written() == {"veg": ([20], "y"), "fields": ([3, 4], None), "none": ([], None)}
+    assert g.kind("none").picked(g.ctx("none"))[1] == []
+    g.set("none", "classes", None)
+    assert written()["none"] == ([10], "y")
+
+
+def test_no_classes_is_an_empty_layer(tmp_path):
+    make_project(tmp_path, variant="veg")
+    g = with_layers(tmp_path)
+    add(g, "cover_data", "cover", {"extents": "land"}, files=["land_cover.tif"])
+    add(g, "forest", "trees", {"data": "cover", "extents": "land"}, classes=[])
+    g.save()
+    assert "classes = []" in g.text
+    run("tiler.core.graph", tmp_path)
+    assert len(gpd.read_file(tmp_path / "interim" / "trees" / "forest.gpkg")) == 0
 
 
 def test_data_found_and_downloaded(tmp_path, server, monkeypatch):  # noqa: F811
