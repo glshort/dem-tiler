@@ -277,6 +277,46 @@ def test_moving_puts_nothing_out_of_date(tab):
     assert c.picked == []
 
 
+def test_groups_in_the_editor(tab):
+    c, first = tab.canvas, tab.graph.text
+    c.pick(["heights_data", "dem"])
+    c.keyPressEvent(key(Qt.Key.Key_G, Qt.KeyboardModifier.ControlModifier))
+    g = on_disk(tab)
+    assert g.groups == ["group"] and g.members("group") == ["heights_data", "dem"] and not g.is_open("group")
+    assert "group" in c.nodes and "dem" not in c.nodes and c.picked == ["group"] and tab.panel.id == "group"
+    assert not tab._stale and not tab._soon.isActive()                                     # nothing out of date by it
+    box = c.nodes["group"]
+    assert [s.name for s in box.inputs] == ["extents"] and [s.name for s in box.outputs] == ["Elevation Model"]
+    into = [n for n in c.noodles if n.ends[2] == "group"]                                 # one noodle for the two links from the land mask
+    assert len(into) == 1 and sorted(r[1] for r in into[0].real) == ["dem", "heights_data"]
+    assert shown(tab)["group"] == ("waiting", "2 of 2 not up to date")
+    assert [tab.panel.list.item(k).data(Qt.ItemDataRole.UserRole) for k in range(tab.panel.list.count())] == ["heights_data", "dem"]
+
+    c.mouseDoubleClickEvent(QMouseEvent(QEvent.Type.MouseButtonDblClick, QPointF(c.mapFromScene(title(c, "group"))), QPointF(),
+                                        Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, NONE))
+    assert on_disk(tab).is_open("group") and "dem" in c.nodes and "group" in c.frames and "group" not in c.nodes
+    before = on_disk(tab).position("dem")
+    head = c.frames["group"].head().center() + QPointF(40, 0)                             # its head moves its nodes
+    drag(c, head, head + QPointF(48, 24))
+    after = on_disk(tab).position("dem")
+    assert (after[0] - before[0], after[1] - before[1]) == pytest.approx((48, 24), abs=3) and not tab._stale
+    click(c, head + QPointF(48, 24))
+    assert c.picked == ["group"] and tab.panel.buttons["open"].text() == "Collapse"
+    tab.panel.buttons["open"].click()
+    assert not on_disk(tab).is_open("group") and "group" in c.nodes
+    tab.panel.name.setText("Terrain")
+    assert c.nodes["group"].label.endswith("Terrain")
+    tab.panel.list.itemClicked.emit(tab.panel.list.item(1))                               # a node of it: the group opens
+    assert c.picked == ["dem"] and on_disk(tab).is_open("group") and tab.panel.id == "dem"
+    tab.leave_group(["dem"])
+    assert on_disk(tab).members("group") == ["heights_data"]
+    tab.ungroup("group")
+    assert on_disk(tab).groups == [] and not tab._stale
+    while tab._undo:
+        tab.undo()
+    assert on_disk(tab).text == first
+
+
 def test_moving_onto_the_grid(tab):
     """The box in the bar, on at first; Ctrl while dragging is the opposite. A click with Ctrl still picks one more, or lets it go."""
     assert all(v % 24 == 0 for i in tab.graph.ids for v in on_disk(tab).position(i))            # as a new project has them

@@ -7,7 +7,7 @@ from PySide6.QtGui import QColor, QCursor, QFont, QFontMetricsF, QPainter, QPain
 from PySide6.QtWidgets import QApplication, QFrame, QGraphicsItem, QGraphicsScene, QGraphicsView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QVBoxLayout
 
 from tiler.core.graph import split
-from tiler.core.nodes.base import MENUS, REGISTRY, SAME
+from tiler.core.nodes.base import MENUS, REGISTRY, SAME, In, Out
 
 GRID = 24
 WIDTH, HEAD, ROW, FOOT = 8 * GRID, 36.0, 21.0, 22.0    # of a box; the head has the name and, below it, the caption
@@ -24,6 +24,8 @@ GROUPS = {"Map": ("Map", "#d9a441"), "Data Sources": ("Data source", "#45b8b0"),
           "Filters": ("Filter", "#9a9fd8"),
           "Terrain": ("Terrain", "#c98a5e"), "Tiles": ("Tiles", "#58b4d8")}
 TINT = 0.28                                            # how much of the group's colour is in the head
+GROUP_TINT = "#9aa4b0"                                 # of a group of nodes, collapsed or open
+FRAME_HEAD, FRAME_PAD = 28.0, 16.0                     # of an open group: its head, and room around its nodes
 STATES = {"current": "#2e9e4f", "outdated": "#e0a100", "new": "#e0a100", "waiting": "#e0a100", "queued": "#e0a100", "problem": "#d03a3a", "running": "#2f7fd6"}
 DARK = {"back": "#26282c", "dots": "#3a3e44", "box": "#34373c", "head": "#3f434a", "foot": "#2a2d31", "edge": "#15171a", "text": "#e6e6e6", "dim": "#a0a4aa",
         "picked": "#ffffff", "done": "#24507f"}
@@ -219,6 +221,69 @@ class NodeItem(QGraphicsItem):
         p.drawText(QRectF(23, foot.top(), WIDTH - 31, FOOT), int(middle), QFontMetricsF(small).elidedText(self.text, Qt.TextElideMode.ElideRight, WIDTH - 31))
 
 
+class GroupItem(NodeItem):
+    """A collapsed group: one box with the sockets that lead out of it (Graph.sockets). Its state is that of its nodes, worked out by the tab."""
+
+    def __init__(self, graph, group_id, colours):
+        QGraphicsItem.__init__(self)
+        ins, outs = graph.sockets(group_id)
+        n = len(graph.members(group_id))
+        self.id, self.colours, self.muted, self.badge = group_id, colours, False, False
+        self.label, self.caption, self.tint = "\u25b8 " + graph.group_label(group_id), f"Group · {n} node{'s' * (n != 1)}", GROUP_TINT
+        self.inputs = [In(name, type_, many) for name, type_, many, _ in ins]
+        self.outputs = [Out(name, graph.out(link).type, "") for name, link in outs]
+        self.links_out = dict(outs)                        # {output socket: the link of the node inside that it stands for}
+        self.state, self.text, self.share = "", "", None
+        self.picked, self.fits, self.glow = False, None, 0.0
+        self.h = HEAD + 3 + max(len(ins), len(outs), 1) * ROW + FOOT + 4
+        self.setZValue(1)
+
+
+class FrameItem(QGraphicsItem):
+    """An open group: a tinted area behind its nodes, with its name in a head; the arrow there (or a double-click) collapses it."""
+
+    def __init__(self, group_id, label, colours):
+        super().__init__()
+        self.id, self.label, self.colours, self.rect, self.picked = group_id, label, colours, QRectF(), False
+        self.setZValue(-1)
+
+    def fit(self, boxes):
+        """Around these boxes (on the canvas)."""
+        area = QRectF()
+        for b in boxes:
+            area = area.united(b)
+        self.prepareGeometryChange()
+        self.rect = area.adjusted(-FRAME_PAD, -FRAME_PAD - FRAME_HEAD, FRAME_PAD, FRAME_PAD)
+
+    def head(self):
+        return QRectF(self.rect.left(), self.rect.top(), self.rect.width(), FRAME_HEAD)
+
+    def arrow(self):
+        return QRectF(self.rect.left(), self.rect.top(), 26, FRAME_HEAD)
+
+    def boundingRect(self):
+        return self.rect.adjusted(-2, -2, 2, 2)
+
+    def paint(self, p, option, widget=None):
+        tint = QColor(GROUP_TINT)
+        for rect, alpha in ((self.rect, 0.10), (self.head(), 0.30)):
+            tint.setAlphaF(alpha)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(tint)
+            p.drawRoundedRect(rect, 7, 7)
+        edge = QColor(self.colours["picked"] if self.picked else GROUP_TINT)
+        edge.setAlphaF(1.0 if self.picked else 0.6)
+        p.setPen(QPen(edge, 2 if self.picked else 1))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(self.rect, 7, 7)
+        font = QFont(QApplication.font())
+        font.setPixelSize(12)
+        font.setBold(True)
+        p.setFont(font)
+        p.setPen(QColor(self.colours["text"]))
+        p.drawText(self.head().adjusted(10, 0, -10, 0), int(Qt.AlignmentFlag.AlignVCenter), "\u25be  " + self.label)
+
+
 def curve(a, b):
     reach = max(40.0, abs(b.x() - a.x()) / 2)
     path = QPainterPath(a)
@@ -354,7 +419,9 @@ class Canvas(QGraphicsView):
     disconnect_ = Signal(str, str, str)
     add = Signal(str, object, object)                      # type, place, (node, socket, is it an output) to connect it to, or None
     remove = Signal(list)
-    menu = Signal(str, QPoint)                             # right click on a node; place on screen
+    menu = Signal(str, QPoint)                             # right click on a node or group; place on screen
+    toggle = Signal(str)                                   # open or collapse a group
+    group_ = Signal(list)                                  # Ctrl+G: these nodes as a group
 
     def __init__(self):
         super().__init__()
@@ -369,6 +436,7 @@ class Canvas(QGraphicsView):
         self.setMinimumHeight(180)
         self.setSceneRect(-20_000, -20_000, 40_000, 40_000)
         self.graph, self.nodes, self.noodles, self.frame_lines, self.colours = None, {}, [], [], theme(self)
+        self.frames, self.shown_as = {}, {}                # {group: FrameItem} of open groups; {node: its collapsed group}
         self.picked, self.fitted = [], True                # ids
         self._doing, self._from, self._start = None, None, QPointF()       # move, pan, band, noodle
         self._noodle, self._pulled, self._off, self._places = None, None, None, {}
@@ -397,31 +465,77 @@ class Canvas(QGraphicsView):
         self._frames.stop()
         self.scene().clear()
         self.graph, self.nodes, self.noodles, self.frame_lines, self._band = graph, {}, [], [], None
+        self.frames, self.shown_as = {}, {}
         self.colours = theme(self)
         self.setBackgroundBrush(QColor(self.colours["back"]))
         places = arrange(graph) if graph else {}
+        groups = [g for g in graph.groups if graph.members(g)] if graph else []
+        for g in groups:
+            for i in graph.members(g) if not graph.is_open(g) else ():
+                self.shown_as[i] = g
         for i in graph.ids if graph else ():
+            if i in self.shown_as:
+                continue
             node = self.nodes[i] = NodeItem(graph, i, self.colours)
             node.setPos(*(graph.position(i) or places[i]))
+            self.scene().addItem(node)
+        for g in groups:
+            if graph.is_open(g):
+                frame = self.frames[g] = FrameItem(g, graph.group_label(g), self.colours)
+                self.scene().addItem(frame)
+                continue
+            node = self.nodes[g] = GroupItem(graph, g, self.colours)
+            corner = min(((graph.position(i) or places[i]) for i in graph.members(g)), key=lambda p: (p[1], p[0]))
+            node.setPos(*(graph.position(g) or corner))
+            self.scene().addItem(node)
+        for i, node in self.nodes.items():
             if i in said:
                 node.say(*said[i])
-            if i in self._lit:                             # still running
+            if i in self._lit or any(self.shown_as.get(m) == i for m in self._lit):       # still running
                 node.set_glow(1.0)
-            self.scene().addItem(node)
-        for i in self.nodes:
-            for name, links in graph.links(i).items():
-                known = any(s.name == name for s in self.nodes[i].inputs)
-                for link in links if known else ():
-                    if (out := graph.out(link)) and split(link)[0] in self.nodes:
-                        muted = self.nodes[i].muted or self.nodes[split(link)[0]].muted
-                        noodle = Noodle(colour_of(out.type), link, i, name, dashed=muted)
-                        noodle.strength = 0.5 if muted else 1.0
-                        self.scene().addItem(noodle)
-                        self.noodles.append(noodle)
-        self.pick([i for i in self.picked if i in self.nodes], tell=False)
+        if graph:
+            self._add_noodles(graph)
+        self.pick([i for i in self.picked if i in self.nodes or i in self.frames], tell=False)
         self._show_hint()
         if self.fitted:
             self.fit()
+
+    def _add_noodles(self, graph):
+        """One noodle per link; links to or from a node in a collapsed group go to that group's socket, and those that go to the same
+        socket from the same one are one noodle. Links inside a collapsed group aren't drawn."""
+        to_socket, from_socket = {}, {}                    # {(node, input): (group, socket)}, {(node, output): (group, socket)}
+        for g in {*self.shown_as.values()}:
+            ins, outs = graph.sockets(g)
+            for name, *_, targets in ins:
+                for t in targets:
+                    to_socket[t] = (g, name)
+            for name, link in outs:
+                from_socket[(split(link)[0], graph.out(link).name)] = (g, name)
+        drawn = {}
+        for i in graph.ids:
+            kind = graph.kind(i)
+            for name, links in graph.links(i).items():
+                if not kind or not any(s.name == name for s in kind.inputs):
+                    continue
+                for link in links:
+                    source = split(link)[0]
+                    if not (out := graph.out(link)) or source not in graph.ids:
+                        continue
+                    if i in self.shown_as and self.shown_as.get(source) == self.shown_as[i]:
+                        continue
+                    to = to_socket.get((i, name)) if i in self.shown_as else (i, name)
+                    start = from_socket.get((source, out.name)) if source in self.shown_as else (source, out.name)
+                    if to is None or start is None:
+                        continue
+                    if (start, to) in drawn:
+                        drawn[(start, to)].real.append((link, i, name))
+                        continue
+                    muted = graph.muted(i) or graph.muted(source)
+                    noodle = drawn[(start, to)] = Noodle(colour_of(out.type), link, i, name, dashed=muted)
+                    noodle.ends, noodle.real = (*start, *to), [(link, i, name)]
+                    noodle.strength = 0.5 if muted else 1.0
+                    self.scene().addItem(noodle)
+                    self.noodles.append(noodle)
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -436,10 +550,10 @@ class Canvas(QGraphicsView):
 
     def _lay_noodles(self):
         for n in self.noodles:
-            source, socket = split(n.link)
-            node = self.nodes[source]
-            a = node.mapToScene(node.socket(socket or node.outputs[0].name, True))
-            n.set_ends(a, self.nodes[n.node_id].mapToScene(self.nodes[n.node_id].socket(n.name, False)))
+            a, socket, b, name = n.ends
+            n.set_ends(self.nodes[a].mapToScene(self.nodes[a].socket(socket, True)), self.nodes[b].mapToScene(self.nodes[b].socket(name, False)))
+        for g, frame in self.frames.items():
+            frame.fit([self.nodes[i].mapRectToScene(self.nodes[i].box()) for i in self.graph.members(g) if i in self.nodes])
         for line, border, node in self.frame_lines:
             out = next(s.name for s in self.nodes[border].outputs if s.type == "frame")
             line.set_ends(self.nodes[border].mapToScene(self.nodes[border].socket(out, True)), self.nodes[node].mapToScene(QPointF(WIDTH - 17, 3)))
@@ -451,9 +565,12 @@ class Canvas(QGraphicsView):
             node.picked = i in self.picked
             node.setZValue(2 if node.picked else 1)
             node.update()
+        for g, frame in self.frames.items():
+            frame.picked = g in self.picked
+            frame.update()
         for n in self.noodles:
             n.picked = n is noodle
-            aside = self.picked and n.node_id not in self.picked and split(n.link)[0] not in self.picked
+            aside = self.picked and n.ends[0] not in self.picked and n.ends[2] not in self.picked
             n.setOpacity(n.strength * (FAINT if aside else 1.0))
             n.update()
         for line, *_ in self.frame_lines:
@@ -480,16 +597,19 @@ class Canvas(QGraphicsView):
             self._lit.add(node_id)
         else:
             self._lit.discard(node_id)
-        node = self.nodes.get(node_id)
+        shown = self.shown_as.get(node_id, node_id)       # in a collapsed group: the group glows while any of its nodes runs
+        if shown != node_id:
+            on = any(self.shown_as.get(m) == shown for m in self._lit)
+        node = self.nodes.get(shown)
         if node is None:
             return
-        self._moving = [m for m in self._moving if m[4] != node_id]       # a fade the other way stops where it is
+        self._moving = [m for m in self._moving if m[4] != shown]         # a fade the other way stops where it is
         a, b = node.glow, 1.0 if on else 0.0
-        self._tween(FADE_S * abs(b - a) or 0.001, lambda f: node.set_glow(a + (b - a) * f), lambda: None, node_id)
+        self._tween(FADE_S * abs(b - a) or 0.001, lambda f: node.set_glow(a + (b - a) * f), lambda: None, shown)
 
     def ping(self, node_id):
         """A glowing dot along each noodle out of the node."""
-        for n in [n for n in self.noodles if split(n.link)[0] == node_id]:
+        for n in [n for n in self.noodles if any(split(link)[0] == node_id for link, *_ in n.real)]:
             dot = Ping(n.colour)
             dot.setPos(n.path.pointAtPercent(0.0))
             self.scene().addItem(dot)
@@ -534,7 +654,7 @@ class Canvas(QGraphicsView):
             self.centerOn(0, 0)
             return
         area = QRectF()
-        for n in self.nodes.values():
+        for n in [*self.nodes.values(), *self.frames.values()]:
             area = area.united(n.sceneBoundingRect())
         area.adjust(-24, -24, 24, 24)
         room = self.viewport().size()
@@ -586,9 +706,27 @@ class Canvas(QGraphicsView):
         return next(s.type for s in (self.nodes[i].outputs if out else self.nodes[i].inputs) if s.name == name)
 
     def _link(self, end):
-        """The link that stands for an output."""
+        """The link that stands for an output; for a collapsed group's, that of the node inside it."""
         i, name, _ = end
+        if isinstance(self.nodes[i], GroupItem):
+            return self.nodes[i].links_out[name]
         return i if self.nodes[i].outputs[0].name == name else f"{i}.{name}"
+
+    def frame_at(self, at):
+        """The open group whose head is here; None if none."""
+        return next((f for f in self.frames.values() if f.head().contains(at)), None)
+
+    def mouseDoubleClickEvent(self, event):
+        at = self.mapToScene(event.position().toPoint())
+        node, frame = self.node_at(at), self.frame_at(at)
+        if isinstance(node, GroupItem) and not self.socket_at(at):
+            self._stop_doing()
+            self.toggle.emit(node.id)
+        elif frame and not node:
+            self._stop_doing()
+            self.toggle.emit(frame.id)
+        else:
+            super().mouseDoubleClickEvent(event)
 
     # ---------------------------------------------------------------- mouse
     def mousePressEvent(self, event):
@@ -612,7 +750,14 @@ class Canvas(QGraphicsView):
                     self.pick([i for i in self.picked if i != node.id] if node.id in self.picked else [*self.picked, node.id])
                 elif node.id not in self.picked:
                     self.pick([node.id])
-                self._doing, self._places = "move", {i: self.nodes[i].pos() for i in (self.picked if ids is None else ids)}
+                self._doing, self._places = "move", self._moving_places(self.picked if ids is None else ids)
+            elif frame := self.frame_at(at):
+                if frame.arrow().contains(at):
+                    self.toggle.emit(frame.id)
+                    return
+                if frame.id not in self.picked:
+                    self.pick([frame.id])
+                self._doing, self._places = "move", self._moving_places(self.picked)
             elif noodle := min((n for n in self.noodles if n.near(at, self._reach() / 2)), key=lambda n: n.far(at), default=None):
                 self.pick([], noodle)
             elif several:
@@ -622,17 +767,21 @@ class Canvas(QGraphicsView):
             else:
                 self._doing = "pan"
 
+    def _moving_places(self, ids):
+        """{id: its place} of what moves with these: the nodes of an open group with it."""
+        found = [m for i in ids for m in (self.graph.members(i) if i in self.frames else [i]) if m in self.nodes]
+        return {i: self.nodes[i].pos() for i in dict.fromkeys(found)}
+
     def _pull(self, end, at):
-        """Start a noodle at this socket; from an input that has one, that one comes off."""
+        """Start a noodle at this socket; from an input that has one, that one comes off (not from a group's: it may stand for several)."""
         i, name, out = end
-        have = [] if out else [n for n in self.noodles if n.node_id == i and n.name == name]
+        have = [] if out or isinstance(self.nodes[i], GroupItem) else [n for n in self.noodles if n.ends[2:] == (i, name)]
         self._pulled = None
         if have:
             last = have[-1]
             self._pulled = (last.link, i, name)
             last.hide()
-            source, socket = split(last.link)
-            end = (source, socket or self.nodes[source].outputs[0].name, True)
+            end = (*last.ends[:2], True)
         self._doing, self._off = "noodle", end
         self._noodle = Noodle(colour_of(self._type(end)))
         self.scene().addItem(self._noodle)
@@ -767,6 +916,9 @@ class Canvas(QGraphicsView):
             if node.id not in self.picked:
                 self.pick([node.id])
             self.menu.emit(node.id, event.globalPos())
+        elif frame := self.frame_at(at):
+            self.pick([frame.id])
+            self.menu.emit(frame.id, event.globalPos())
         else:
             self.ask_add(event.globalPos(), at)
 
@@ -788,8 +940,11 @@ class Canvas(QGraphicsView):
             self._stop_doing()
         elif event.key() == Qt.Key.Key_Control and self._doing == "move" and self._at is not None:
             self._move(self._at, not self.snap)                                      # at once, not only when the mouse moves on
+        elif event.key() == Qt.Key.Key_G and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            self.group_.emit([i for i in self.picked if i in self.nodes and not isinstance(self.nodes[i], GroupItem)])
         elif event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and noodle:
-            self.disconnect_.emit(noodle.link, noodle.node_id, noodle.name)
+            for link, node, name in noodle.real:
+                self.disconnect_.emit(link, node, name)
         elif event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and self.picked:
             self.remove.emit(list(self.picked))
         elif event.key() in (Qt.Key.Key_F, Qt.Key.Key_Home):

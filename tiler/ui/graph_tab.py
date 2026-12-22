@@ -11,12 +11,12 @@ from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QCheckBox, QFrame, QHBoxLayout, QLabel, QMenu, QPlainTextEdit,
                                QPushButton, QScrollArea, QSplitter, QStackedWidget, QTextBrowser, QVBoxLayout, QWidget)
 
-from tiler.core.graph import FILE, Graph, GraphError
+from tiler.core.graph import FILE, Graph, GraphError, split
 from tiler.core.take_in import take_in
 from tiler.ui.by_hand import DownloadsWatch
 from tiler.ui.canvas import PACE, Canvas, fitting
 from tiler.ui.node_map import NodeMap, Picture
-from tiler.ui.node_panel import NodePanel
+from tiler.ui.node_panel import GroupPanel, NodePanel
 from tiler.ui.open_file import open_file
 from tiler.ui.process import CoreProcess
 from tiler.ui.fields import add_text, capital
@@ -126,6 +126,8 @@ class GraphTab(QWidget):
         c.add.connect(self.add)
         c.remove.connect(self.remove)
         c.menu.connect(self._node_menu)
+        c.toggle.connect(self.toggle_group)
+        c.group_.connect(self.group)
         self._show_running()
 
     # ---------------------------------------------------------------- project
@@ -236,10 +238,22 @@ class GraphTab(QWidget):
     def add(self, kind, at, end=None):
         """A new node; end: (node, socket, is it an output) it is connected to."""
         made = []
+        box = self.canvas.nodes.get(end[0]) if end else None
+        if end and end[0] in self.graph.groups and end[2]:          # out of a collapsed group: out of the node inside it
+            other, socket = split(box.links_out[end[1]])
+            end = (other, socket or self.graph.kind(other).outputs[0].name, True)
 
         def act(g):
             made.append(g.add(kind, at=at))
-            if end:
+            if end and end[0] in g.groups:                          # into a collapsed group: into every node there that the socket stands for
+                wanted = next(s for s in box.inputs if s.name == end[1])
+                mine = g.kind(made[0])
+                for key, value in mine.start_with(wanted.type).items():
+                    g.set(made[0], key, value)
+                mine = g.kind(made[0])
+                name = fitting(mine, wanted.type, False)
+                g.connect(made[0] if mine.outputs[0].name == name else f"{made[0]}.{name}", end[0], end[1])
+            elif end:
                 other, socket, is_output = end
                 if is_output:
                     wanted = next(s.type for s in g.outputs(other) if s.name == socket)
@@ -257,10 +271,45 @@ class GraphTab(QWidget):
             self.canvas.setFocus()
 
     def remove(self, ids):
+        """Nodes; a group id stands for all its nodes."""
         def act(g):
-            for i in ids:
+            for i in dict.fromkeys(m for i in ids for m in (g.members(i) if i in g.groups else [i])):
                 g.remove(i)
         self.change(act)
+
+    # ---------------------------------------------------------------- groups: only how nodes are shown; nothing goes out of date by them
+    def group(self, ids):
+        ids = [i for i in ids if i in self.graph.ids]
+        if not ids:
+            return
+        made = []
+        if self.change(lambda g: made.append(g.group(ids)), check=False):
+            self.canvas.pick(made)
+
+    def ungroup(self, group_id):
+        members = self.graph.members(group_id)
+        if self.change(lambda g: g.ungroup(group_id), check=False):
+            self.canvas.pick(members)
+
+    def toggle_group(self, group_id):
+        if group_id in self.graph.groups:
+            self.change(lambda g: g.set_group(group_id, "open", not g.is_open(group_id)), check=False)
+
+    def leave_group(self, ids):
+        def act(g):
+            for i in ids:
+                g.leave_group(i)
+        self.change(act, check=False)
+
+    def _set_group(self, group_id, key, value):
+        self.change(lambda g: g.set_group(group_id, key, value), together=(group_id, key), check=False, panel=key == "open")
+
+    def _show_member(self, node):
+        """A node of a group, from the group's panel: the group opens if it is collapsed."""
+        group_id = self.graph.group_of(node)
+        if group_id and not self.graph.is_open(group_id):
+            self.change(lambda g: g.set_group(group_id, "open", True), check=False, panel=False)
+        self.canvas.pick([node])
 
     def _set(self, node, key, value):
         before = self._outputs(node)
@@ -282,12 +331,32 @@ class GraphTab(QWidget):
         menu = QMenu(self)
         ids, state = list(self.canvas.picked), self._state(node)[0]
         one = len(ids) == 1
+        g = self.graph
+        if node in g.groups:
+            menu.addAction("Collapse" if g.is_open(node) else "Open", lambda: self.toggle_group(node))
+            menu.addAction("Ungroup", lambda: self.ungroup(node))
+            menu.addAction("Save as template...", lambda: self.save_group(node))
+            menu.addSeparator()
+            menu.addAction("Delete nodes", lambda: self.remove([node]))
+            menu.popup(place)
+            return
         if one:
             run = menu.addAction("Rerun" if state == "current" else "Run to here", self.run_picked)
             run.setEnabled(not self.running and state not in ("problem", "off"))
             menu.addAction("Stop", lambda: self.stop_node(node)).setEnabled(state in ("running", "queued"))
+            menu.addSeparator()
+        nodes = [i for i in ids if i in g.ids]
+        group = menu.addAction("Group", lambda: self.group(nodes))
+        group.setShortcut(QKeySequence("Ctrl+G"))
+        group.setEnabled(bool(nodes) and not any(g.group_of(i) for i in nodes))
+        if any(g.group_of(i) for i in nodes):
+            menu.addAction("Remove from group", lambda: self.leave_group(nodes))
+        menu.addSeparator()
         menu.addAction("Delete", lambda: self.remove(ids))
         menu.popup(place)
+
+    def save_group(self, group_id):
+        """Filled in with the templates of one's own."""
 
     # ---------------------------------------------------------------- what is on screen
     @property
@@ -303,7 +372,7 @@ class GraphTab(QWidget):
 
     def _show_panel(self):
         bar = self.side.verticalScrollBar().value() if self.panel and self.panel.id == self.picked else 0
-        if self.graph and self.picked:
+        if self.graph and self.picked in self.graph.ids:
             self.panel = p = NodePanel(self.graph, self.picked)
             p.changed.connect(lambda key, value, i=p.id: self._set(i, key, value))
             p.run.connect(lambda find: self.run_picked(find))
@@ -314,6 +383,14 @@ class GraphTab(QWidget):
             self.side.setWidget(p)
             self._show_panel_state()
             self.side.verticalScrollBar().setValue(bar)
+        elif self.graph and self.picked in self.graph.groups:
+            self.panel = p = GroupPanel(self.graph, self.picked)
+            p.changed.connect(lambda key, value, i=p.id: self._set_group(i, key, value))
+            p.member.connect(self._show_member)
+            p.ungroup.connect(lambda i=p.id: self.ungroup(i))
+            p.save.connect(lambda i=p.id: self.save_group(i))
+            self.side.setWidget(p)
+            self._show_panel_state()
         else:
             self.panel = None
             several = len(self.canvas.picked)
@@ -323,7 +400,9 @@ class GraphTab(QWidget):
             self.side.setWidget(page)
 
     def _state(self, i):
-        """(state, text, share) of a node, as shown on it."""
+        """(state, text, share) of a node, as shown on it; of a group, worked out from its nodes."""
+        if self.graph and i in self.graph.groups:
+            return self._group_state(i)
         status = self.status.get(i)
         if i in self._doing:
             text, share = self._doing[i]
@@ -340,16 +419,41 @@ class GraphTab(QWidget):
             return "", "Checking...", None
         return "waiting" if status.get("by_hand") else status["state"], capital(status["text"]), None
 
+    def _group_state(self, group_id):
+        """The worst of its nodes: a problem, then running, queued, not up to date; up to date only if all are."""
+        states = [self._state(i) for i in self.graph.members(group_id)]
+        n, kinds = len(states), [s for s, _, _ in states]
+        for state, word in (("problem", "Problem"), ("running", "Running"), ("queued", "Queued")):
+            if hits := [t for s, t, _ in states if s == state]:
+                share = next((sh for s, _, sh in states if s == "running" and sh is not None), None) if state == "running" else None
+                return state, f"{word}: {len(hits)} of {n}" if n > 1 else hits[0], share
+        if "" in kinds:
+            return "", "Checking...", None
+        late = [s for s in kinds if s != "current" and s != "off"]
+        if late:
+            worst = next((s for s in ("waiting", "outdated", "new") if s in late), late[0])
+            return worst, f"{len(late)} of {n} not up to date", None
+        return "current", "Up to date", None
+
     def _show_states(self):
         for i in self.graph.ids if self.graph else ():
             state, text, share = self._state(i)
             self.canvas.say(i, state, text.replace("\n", "; "), share)
+        self._show_group_states()
         self._show_panel_state()
         self._show_map()
         self._show_running()
 
+    def _show_group_states(self):
+        for i in self.graph.groups if self.graph else ():
+            if i in self.canvas.nodes:
+                state, text, share = self._state(i)
+                self.canvas.say(i, state, text.replace("\n", "; "), share)
+
     def _show_panel_state(self):
-        if self.panel and self.graph and self.panel.id in self.graph.ids:
+        if isinstance(self.panel, GroupPanel) and self.graph and self.panel.id in self.graph.groups:
+            self.panel.show_states(lambda i: self._state(i)[:2])
+        elif self.panel and self.graph and self.panel.id in self.graph.ids:
             i = self.panel.id
             state, text, _ = self._state(i)
             self.panel.show_state(state, text, self.graph.interim / i, self.running, self.status.get(i, {}).get("by_hand") or [])
@@ -374,7 +478,10 @@ class GraphTab(QWidget):
         if page:
             self._show_text(self.graph.interim / self.picked / kind.outputs[0].file)
         pictures, notes = [], {}
+        shown = []                                                  # a group: what leaves it
         for i in self.canvas.picked if self.graph else ():
+            shown += [split(link)[0] for _, link in self.graph.sockets(i)[1]] if i in self.graph.groups else [i]
+        for i in dict.fromkeys(shown):
             kind = self.graph.kind(i)
             if not kind:
                 continue
@@ -612,6 +719,7 @@ class GraphTab(QWidget):
                     state, text, share = self._state(i)
                     self.canvas.say(i, state, text, share)
                     self.map.say(i, text)
+                    self._show_group_states()
                     self._show_panel_state()
             return
         if event["event"] == "tile":

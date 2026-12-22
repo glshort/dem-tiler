@@ -1,6 +1,7 @@
 """The side panel of the Graph tab: one node with what it does, its state, its settings (made from the node type's Setting list) and its inputs.
 It says what the user changes; the graph itself is changed by the tab."""
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QCheckBox, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QVBoxLayout,
                                QWidget)
 
@@ -303,7 +304,7 @@ class NodePanel(DropPage):
         box.setContentsMargins(0, 0, 0, 0)
         rows.setToolTip("Top wins where layers overlap")
         for k in range(last, -1, -1):
-            line, source, square = QHBoxLayout(), split(links[k])[0], QLabel()
+            line, source, square = QHBoxLayout(), split(graph.origin(links[k]))[0], QLabel()     # through filters, to the layer's own node
             slot = graph.settings(source).get("filament") if source in graph.ids else None
             square.setPixmap(swatch(filaments[slot - 1] if isinstance(slot, int) and 0 < slot <= len(filaments) else None))
             line.addWidget(square)
@@ -344,3 +345,55 @@ class NodePanel(DropPage):
             self.box.paths = paths
             self.box.picked.connect(self.dropped)
             self.place.addWidget(self.box)
+
+
+class GroupPanel(QWidget):
+    """A group: its name and its nodes. It has no settings of its own."""
+    changed = Signal(str, object)                                   # label or open, and its value
+    member = Signal(str)                                            # a node of it was clicked
+    ungroup = Signal()
+    save = Signal()                                                 # as a template
+
+    def __init__(self, graph, group_id):
+        super().__init__()
+        self.id, self.graph = group_id, graph
+        column = QVBoxLayout(self)
+        self.name = QLineEdit(graph.group_label(group_id) if graph.doc["groups"][group_id].get("label") else "")
+        self.name.setPlaceholderText("Group")
+        self.name.setToolTip("Name. Empty = Group")
+        font = self.name.font()
+        font.setBold(True)
+        font.setPointSizeF(font.pointSizeF() * 1.2)
+        self.name.setFont(font)
+        self.name.textChanged.connect(lambda text: self.changed.emit("label", text.strip() or "Group"))
+        column.addWidget(self.name)
+        about = QLabel("Nodes shown as one box. Results and states are those of its nodes.")
+        about.setWordWrap(True)
+        column.addWidget(about)
+        line = QHBoxLayout()
+        self.buttons = {}
+        is_open = graph.is_open(group_id)
+        for name, text, tip, action in (("open", "Collapse" if is_open else "Open", "Double-click its head", lambda: self.changed.emit("open", not is_open)),
+                                        ("ungroup", "Ungroup", "Nodes stay", self.ungroup.emit),
+                                        ("save", "Save as template...", "In the Add menu, under My Groups", self.save.emit)):
+            button = self.buttons[name] = QPushButton(text)
+            button.setToolTip(tip)
+            button.clicked.connect(lambda _=False, action=action: action())
+            line.addWidget(button)
+        line.addStretch(1)
+        column.addLayout(line)
+        column.addWidget(QLabel("Nodes"))
+        self.list = QListWidget()
+        self.list.itemClicked.connect(lambda item: self.member.emit(item.data(Qt.ItemDataRole.UserRole)))
+        column.addWidget(self.list, 1)
+
+    def show_states(self, state_of):
+        """state_of(id) -> (state, text) of each node."""
+        self.list.clear()
+        for i in self.graph.members(self.id):
+            state, text = state_of(i)
+            item = QListWidgetItem(f"{self.graph.label(i)}: {text.splitlines()[0] if text else ''}")
+            item.setData(Qt.ItemDataRole.UserRole, i)
+            item.setForeground(QColor(STATES.get(state, "#808890")))
+            item.setToolTip(text)
+            self.list.addItem(item)
