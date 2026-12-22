@@ -1,7 +1,10 @@
 """The Frame Picker in the editor: swapping it in, its settings, and the box on the map (drawn off screen)."""
 import json
+import threading
 
+import numpy as np
 import pytest
+import shapely
 from pyproj import Transformer
 from PySide6.QtCore import QEvent, QPointF, Qt
 from PySide6.QtGui import QMouseEvent
@@ -10,6 +13,7 @@ from PySide6.QtWidgets import QApplication, QLabel, QMenu
 from synthetic import make_project, run
 from tiler.core.common import parse_crs
 from tiler.core.projection import centred
+from tiler.ui import frame_page
 from test_graph import synthetic_graph
 from test_graph_tab import app, on_disk, settle, until, window  # noqa: F401  (fixtures)
 
@@ -132,6 +136,22 @@ def test_the_box_on_the_map(tab):
     settle(tab)
     made = json.loads((tab.graph.interim / "border/frame.json").read_text(encoding="utf-8"))
     assert tab._state("border")[0] == "current" and (made["size_mm"], made["height_mm"]) == (50, 100)
+
+
+def test_neighbours_come_after_the_land(tab, monkeypatch):
+    """They can be big (Canada's coast): the box and its buttons don't wait for them."""
+    go = threading.Event()
+    monkeypatch.setattr(frame_page, "_around", lambda *a: go.wait(60) and np.array([shapely.box(0, 0, 1000, 1000)], dtype=object))
+    try:
+        tab.swap("border", "frame_picker")
+        assert tab.frame.buttons["centre"].isVisible() and not tab.frame.buttons["centre"].isEnabled()       # there before the land is
+        tab._apply("border", {"width_mm": 102.0, "height_mm": 52.0})
+        ready(tab)
+        assert tab.frame.view.box.isVisible() and tab.frame.buttons["centre"].isEnabled() and len(tab.frame._items) == 1
+    finally:
+        go.set()
+    until(lambda: len(tab.frame._items) == 2, "the neighbours on the map")
+    assert tab.frame._items[1].zValue() < tab.frame._items[0].zValue()
 
 
 def test_projection_centred_on_the_box(tab):

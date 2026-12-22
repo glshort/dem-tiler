@@ -30,7 +30,7 @@ AROUND = 1.5                       # neighbours are read this many times the reg
 STEPS = 3000                       # the land is simplified to its longer side by this
 
 
-def _around(kind, ctx, bounds):
+def _around(kind, ctx, bounds, wanted=lambda: True):
     """The land around the region, from the files that are there; none if they can't be read: they are only there to aim by."""
     x0, y0, x1, y1 = bounds
     room = AROUND * max(x1 - x0, y1 - y0)
@@ -38,11 +38,15 @@ def _around(kind, ctx, bounds):
     out = []
     for path, where, _entry in (kind.around(ctx) or [] if hasattr(kind, "around") else []):
         try:
+            if not wanted():
+                break
             if not Path(str(path).split(".zip")[0] + (".zip" if ".zip" in str(path) else "")).exists():
                 continue
             edge = gpd.GeoSeries([shapely.segmentize(near, room / 20)], crs=ctx.crs)
             found = gpd.read_file(open_path(ctx.base, path), bbox=edge, **({"where": where} if where else {})).to_crs(ctx.crs)
-            shapes = shapely.make_valid(np.asarray(found.geometry[found.geometry.notna()].values, dtype=object))
+            shapes = np.asarray(found.geometry[found.geometry.notna()].values, dtype=object)
+            # simplified before it is repaired: Canada's 17 million points take minutes the other way round
+            shapes = shapely.make_valid(shapely.simplify(shapes, 2 * room / STEPS, preserve_topology=False))
             out.append(_polygons(shapely.clip_by_rect(shapes, *near.bounds)))
         except (Exception, SystemExit):
             continue
@@ -50,7 +54,7 @@ def _around(kind, ctx, bounds):
 
 
 def read(kind, ctx):
-    """(land to draw, neighbours to draw, the land as one shape, its bounds)."""
+    """(land to draw, the land as one shape, its bounds)."""
     shapes = np.asarray(kind.land(ctx).values)
     if not len(shapes):
         raise SystemExit("no land with these settings of the region")
@@ -58,7 +62,7 @@ def read(kind, ctx):
     size = max(bounds[2] - bounds[0], bounds[3] - bounds[1])
     rough = shapely.union_all(shapely.make_valid(shapely.simplify(shapes, size / STEPS)))
     shapely.prepare(rough)
-    return blocks_of(shapes, True), blocks_of(_around(kind, ctx, bounds), True), rough, bounds
+    return blocks_of(shapes, True), rough, bounds
 
 
 class BoxItem(QGraphicsItem):
@@ -169,6 +173,7 @@ class FramePage(QWidget):
     run = Signal(str)                                               # node
     recentre = Signal(dict, str)                                    # {node: {setting: value}}, the region's node: to run again
     loaded = Signal(object, object, str)
+    neighbours = Signal(object, object)                             # what was read, blocks to draw: after the land, they can take long
 
     def __init__(self):
         super().__init__()
@@ -176,6 +181,7 @@ class FramePage(QWidget):
         self._job, self._from, self._items = None, None, []
         self._pool = ThreadPoolExecutor(1)
         self.loaded.connect(self._loaded)
+        self.neighbours.connect(self._neighbours)
         self.view = BoxView()
         self.view.moved.connect(self._dragged)
         self.view.let_go.connect(self._say)
@@ -253,6 +259,8 @@ class FramePage(QWidget):
             error = str(e) or type(e).__name__
         try:
             self.loaded.emit(job, result, error)
+            if result:
+                self.neighbours.emit(job, blocks_of(_around(kind, ctx, result[2], lambda: self._job == job), True))
         except RuntimeError:                                        # the window is gone
             pass
 
@@ -262,16 +270,22 @@ class FramePage(QWidget):
         self._drop_land()
         self.error = error
         if result:
-            land, others, rough, bounds, self.crs = result
+            land, rough, bounds, self.crs = result
             self.land = SimpleNamespace(shape=rough, bounds=bounds)
-            none = QPen(Qt.PenStyle.NoPen)
             line = QPen(QColor(LOOKS["land"][1]), 1)
             line.setCosmetic(True)
-            for blocks, fill, pen in ((others, NEIGHBOURS, none), (land, LOOKS["land"][0], line)):
-                item = ShapeItem(blocks, QBrush(QColor(fill)), pen)
-                self._items.append(item)
-                self.view.scene().addItem(item)
+            self._draw(land, LOOKS["land"][0], line, 0)
         self._show()
+
+    def _draw(self, blocks, fill, pen, z):
+        item = ShapeItem(blocks, QBrush(QColor(fill)), pen)
+        item.setZValue(z)
+        self._items.append(item)
+        self.view.scene().addItem(item)
+
+    def _neighbours(self, job, blocks):
+        if job == self._job and blocks:
+            self._draw(blocks, NEIGHBOURS, QPen(Qt.PenStyle.NoPen), -1)
 
     # ---------------------------------------------------------------- the box
     @property
@@ -406,7 +420,7 @@ class FramePage(QWidget):
         self.caption.setText(text)
         self.caption.adjustSize()
         self.go.adjustSize()
-        self.buttons["centre"].setVisible(bool(at))
+        self.buttons["centre"].setVisible(self._job is not None)    # there while the land is read, too: it can take a while
         self.buttons["centre"].adjustSize()
         for button in (self.go, self.buttons["centre"]):            # never both
             button.move(6, 12 + self.caption.height())
