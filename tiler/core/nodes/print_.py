@@ -28,7 +28,7 @@ class Print(Node):
         Setting("cell_nozzle_ratio", "Mesh cell", "number", "Share of the nozzle", "× nozzle", default=0.67, maximum=4, minimum=0.1),
         Setting("rounded_edge", "Rounded outer edge", "toggle", "Extends slightly past the outermost border and grid; tiles need that much room on the plate", default=False),
         Setting("base_mm", "Base thickness", "number", f"Solid base below sea level; also the backer's thickness. Whole layers ({LAYER_MM:g} mm)", "mm", default=BASE_MM,
-                minimum=2, maximum=50),
+                minimum=1, maximum=50),
         Setting("template", "Slicer template", "template", "Bambu Studio project; empty = built-in for the target printer, none = none. Sizes the prime tower",
                 default="", only=("printer", "!" + OTHER)),
         Setting("bed_w_mm", "Bed width", "number", "Printable area, x", "mm", "not set", only=("printer", OTHER)),

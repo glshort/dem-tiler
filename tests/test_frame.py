@@ -126,6 +126,27 @@ def flat_tops(V, F, z):
     return n[on, 2].sum() / 2, on
 
 
+def test_thinnest_base(tmp_path):
+    """1 mm, with connectors and holes; a rounded edge, or a backer below a raised map."""
+    g = tiles_graph(tmp_path, output=None)
+    g.set("print", "base_mm", 0.8)
+    assert "must be from 1 to 50" in g.problems("print")[0]
+    g.set("print", "base_mm", 1.0)
+    g.set("print", "rounded_edge", True)
+    g.save()
+    for backer in (False, True):
+        if backer:
+            g.set("print", "rounded_edge", False)
+            framed(g, width_mm=62.0, height_mm=47.0, backer_mm=4.0, raise_mm=1.0, center=lat_lon(20_000, 15_000), ground_width_km=24.0)
+            g.save()
+        out = run("tiler.core.graph", tmp_path, "--to", "build", "--tiles", "3")
+        assert "1 built" in out and "NOT WATERTIGHT" not in out, out
+        cfg = graph_config(tmp_path, "build")
+        assert (cfg.BASE_MM, cfg.SEA_Z, cfg.DOVETAIL_HEIGHT_MM, cfg.MOUNT_HOLE_DEPTH_MM) == (1, 1 + backer, 0.8, 0.8)
+        V, F, _ = mesh(cfg)
+        assert closed(F) and V[:, 2].min() == 0 and np.isclose(V[:, 2], 0.8, atol=1e-3).any()                                 # ends of pockets and holes
+
+
 @pytest.mark.parametrize("up", [0.0, 3.05])
 def test_backer_and_raised_map(tmp_path, up):
     g = tiles_graph(tmp_path, output=None)

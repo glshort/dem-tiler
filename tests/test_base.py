@@ -27,7 +27,7 @@ def closed(F):
     return (np.unique(e, axis=0, return_counts=True)[1] % 2 == 0).all()
 
 
-@pytest.mark.parametrize("base, deep", [(10, 7.4), (4, 3.0), (2, 1.4), (6, 4.4)])
+@pytest.mark.parametrize("base, deep", [(10, 7.4), (4, 3.0), (2, 1.4), (1, 0.8), (6, 4.4)])
 def test_automatic_depth(base, deep):
     assert connector_depth(0, base) == deep and connector_depth(1.5, base) == 1.5
 
