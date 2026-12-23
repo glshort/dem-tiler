@@ -41,8 +41,7 @@ class ThreeDEP(Source):
 
     def has_data(self, tile, lon, lat, reach):
         from tiler.core.dem_catalog import cog
-        found = cog.tile_has_data(tile.url, lon, lat, reach)
-        return super().has_data(tile, lon, lat, reach) if found is None else found          # can't be read: as if empty, so the next source is asked
+        return cog.tile_has_data(tile.url, lon, lat, reach)
 
 
 class Products(Source):

@@ -23,7 +23,7 @@ import numpy as np
 
 from tiler.core import fetch
 
-VERSION = 2                        # of the rule and the catalogue: a new one puts plans out of date
+VERSION = 3                        # of the rule and the catalogue: a new one puts plans out of date
 BARE, SURFACE = "bare ground", "surface"
 KINDS = ("automatic", BARE, SURFACE)
 CANOPY_M, LAYER_MM, DEFAULT_EXAG = 30.0, 0.08, 2.0          # automatic: bare ground where 30 m of trees would be more than a layer, at the default exaggeration
@@ -80,8 +80,8 @@ class Source:
         raise NotImplementedError
 
     def has_data(self, tile, lon, lat, reach):
-        """The points one of its tiles really has data at, or within `reach` (m) of. A source that can't look into a tile without downloading it: none."""
-        return np.zeros(len(lon), bool)
+        """The points one of its tiles really has data at, or within `reach` (m) of; None if it can't look into a tile without downloading it."""
+        return None
 
     def about(self):
         return {"name": self.name, "label": self.label, "folder": self.folder, "cell_m": self.cell_m, "kind": self.kind, "datum": self.datum,
@@ -151,23 +151,35 @@ def plan(points, target_m, kind, say=print, catalogue=None):
     return out
 
 
-PARTIAL = 0.25                     # a tile this much smaller than the source's usual one may be mostly empty: it is looked into
+PARTIAL = 0.25                     # a tile this much smaller than the source's usual one may be mostly empty (only where it can't be looked into)
 
 
 def covered(tiles, lon, lat, source=None, reach=0.0):
-    """The points a source's tiles have data for: those in a 1 x 1 degree tile of normal size, or all of them for other tiles. One over a border or
-    a coast is smaller: there the points it really has data at (Source.has_data), or within `reach` (m) of, since the area's margin lies in the sea.
-    Without that look a coast would have the next, finer source fetched for nothing."""
+    """The points a source's tiles have data for. 1 x 1 degree tiles are looked into (Source.has_data): one over a border or a coast is partly
+    empty, whatever its size. A point within `reach` (m) of data counts, too: the area's margin lies in the sea, and a finer source would be fetched
+    for nothing. Where a look isn't possible, a tile of normal size counts as full, a much smaller one as empty. Other tiles: the points inside
+    their boxes, grown by `reach`; all points if a tile has no box."""
+    out = np.zeros(len(lon), bool)
     if any(t.cell is None for t in tiles):
-        return np.ones(len(lon), bool)
+        for t in tiles:
+            if not t.around:
+                return np.ones(len(lon), bool)
+            west, south, east, north = t.around
+            up = reach / 111_320.0
+            side = up / max(0.01, math.cos(math.radians(max(abs(south), abs(north)))))
+            out |= (lat >= south - up) & (lat <= north + up) & ((lon - west + side) % 360 <= (east - west) % 360 + 2 * side)      # % 360: across 180, too
+        return out
+    with ThreadPoolExecutor(AT_ONCE) as pool:
+        looks = list(pool.map(lambda t: source.has_data(t, lon, lat, reach) if source is not None else None, tiles))
     usual = np.median([t.size or 0 for t in tiles])
-    full = {t.cell for t in tiles if (t.size or 0) >= PARTIAL * usual}
-    out = np.array([c in full for c in zip(np.floor(lat).astype(int).tolist(), (((np.floor(lon).astype(int) + 180) % 360) - 180).tolist())], bool)
-    small = [t for t in tiles if t.cell not in full] if source is not None else []
-    if small and not out.all():
-        with ThreadPoolExecutor(AT_ONCE) as pool:
-            for has in pool.map(lambda t: source.has_data(t, lon, lat, reach), small):
-                out |= has
+    full = set()
+    for t, has in zip(tiles, looks):
+        if has is not None:
+            out |= has
+        elif (t.size or 0) >= PARTIAL * usual:
+            full.add(t.cell)
+    if full:
+        out |= np.array([c in full for c in zip(np.floor(lat).astype(int).tolist(), (((np.floor(lon).astype(int) + 180) % 360) - 180).tolist())], bool)
     return out
 
 

@@ -64,8 +64,9 @@ def test_each_source_covers_what_it_can():
     assert [s["name"] for s in dem_catalog.plan((lon, lat), 50, SURFACE, catalogue=[ned, glo], say=lambda *a: None)["sources"]] == ["glo"]
 
 
-def test_small_tiles_are_looked_into(tmp_path, monkeypatch):
-    """A tile over a coast is small because of the sea: the next source isn't fetched there. One that stops at a border is small, too: there it is."""
+def test_tiles_are_looked_into(tmp_path, monkeypatch):
+    """A tile over a coast is partly empty because of the sea: the next source isn't fetched there. One that stops at a border is, too: there it is,
+    also when it is the map's only tile (nothing to compare its size with)."""
     from tiler.core.dem_catalog import cog
     ned = usgs.ThreeDEP("13", "1/3 arc-second", 10, "ned")
     a = np.full((400, 400), -999999.0, "float32")
@@ -75,7 +76,11 @@ def test_small_tiles_are_looked_into(tmp_path, monkeypatch):
         d.write(a, 1)
     monkeypatch.setattr(cog, "remote", lambda url: str(tmp_path / url))
     sizes = {(19, -157): 100, (19, -156): 5, (19, -158): 90}
-    monkeypatch.setattr(ned, "tiles", lambda lon, lat, say=print: [dem_catalog.Tile(f"{c}.tif", "small.tif", sizes[c], c)
+    for west in (-157, -158):
+        with rasterio.open(tmp_path / f"full{west}.tif", "w", driver="GTiff", dtype="float32", count=1, width=400, height=400, crs="EPSG:4269",
+                           transform=from_origin(west, 20, 1 / 400, 1 / 400), nodata=-999999.0) as d:
+            d.write(np.ones((400, 400), "float32"), 1)
+    monkeypatch.setattr(ned, "tiles", lambda lon, lat, say=print: [dem_catalog.Tile(f"{c}.tif", "small.tif" if c[1] == -156 else f"full{c[1]}.tif", sizes[c], c)
                                                                    for c in sorted(dem_catalog.degree_cells(lon, lat)) if c in sizes])
 
     def asked(lon, lat=19.5):
@@ -85,9 +90,27 @@ def test_small_tiles_are_looked_into(tmp_path, monkeypatch):
     coast = [-157.5, -156.5, -155.9, -155.76, -155.748]    # the last one: 200 m out at sea, in the margin (290 m)
     assert asked(coast) == set()
     assert asked([*coast, -155.5]) == {(19, -156)}         # land far from its data
+    assert asked([-155.9, -155.5]) == {(19, -156)} and asked([-155.9, -155.8]) == set()        # its only tile
     monkeypatch.setattr(cog, "remote", lambda url: str(tmp_path / "gone.tif"))
     assert asked(coast) == {(19, -156)}                    # can't be read: the next source, as before
     monkeypatch.undo()
+
+
+def test_listed_tiles_cover_only_their_boxes(monkeypatch):
+    """Lidar in one corner of the map: the world source fills the rest (it was left without heights). Not for the margin just outside a tile."""
+    lidar = usgs.Products("x", "lidar", 1, "lidar", [(-180, -90, 180, 90)])
+    monkeypatch.setattr(lidar, "listed", lambda south, west: [
+        {"title": "a", "downloadURL": "https://x/a.tif", "sizeInBytes": 9, "boundingBox": {"minX": -71.5, "maxX": -71.0, "minY": 45.0, "maxY": 45.5}}])
+
+    def filled(lon):
+        glo = Fake("glo", 30, SURFACE, world=True, has={(45, -72): 40, (45, -71): 40})
+        plan = dem_catalog.plan((np.array(lon), np.full(len(lon), 45.2)), 29, BARE, catalogue=[lidar, glo], say=lambda *a: None)
+        assert plan["sources"][0]["name"] == "lidar"
+        return glo.asked
+    assert filled([-71.4, -71.1]) == set() and filled([-71.4, -71.1, -70.998]) == set()       # 160 m outside: the margin
+    assert filled([-71.4, -71.9]) == {(45, -72)}
+    across = [dem_catalog.Tile("a", "", around=(179.9, 51, -179.9, 52))]
+    assert dem_catalog.covered(across, np.array([179.95, -179.95, 179.5, 0.0]), np.full(4, 51.5)).tolist() == [True, True, False, False]
 
 
 def test_looking_into_a_tile_across_180(tmp_path, monkeypatch):
