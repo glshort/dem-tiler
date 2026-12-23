@@ -79,6 +79,10 @@ class Source:
         """[Tile] for the area these points cover."""
         raise NotImplementedError
 
+    def has_data(self, tile, lon, lat, reach):
+        """The points one of its tiles really has data at, or within `reach` (m) of. A source that can't look into a tile without downloading it: none."""
+        return np.zeros(len(lon), bool)
+
     def about(self):
         return {"name": self.name, "label": self.label, "folder": self.folder, "cell_m": self.cell_m, "kind": self.kind, "datum": self.datum,
                 "info": self.info}
@@ -138,7 +142,7 @@ def plan(points, target_m, kind, say=print, catalogue=None):
         if not tiles:
             continue
         if not s.world:
-            left &= ~(mine & covered(tiles, lon, lat))
+            left &= ~(mine & covered(tiles, lon, lat, s, MARGIN_CELLS * FINER * target_m))
         out["sources"].append(s.about())
         out["tiles"] += [{"path": t.path, "url": t.url, "size": t.size, "source": s.name, **({"window": list(t.window)} if t.window else {}),
                           **({"around": [round(float(v), 5) for v in t.around]} if t.around else {})}
@@ -147,17 +151,24 @@ def plan(points, target_m, kind, say=print, catalogue=None):
     return out
 
 
-PARTIAL = 0.25                     # a tile this much smaller than the source's usual one may be mostly empty: the next source is fetched there too
+PARTIAL = 0.25                     # a tile this much smaller than the source's usual one may be mostly empty: it is looked into
 
 
-def covered(tiles, lon, lat):
-    """The points a source's tiles have data for, as far as can be told without reading them: those in a 1 x 1 degree tile of normal size
-    (one over a border or a coast is smaller), or all of them for other tiles."""
+def covered(tiles, lon, lat, source=None, reach=0.0):
+    """The points a source's tiles have data for: those in a 1 x 1 degree tile of normal size, or all of them for other tiles. One over a border or
+    a coast is smaller: there the points it really has data at (Source.has_data), or within `reach` (m) of, since the area's margin lies in the sea.
+    Without that look a coast would have the next, finer source fetched for nothing."""
     if any(t.cell is None for t in tiles):
         return np.ones(len(lon), bool)
     usual = np.median([t.size or 0 for t in tiles])
     full = {t.cell for t in tiles if (t.size or 0) >= PARTIAL * usual}
-    return np.array([c in full for c in zip(np.floor(lat).astype(int).tolist(), (((np.floor(lon).astype(int) + 180) % 360) - 180).tolist())], bool)
+    out = np.array([c in full for c in zip(np.floor(lat).astype(int).tolist(), (((np.floor(lon).astype(int) + 180) % 360) - 180).tolist())], bool)
+    small = [t for t in tiles if t.cell not in full] if source is not None else []
+    if small and not out.all():
+        with ThreadPoolExecutor(AT_ONCE) as pool:
+            for has in pool.map(lambda t: source.has_data(t, lon, lat, reach), small):
+                out |= has
+    return out
 
 
 def write_plan(path, plan_):

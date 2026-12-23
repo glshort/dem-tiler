@@ -130,6 +130,29 @@ class CogBlocks(Source):
         return out
 
 
+def tile_has_data(url, lon, lat, reach, look_m=500.0):
+    """The points a GeoTIFF in degrees has data at, or within `reach` (m) of, read from its coarse copy (cells of about look_m: a small request).
+    None if it can't be read."""
+    import rasterio
+    try:
+        with _env(), rasterio.open(remote(url)) as d:
+            per_degree = 111_320.0
+            shape = tuple(max(1, min(n, round(n * abs(size) * per_degree / look_m))) for n, size in ((d.height, d.transform.e), (d.width, d.transform.a)))
+            have = ~np.ma.getmaskarray(d.read(1, out_shape=shape, masked=True))
+            west, south, east, north = d.bounds
+    except rasterio.errors.RasterioError:
+        return None
+    high, wide = (north - south) / shape[0], (east - west) / shape[1]          # one coarse cell, in degrees
+    narrow = min(high, wide * np.cos(np.radians((south + north) / 2))) * per_degree
+    pad = int(np.ceil(reach / narrow)) + 1                                     # + 1: the coast inside a coarse cell
+    have = _grow(np.pad(have, pad), pad)
+    lon = west + (np.asarray(lon, float) - west + 180) % 360 - 180             # on the tile's side of 180
+    r, c = np.floor((north - np.asarray(lat, float)) / high).astype(int) + pad, np.floor((lon - west) / wide).astype(int) + pad
+    out = (r >= 0) & (r < have.shape[0]) & (c >= 0) & (c < have.shape[1])
+    out[out] = have[r[out], c[out]]
+    return out
+
+
 def _grow(a, cells):
     """True cells grown by `cells` in every direction (a square)."""
     out = a.copy()

@@ -39,6 +39,12 @@ class ThreeDEP(Source):
         return [Tile(f"{self.folder}USGS_{self.code}_{urls[u]}.tif", u, size, cells[urls[u]]) for u, size in sorted(there.items())]
 
 
+    def has_data(self, tile, lon, lat, reach):
+        from tiler.core.dem_catalog import cog
+        found = cog.tile_has_data(tile.url, lon, lat, reach)
+        return super().has_data(tile, lon, lat, reach) if found is None else found          # can't be read: as if empty, so the next source is asked
+
+
 class Products(Source):
     """A dataset the National Map lists tile by tile, from survey projects that overlap (Alaska's IfSAR, the 1 m lidar): asked for per 1 x 1 degree,
     the newest tile first; an older one only where the newer ones leave points uncovered. Tiles are told apart by their bounding boxes."""

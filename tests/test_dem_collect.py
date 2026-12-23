@@ -64,6 +64,41 @@ def test_each_source_covers_what_it_can():
     assert [s["name"] for s in dem_catalog.plan((lon, lat), 50, SURFACE, catalogue=[ned, glo], say=lambda *a: None)["sources"]] == ["glo"]
 
 
+def test_small_tiles_are_looked_into(tmp_path, monkeypatch):
+    """A tile over a coast is small because of the sea: the next source isn't fetched there. One that stops at a border is small, too: there it is."""
+    from tiler.core.dem_catalog import cog
+    ned = usgs.ThreeDEP("13", "1/3 arc-second", 10, "ned")
+    a = np.full((400, 400), -999999.0, "float32")
+    a[:, :100] = 5.0                                       # data in the western quarter only: -156 to -155.75
+    with rasterio.open(tmp_path / "small.tif", "w", driver="GTiff", dtype="float32", count=1, width=400, height=400, crs="EPSG:4269",
+                       transform=from_origin(-156, 20, 1 / 400, 1 / 400), nodata=-999999.0) as d:
+        d.write(a, 1)
+    monkeypatch.setattr(cog, "remote", lambda url: str(tmp_path / url))
+    sizes = {(19, -157): 100, (19, -156): 5, (19, -158): 90}
+    monkeypatch.setattr(ned, "tiles", lambda lon, lat, say=print: [dem_catalog.Tile(f"{c}.tif", "small.tif", sizes[c], c)
+                                                                   for c in sorted(dem_catalog.degree_cells(lon, lat)) if c in sizes])
+
+    def asked(lon, lat=19.5):
+        lidar = Fake("lidar", 1, BARE, has={(19, -156): 9, (18, -156): 9})
+        dem_catalog.plan((np.array(lon), np.full(len(lon), lat)), 29, BARE, catalogue=[ned, lidar], say=lambda *a: None)
+        return lidar.asked
+    coast = [-157.5, -156.5, -155.9, -155.76, -155.748]    # the last one: 200 m out at sea, in the margin (290 m)
+    assert asked(coast) == set()
+    assert asked([*coast, -155.5]) == {(19, -156)}         # land far from its data
+    monkeypatch.setattr(cog, "remote", lambda url: str(tmp_path / "gone.tif"))
+    assert asked(coast) == {(19, -156)}                    # can't be read: the next source, as before
+    monkeypatch.undo()
+
+
+def test_looking_into_a_tile_across_180(tmp_path, monkeypatch):
+    from tiler.core.dem_catalog import cog
+    with rasterio.open(tmp_path / "t.tif", "w", driver="GTiff", dtype="float32", count=1, width=100, height=100, crs="EPSG:4269",
+                       transform=from_origin(179, 52, 0.01, 0.01), nodata=-1.0) as d:
+        d.write(np.ones((100, 100), "float32"), 1)
+    monkeypatch.setattr(cog, "remote", lambda url: str(tmp_path / url))
+    assert cog.tile_has_data("t.tif", [179.5, -179.999, -179.5, 179.5, 178.5], [51.5, 51.5, 51.5, 52.001, 51.5], 200).tolist() == [True, True, False, True, False]
+
+
 def test_copernicus_names():
     glo90, glo30 = copernicus.SOURCES
     assert glo90.tile_name(59, -134) == "Copernicus_DSM_COG_30_N59_00_W134_00_DEM"
