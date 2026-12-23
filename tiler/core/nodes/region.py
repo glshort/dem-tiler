@@ -152,10 +152,10 @@ class Region(Node):
         s = ctx.s
         if s.template == US_STATES:
             states = self.states(ctx)
-            alone = us_states.alaska_alone(states)
+            own = us_states.own_coast(states)
             codes = ", ".join(f"'{c}'" for c in states)
-            return {"crs": s.crs or us_states.projection(states), "files": [SHARED + (us_states.DNR if alone else us_states.OUTLINES)],
-                    "layer": None, "where": None if alone else f"STUSPS IN ({codes})", "box": None, "values": None, "cells": None,
+            return {"crs": s.crs or us_states.projection(states), "files": [SHARED + (own[0] if own else us_states.OUTLINES)],
+                    "layer": None, "where": own[3] if own else f"STUSPS IN ({codes})", "box": None, "values": None, "cells": None,
                     "neighbours": SHARED + us_states.COUNTRIES, "neighbours_where": "ADM0_A3 <> 'USA'"}
         return {"crs": s.crs, "files": [s.source], "layer": s.layer or None, "where": s.where or None, "box": s.box or None, "values": s.values or None,
                 "cells": s.cells or None, "neighbours": s.neighbours or None, "neighbours_where": s.neighbours_where or None}
@@ -171,7 +171,8 @@ class Region(Node):
     def listing(self, ctx):
         if ctx.s.template != US_STATES or self.problems(ctx):
             return ""
-        return us_states.DNR_ENTRY if us_states.alaska_alone(self.states(ctx)) else us_states.OUTLINES_ENTRY
+        own = us_states.own_coast(self.states(ctx))
+        return own[2] if own else us_states.OUTLINES_ENTRY
 
     def neighbours_listing(self, ctx):
         """For the Border node, which reads the neighbours only for a strip of sea."""

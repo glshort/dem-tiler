@@ -41,7 +41,7 @@ OUTLINES_ENTRY = """## outlines/us_states/cb_2023_us_state_500k.zip
 - url: https://www2.census.gov/geo/tiger/GENZ2023/shp/cb_2023_us_state_500k.zip
 - page: https://www.census.gov/geographies/mapping-files/time-series/geo/cartographic-boundary.html
 - what: US Census Bureau cartographic boundary file: states, 1:500,000, 2023
-- used by: Print Region (but Alaska alone: the DNR coastline); Unmapped Land Mask (the other states), if the map shows the land around
+- used by: Print Region (but Alaska or Hawaii alone: the state's own coastline); Unmapped Land Mask (the other states), if the map shows the land around
 - licence: public domain (US government)
 - size: 3249332
 - sha256: 4a9b4f5cf993cd23738ac49b58fbb556f1f097fcf5e404a9dc10348dd41f7432
@@ -104,6 +104,26 @@ DNR_ENTRY = f"""## {DNR}
 - varies: made by the map service on request, so its bytes differ each time
 - about: {DNR_BYTES}
 """
+
+# Hawaii alone: the state's own coastline of the main islands, 1:24,000 (the Census outline is up to 200 m off here and there, and has the specks
+# of the north-western islands, 2,000 km long, in it)
+HAWAII_COAST = "outlines/hawaii_coast/hawaii_coastline.json"
+HAWAII_COAST_BYTES = 3_632_247        # as it came on 2026-12-23
+HAWAII_COAST_ENTRY = f"""## {HAWAII_COAST}
+- service: https://geodata.hawaii.gov/arcgis/rest/services/Terrestrial/MapServer/3
+- page: https://geoportal.hawaii.gov (Coastline)
+- what: Hawaii Statewide GIS Program, coastline of the main Hawaiian Islands from USGS 1:24,000 maps of 1983 (polygons, UTM 4N), as Esri JSON
+- used by: Print Region, and through it the Outer Border
+- licence: public (State of Hawaii, USGS)
+- cite: Hawaii Statewide GIS Program, Coastline (from U.S. Geological Survey Digital Line Graphs, 1983). https://geoportal.hawaii.gov
+- note: land made by lava since 1983 is not in it
+- varies: made by the map service on request, so its bytes may differ each time
+- about: {HAWAII_COAST_BYTES}
+"""
+
+# a state mapped alone that has a coastline of its own: file, bytes, its entry in SOURCES.md, filter
+OWN_COASTS = {"AK": (DNR, DNR_BYTES, DNR_ENTRY, None), "HI": (HAWAII_COAST, HAWAII_COAST_BYTES, HAWAII_COAST_ENTRY, "water = 0")}
+MAIN_ISLANDS = (-160.26, 18.91, -154.80, 22.24)         # what Hawaii's own coastline covers (its bounds in us_states.json reach to Kure)
 
 # Alaska alone: lakes and rivers from 3DHP, NHD's successor, drawn from the IfSAR heights (with other states NHD: the attributes differ)
 HYDRO_3DHP = "water/3dhp/3dhp_all_Alaska_20260112_GPKG.zip"
@@ -198,6 +218,11 @@ def alaska_alone(states):
     return list(states) == ["AK"]
 
 
+def own_coast(states):
+    """(file, bytes, entry, filter) of the state's own coastline, if one is mapped alone and has it; else None: the Census outlines."""
+    return OWN_COASTS.get(states[0]) if len(states) == 1 else None
+
+
 def near_canada(states):
     return any(data()["states"][s]["canada"] for s in states)
 
@@ -231,7 +256,7 @@ def download_bytes(states, sea=False, around=False):
     unknown size count 0."""
     kinds = listed_glaciers(states)
     return (FIXED_BYTES + (COUNTRIES_BYTES if sea or around else 0) + (CANADA_BYTES if around and near_canada(states) else 0)
-            + (DNR_BYTES if alaska_alone(states) else 0) + (ALASKA_ICE_BYTES if "alaska" in kinds else 0) + (WEST_ICE_BYTES if "west" in kinds else 0)
+            + (own_coast(states)[1] if own_coast(states) else 0) + (ALASKA_ICE_BYTES if "alaska" in kinds else 0) + (WEST_ICE_BYTES if "west" in kinds else 0)
             + sum(RIVER_FILES[r][1] for r in river_regions(states))
             + (HYDRO_3DHP_BYTES if alaska_alone(states) else 0))
 
@@ -249,6 +274,8 @@ def by_hand(states, around=False):
 
 
 def _bounds(states):
+    if list(states) == ["HI"]:
+        return MAIN_ISLANDS
     boxes = [data()["states"][s]["bounds"] for s in states]
     return min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes)
 
@@ -286,6 +313,6 @@ def sources_list(name, states, sea=False, around=False):
     kinds = listed_glaciers(states)
     out = [HEAD.format(name=name, states=in_words(states), outlines=OUTLINES_ENTRY), *map(rivers_entry, river_regions(states)),
            *([COUNTRIES_ENTRY] if sea or around else []), *([CANADA_ENTRY] if around and near_canada(states) else []),
-           *([DNR_ENTRY] if alaska_alone(states) else []), *([ALASKA_ICE_ENTRY] if "alaska" in kinds else []),
+           *([own_coast(states)[2]] if own_coast(states) else []), *([ALASKA_ICE_ENTRY] if "alaska" in kinds else []),
            *([WEST_ICE_ENTRY] if "west" in kinds else []), *([HYDRO_3DHP_ENTRY] if alaska_alone(states) else [])]
     return "\n".join(out)

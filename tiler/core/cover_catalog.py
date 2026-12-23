@@ -7,7 +7,7 @@ so a stage asks the plan for them instead of a fixed list. One provider and one 
 Automatic: the first national source whose data really covers the map (Annual NLCD for the lower 48 and for Hawaii, NLCD for Alaska, NRCan for
 Canada; read from a coarse copy, so a point across a border counts as abroad), else ESA WorldCover, which covers the world. Esri's annual map is used only when asked for.
 Before those, when the map's cell is under 60 m (twice the national 30 m), a regional fine source that covers the whole map (FINE: Iowa's 1 m,
-the Chesapeake Bay watershed's 1 m, EPA's 1 m for the rest of PA, WV and VA, NOAA C-CAP's refined 1 m for Maine, Rhode Island and some coasts, C-CAP 2016 1 m for MA and CT, Texas 10 m): of those, the coarsest with cells at most half the map's, else the finest.
+the Chesapeake Bay watershed's 1 m, EPA's 1 m for the rest of PA, WV and VA, NOAA C-CAP's refined 1 m for Maine, Rhode Island and some coasts, C-CAP 2016 1 m for MA and CT, C-CAP 2.4 m for Hawaii, Texas 10 m): of those, the coarsest with cells at most half the map's, else the finest.
 A map that reaches across two of them gets neither (their classes differ): the national source then.
 The year: COVER_YEAR, "latest" (the default) = the provider's most recent.
 
@@ -401,6 +401,32 @@ class CcapRefined(Provider):
         return out
 
 
+class CcapHawaii(Provider):
+    """NOAA C-CAP 2.4 m land cover of the main Hawaiian Islands, all classes, about 2005 and 2010/11: two zips a year, the Big Island (UTM 5N) and
+    all the others (UTM 4N), a GeoTIFF in each. 0: the sea and outside."""
+    URL = CCAP_BLOB + "Refined_C-CAP_High-Resolution_Land_Cover_Classification/Pacific/{}_ccap_hires_landcover_{}.zip"
+    FILES = {2005: (("hi_hawaii_2005", "20150122"), ("hi_islands_north_2005", "20081119")),
+             2010: (("hi_hawaii_2010", "20150120"), ("hi_islands_north_2011", "20240905"))}
+    BOXES = ((-156.2, 18.8, -154.7, 20.4), (-160.4, 20.4, -155.8, 22.35))        # as in FILES; the channel between them is at 20.4 N
+
+    def __init__(self, year=2010):
+        super().__init__(f"ccap_hires_hi_{year}", "ccap_hawaii", f"C-CAP 2.4 m land cover Hawaii {year}", 2.4, Ccap2016(2016).roles,
+                         {**CCAP_INFO, "what": f"NOAA C-CAP high resolution land cover, Hawaii {'2010/2011' if year == 2010 else year}, 2.4 m, one zip for "
+                                               f"the Big Island and one for the other islands ({Ccap2016.CLASSES})",
+                          "page": "https://coast.noaa.gov/digitalcoast/data/ccaphighres.html",
+                          "cite": f"NOAA Office for Coastal Management. C-CAP High-Resolution Land Cover, Hawaii {'2010/2011' if year == 2010 else year}. "
+                                  "https://coast.noaa.gov/digitalcoast/data/ccaphighres.html"}, year)
+
+    def covers(self, lon, lat):
+        return _in_boxes(lon, lat, self.BOXES)
+
+    def tiles(self, lon, lat, say=print):
+        urls = [at(self.URL.format(*f)) for f, box in zip(self.FILES[self.year], self.BOXES) if _in_boxes(lon, lat, [box]).any()]
+        say(f"  {self.label}: {len(urls)} file{'s' * (len(urls) != 1)}")
+        found = sizes(urls, say)
+        return [Tile(f"{self.folder}{u.rsplit('/', 1)[1]}", u, found.get(u)) for u in urls]
+
+
 class CcapLayer(Provider):
     """One of NOAA C-CAP's first 1 m layers, canopy (1 trees, 2 scrub / shrub) or open water (1): one COG per state (25 states, often only
     part of the state; Hawaii per county), fetched in blocks. 0 means both "none here" and "outside", so a point counts as covered where the
@@ -501,11 +527,13 @@ class Esri(Provider):
 # ---------------------------------------------------------------- the rule
 YEARS = {"nlcd": tuple(range(1985, 2026)), "nlcd_hawaii": tuple(range(2000, 2026)), "nlcd_alaska": (2001, 2011, 2016), "nrcan": (2010, 2015, 2020),
          "worldcover": (2020, 2021), "esri": (2017, 2018, 2019, 2020, 2021, 2022, 2023), "iowa_hrlc": (2009,),
-         "chesapeake": (2013, 2017, 2021), "epa_region3": (2021,), "ccap_refined": (2021,), "ccap_2016": (2016,), "texas_10m": (2021,)}
+         "chesapeake": (2013, 2017, 2021), "epa_region3": (2021,), "ccap_refined": (2021,), "ccap_2016": (2016,),
+         "ccap_hawaii": (2005, 2010), "texas_10m": (2021,)}
 MAKE = {"nlcd": AnnualNLCD, "nlcd_hawaii": AnnualNLCDHawaii, "nlcd_alaska": lambda y: NLCD(y, "AK"), "nrcan": NRCan, "worldcover": WorldCover,
-        "esri": Esri, "iowa_hrlc": IowaHRLC, "chesapeake": Chesapeake, "epa_region3": EpaRegion3, "ccap_refined": CcapRefined, "ccap_2016": Ccap2016, "texas_10m": Texas10m}
+        "esri": Esri, "iowa_hrlc": IowaHRLC, "chesapeake": Chesapeake, "epa_region3": EpaRegion3, "ccap_refined": CcapRefined, "ccap_2016": Ccap2016,
+        "ccap_hawaii": CcapHawaii, "texas_10m": Texas10m}
 AUTOMATIC = ("nlcd", "nlcd_hawaii", "nlcd_alaska", "nrcan", "worldcover")             # in this order; the last covers the world
-FINE = ("iowa_hrlc", "chesapeake", "epa_region3", "ccap_refined", "ccap_2016", "texas_10m")    # automatic, before those, when the map's cell is finer than twice theirs (30 m): regional sources
+FINE = ("iowa_hrlc", "chesapeake", "epa_region3", "ccap_refined", "ccap_2016", "ccap_hawaii", "texas_10m")    # automatic, before those, when the map's cell is finer than twice theirs (30 m): regional sources
 NATIONAL_CELL_M = 30.0
 PROVIDERS = ("automatic", *MAKE)
 ALL_YEARS = tuple(sorted({y for ys in YEARS.values() for y in ys}, reverse=True))

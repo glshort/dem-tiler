@@ -133,6 +133,28 @@ def test_fine_sources_by_cell(monkeypatch):
     assert [t.path for t in tiles] == ["land_cover/texas_landcover_2021/TX_10m_landcover_2021.zip"] and tiles[0].size > 1e9
 
 
+def test_hawaii_at_fine_scales(monkeypatch):
+    """C-CAP's 2.4 m files: automatic when the map's cell is under 60 m; one zip for the Big Island, one for the others; its water is an extra."""
+    from tiler.core import water_catalog
+    monkeypatch.setattr(cover_catalog, "sizes", lambda urls, say: {u: 10 for u in urls})
+    monkeypatch.setattr(cog.CogBlocks, "covers", lambda self, lon, lat: np.ones(len(lon), bool))              # C-CAP's 1 m water
+    monkeypatch.setattr(cover_catalog.CcapRefined, "covers", lambda self, lon, lat: np.zeros(len(lon), bool))
+    lihue, hilo = (np.array([-159.40, -159.38]), np.array([21.97, 21.99])), (np.array([-155.10, -155.08]), np.array([19.70, 19.72]))
+    assert cover_catalog.choose("automatic", *lihue, cell_m=47.0).name == "ccap_hires_hi_2010"
+    assert cover_catalog.choose("automatic", *lihue, cell_m=47.0, year=2005).name == "ccap_hires_hi_2005"
+    assert cover_catalog.choose("automatic", *lihue, cell_m=47.0, year=2020).name == "annual_nlcd_hi_2020"
+    assert cover_catalog.choose("automatic", *lihue, cell_m=134.0).name == "annual_nlcd_hi_2025"
+    names = lambda pts, y=2010: [t.path.rsplit("/", 1)[1] for t in cover_catalog.CcapHawaii(y).tiles(*pts, say=lambda *a: None)]
+    north, big = "hi_islands_north_2011_ccap_hires_landcover_20240905.zip", "hi_hawaii_2010_ccap_hires_landcover_20150120.zip"
+    assert names(lihue) == [north] and names(hilo) == [big]
+    both = np.concatenate([lihue[0], hilo[0]]), np.concatenate([lihue[1], hilo[1]])
+    assert names(both) == [big, north] and names(hilo, 2005) == ["hi_hawaii_2005_ccap_hires_landcover_20150122.zip"]
+    assert "forest" not in cover_catalog.plan(lihue, "automatic", True, say=lambda *a: None, cell_m=47.0)    # its own trees are fine enough
+    assert water_catalog.choose_extra("nhd", *lihue, 12.0)[0].name == "ccap_hires_hi_2010"
+    assert water_catalog.choose_extra("nhd", *lihue, 3.0)[0].name == "ccap_water"
+    assert water_catalog.choose_extra("nhd", *lihue, 47.0) is None
+
+
 def test_forest_from_a_finer_canopy_layer(tmp_path):
     """Where the provider is too coarse for the map, the forest role comes from C-CAP's 1 m canopy, if it covers the map: its own folder and
     class, its files in the plan, listed among the sources (so they count and are cited); the other roles keep the provider's."""

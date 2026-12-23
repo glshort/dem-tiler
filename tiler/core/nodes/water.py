@@ -20,7 +20,7 @@ from tiler.core.settings import Setting
 from tiler.core.sources import shared_folder
 from tiler.core.us_states import RIVER_MM2
 
-EXTRA_VERSION = 1                  # of the way extra water from a raster is added (add_extra)
+EXTRA_VERSION = 2                  # of the way extra water from a raster is added (add_extra)
 EXTRA_GAP_CELLS = 2                # extra water within this many raster cells of the polygons is theirs (at least; or the polygons' own detail)
 
 
@@ -104,15 +104,20 @@ class WaterData(Node):
 
 
 # ---------------------------------------------------------------- the layer
-def add_extra(water, extra, cell, min_area=0.0, detail=0.0):
+def add_extra(water, extra, cell, min_area=0.0, detail=0.0, land=None):
     """The polygons `water` plus the raster's `extra` water where they have none. Within 2 x gap of the polygons (gap: their detail on the
     ground, at least EXTRA_GAP_CELLS cells) the water is theirs: their outlines win, and a shore the raster draws a little elsewhere adds
     nothing. Of the rest, pieces of at least min_area m2 are added, grown back over that strip within the raster's water so a creek still
-    reaches its lake (taking the raster's shore only right there). Returns (water, the pieces added)."""
+    reaches its lake (taking the raster's shore only right there). With `land`, the coastline is treated the same way: the raster's water off the
+    land is sea, and what lies along it is only another drawing of the shore. Returns (water, the pieces added)."""
+    sea = Polygon()
+    if land is not None and not extra.is_empty:
+        sea, extra = polys_only(shapely.difference(extra, land)), polys_only(shapely.intersection(extra, land))
     if extra.is_empty:
         return water, []
     reach = 2 * max(EXTRA_GAP_CELLS * cell, detail)
-    own = polys_only(extra.difference(water.buffer(reach, quad_segs=4))) if not water.is_empty else extra
+    theirs = shapely.union_all([g.buffer(reach, quad_segs=4) for g in (water, sea) if not g.is_empty])
+    own = polys_only(extra.difference(theirs)) if not theirs.is_empty else extra
     pieces = np.array([p for p in shapely.get_parts(own) if p.area >= max(min_area, cell * cell)], dtype=object)
     if not len(pieces):
         return water, []
@@ -169,17 +174,16 @@ def make(C, polygons, rivers, masks, border, cell, s, hints, edit=None):
             water = polys_only(shapely.force_2d(water))
     if polygons.files and water.is_empty:
         warn(f"no lakes or rivers on this map: check {hints[0]}")
-    extra_added = []
+    extra_added, land = [], read_area(masks, crs)
     if extra:
         raster, _ = read_raster_union(C, extra["paths"], extra["values"], cell, border.bounds, f"Reading the water of {extra['label']}")
         with step(f"Adding water the polygons lack, from {extra['label']}"):
             cell = max(cell, extra["cell_m"] or 0)            # read_raster_union never traces finer than the raster
-            water, extra_added = add_extra(water, raster, cell, s.min_source_km2 * 1e6, extra["detail_m"])
+            water, extra_added = add_extra(water, raster, cell, s.min_source_km2 * 1e6, extra["detail_m"], land)
         more = sum(p.area for p in extra_added)
         info(f"  {len(extra_added):,} pieces of water added from {extra['label']}, "
              + (f"{more / 1e6:,.2f} km2" if more >= 1e5 else f"{more:,.0f} m2"))
     with step("Clipping to the land mask" + (" and the unmapped land" if len(masks) > 1 else "")):
-        land = read_area(masks, crs)
         source = [p for p in shapely.get_parts(polys_only(water.intersection(land))) if not p.is_empty]
     if rivers.files:
         with step("Reading the rivers drawn as lines"):

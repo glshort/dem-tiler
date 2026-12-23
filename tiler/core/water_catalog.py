@@ -31,7 +31,8 @@ ROOT = Path(__file__).resolve().parents[2]
 PROVIDERS = ("automatic", "nhd", "osm")
 EXTRA = ("automatic", "none")      # WATER_EXTRA
 DETAIL_M = {"nhd": 12.0, "osm": 10.0}      # what the polygons show on the ground, about (NHD: 1 : 24,000 maps; OSM: traced on imagery, uneven)
-EXTRAS = {"iowa_hrlc": [1], "chesapeake": [11, 12, 13, 14], "epa_region3": [1], "ccap_refined": [21, 22, 23], "ccap_2016": [21, 22, 23], "texas_10m": [110]}        # rasters that can add water, with their water classes (cover_catalog's providers: the same files)
+EXTRAS = {"iowa_hrlc": [1], "chesapeake": [11, 12, 13, 14], "epa_region3": [1], "ccap_refined": [21, 22, 23], "ccap_2016": [21, 22, 23],
+          "ccap_hawaii": [21, 22, 23], "texas_10m": [110]}        # rasters that can add water, with their water classes (cover_catalog's providers: the same files)
 COVERED = 0.98                     # an extra raster is taken when it has data at this share of the points
 
 NHD_URL = "https://prd-tnm.s3.amazonaws.com/StagedProducts/Hydrography/NHD/State/GPKG/NHD_H_{}_State_GPKG.zip"

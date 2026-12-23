@@ -8,7 +8,8 @@ import numpy as np
 import rasterio
 from rasterio.features import rasterize
 from rasterio.transform import from_origin
-from shapely.geometry import box
+from shapely.geometry import Polygon, box
+from shapely.ops import unary_union
 
 from synthetic import CENTRE, CRS
 from test_fetch import server  # noqa: F401  (a fixture)
@@ -40,6 +41,19 @@ LON, LAT = np.zeros(100), np.zeros(100)
 def pick(cell_m, extra="automatic", kind="nhd", **fakes):
     found = water_catalog.choose_extra(kind, LON, LAT, cell_m, extra, {k: (f, [1]) for k, f in fakes.items()})
     return found and found[0].name
+
+
+def test_the_sea_is_no_extra_water():
+    """A raster whose water class has the sea in it, its shore drawn 20 m inland of the map's: nothing along the coast; a pond is added, and an
+    estuary that reaches far inland, down to the sea."""
+    land = box(0, 0, 2000, 2000)
+    sea, pond, estuary = box(-500, -500, 20, 2500), box(1000, 1000, 1100, 1100), box(0, 400, 600, 500)
+    raster = unary_union([sea, pond, estuary])
+    water, added = add_extra_water(Polygon(), raster, 5.0, 100.0, 12.0, land)
+    assert len(added) == 2 and water.contains(pond) and water.within(land.buffer(1e-6))
+    assert water.contains(box(1, 410, 599, 490)) and water.intersection(box(0, 0, 20, 2000)).area < 0.1 * 20 * 2000
+    assert not water.intersects(box(0, 800, 20, 2000))
+    assert add_extra_water(Polygon(), raster, 5.0, 100.0, 12.0)[0].area > water.area + sea.area * 0.9        # without the land: the sea, too
 
 
 def test_which_raster():

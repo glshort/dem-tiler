@@ -71,6 +71,13 @@ def test_alaska_and_hawaii(tmp_path):
     rivers = [ak.ctx("water").path(p) for p in ak.settings("water")["rivers"]]
     assert rivers == [str(shared / "water" / "hydrorivers" / f"HydroRIVERS_v10_{r}_shp.zip") for r in ("na", "ar")]
     assert not hi.settings("water")["rivers"] and "hydrorivers" not in (hi.folder / "SOURCES.md").read_text(encoding="utf-8")
+    found = hi.kind("region").found(hi.ctx("region"))                         # Hawaii alone: its own coastline, main islands only
+    assert found["files"] == ["shared:" + us_states.HAWAII_COAST] and found["where"] == "water = 0" and "+lon_0=-157.53" in found["crs"]
+    listed = {f.path: f for ds in fetch.read(hi.folder) for f in ds.files}
+    assert listed[us_states.HAWAII_COAST].info["service"].endswith("/Terrestrial/MapServer/3") and not listed[us_states.HAWAII_COAST].by_hand
+    assert us_states.rough_scale(["HI"], 1000) == pytest.approx(580_000, rel=0.05)
+    both = make(tmp_path, "hi_ca", ["HI", "CA"])                               # with another state: the Census outlines
+    assert both.kind("region").found(both.ctx("region"))["files"] == ["shared:" + us_states.OUTLINES]
     from tiler.core.cover_catalog import NLCD
     assert not NLCD(2021).covers([-150.0, -157.8], [61.2, 21.3]).any()
     found = ak.kind("region").found(ak.ctx("region"))                         # Alaska alone: its own coastline and glaciers
