@@ -70,7 +70,7 @@ def as_project(folder, **values):
               "DOVETAIL_CLEARANCE_MM": 0.1, "MOUNT_HOLE_DIAMETER_MM": 5.0, "N_WORKERS": 4, **values}
     left = dict(given)
     lines = [f"{k} = {json.dumps(left.pop(k))}" if (k := ln.partition(" = ")[0]) in left else ln for ln in text]
-    more = {"paths": {"BOWTIES_PATH": "interim/keys/connectors.gpkg", "MOUNT_POINTS_PATH": "interim/holes/mounting_holes.gpkg"}, "vegetation": {"CROPS_FILAMENT": 7},
+    more = {"paths": {"BOWTIES_PATH": "interim/keys/connectors.gpkg", "MOUNT_POINTS_PATH": "interim/holes/mounting_holes.gpkg"}, "vegetation": {"CROPS_FILAMENT": 6},
             "unmapped": {"UNMAPPED_FILAMENT": 8}}
     for section, keys in more.items():
         lines[lines.index(f"[{section}]")] += "".join(f"\n{k} = {json.dumps(v)}" for k, v in keys.items())

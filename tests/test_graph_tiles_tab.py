@@ -37,7 +37,7 @@ def test_paint_tiles_and_page(window):  # noqa: F811
     tab.canvas.pick(["paint"])
     settle(tab)
     assert all(isinstance(tab.panel.fields[k], SlotField) for k in ("sea_filament", "land_filament", "unmapped_filament"))
-    assert len(colours_of(tab.graph)) >= 7 and tab.panel.fields["land_filament"].currentData() == 4
+    assert len(colours_of(tab.graph)) >= 6 and tab.panel.fields["land_filament"].currentData() == 4
     assert tab.below.currentWidget() is tab.map and len(tab.map.items[("paint", "paint")]) == 6 and "Can't show" not in tab.map.caption.text()
     ups = [b for b in tab.panel.findChildren(QPushButton) if b.text() == "Up"]
     assert [b.isEnabled() for b in ups] == [False, True, True, True]                      # glaciers are at the top

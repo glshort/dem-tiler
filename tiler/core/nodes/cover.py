@@ -356,7 +356,7 @@ class Cropland(CoverLayer):
     purpose = "cropland"
     about = "Cropland as smoothed patches. Goes below vegetation: natural patches lie among the fields."
     outputs = (Out("layer", "layer", "cropland.gpkg"),)
-    settings = CoverLayer.options("crops", 7, 2)
+    settings = CoverLayer.options("crops", 6, 2)
 
 
 class Forest(CoverLayer):

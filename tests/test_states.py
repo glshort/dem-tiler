@@ -52,7 +52,7 @@ def test_every_state(tmp_path):
     assert g.settings("region")["places"] == ["US-IA"] and g.settings("print")["size_mm"] == 300 and g.settings("border")["margin_mm"] == 0
     assert g.settings("water_data")["provider"] == "nhd" and g.settings("water_data")["extra"] == "automatic"      # lakes from NHD's state files
     assert g.settings("heights")["kind"] == "automatic" and g.settings("cover")["provider"] == "automatic"
-    assert all(g.settings(i)["classes"] is None for i in ("crops", "veg", "forest")) and g.settings("crops")["filament"] == 7
+    assert all(g.settings(i)["classes"] is None for i in ("crops", "veg", "forest")) and g.settings("crops")["filament"] == 6
     assert g.links("paint")["layers"] == ["crops", "veg", "forest", "water"] and "unmapped" not in g.ids and "ice" not in g.ids
     listed = {p.rstrip("/") for p in (ds.path for ds in fetch.read(g.folder))}
     for path in [g.kind("region").sources(g.ctx("region"))[0], g.ctx("water").path(g.settings("water")["rivers"])]:

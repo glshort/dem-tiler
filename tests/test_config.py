@@ -24,7 +24,7 @@ def test_derived_values_and_defaults(tmp_path):
     assert cfg.SCALE == pytest.approx(500_000) and cfg.SCALE_FROM_SIZE
     assert cfg.MM_TO_M == cfg.SCALE / 1000 and cfg.SEA_Z == cfg.BASE_MM and cfg.TARGET_CELL_M == 134
     assert cfg.MARK_DEPTH_MM == cfg.OCEAN_LAYER_MM and cfg.UNMAPPED_FILAMENT == cfg.LAND_BASE_FILAMENT      # left out in the file
-    assert cfg.PAINT_SLOTS == {2, 3, 4, 5, 6}
+    assert cfg.PAINT_SLOTS == {1, 2, 3, 4, 5}
     assert cfg.DEM_PATH == str(tmp_path / "interim" / "dem.tif")
 
 

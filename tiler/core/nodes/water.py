@@ -260,7 +260,7 @@ class SurfaceWater(Node):
     needs_frame = True
     for_others = ("filament",)
     settings = (
-        *layer_settings(6),
+        *layer_settings(1),
         Setting("join_by", "Group by", "text", "Attribute (river name / ID); grouped polygons count as one for Min. source polygon; empty = none", default=""),
         _size("min_source_mm2", "Min. source polygon", "Smaller dropped", "keep all"),
         _size("close_gaps_mm", "Close gaps", "Gaps ≤ 2× this"),

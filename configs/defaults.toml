@@ -95,7 +95,7 @@ MODIFIER_PAD_MM = 0.5              # modifier extends this far past the tile foo
 
 # ---------------------------------------------------------------- Bambu 3MF package / layer heights
 # Bambu Studio only skips its colour-import wizard for 3MFs it believes it wrote itself, so the script mimics its package.
-# Filament slots: 1 = water (sea, lakes, rivers), 2 = forest, 3 = all vegetation, 4 = stone, 5 = ice.
+# Filament slots: 1 = water (sea, lakes, rivers), 2 = forest, 3 = all vegetation, 4 = stone, 5 = ice, 6 = cropland.
 [bambu]
 BAMBU_APP_VERSION = "BambuStudio-01.10.00.00"   # fallback only: the version in BAMBU_TEMPLATE_3MF is used when available
 BAMBU_SEA_FILAMENT = 1             # the object's default filament: prints everything at and below sea level
@@ -110,7 +110,7 @@ LAYER_HEIGHT_ABOVE_SEA_MM = 0.08
 
 
 # ---------------------------------------------------------------- land colours (painted per triangle)
-# Filament slots: 1 = water (sea, lakes, rivers), 2 = forest, 3 = all vegetation, 4 = stone, 5 = ice.
+# Filament slots: 1 = water (sea, lakes, rivers), 2 = forest, 3 = all vegetation, 4 = stone, 5 = ice, 6 = cropland.
 # Layers, each over the one before (paint only touches upward-facing land; walls, bullnose and back are never painted):
 #   object default        BAMBU_SEA_FILAMENT (1)       everything at and below sea level
 #   stone base paint      LAND_BASE_FILAMENT (4)       every face above sea level, walls included (faces crossing sea level are cut there first)
@@ -121,7 +121,7 @@ LAYER_HEIGHT_ABOVE_SEA_MM = 0.08
 #   SURFACE_ICE_PATH      SURFACE_ICE_FILAMENT (5)
 #   UNMAPPED_PATH         UNMAPPED_FILAMENT (4)         every land face inside it (slopes and cliffs too), over everything
 #   - needs OUTPUT_FORMAT = "3mf"
-#   - every slot used must exist in the Studio template (BAMBU_TEMPLATE_3MF): 5 filaments here
+#   - every slot used must exist in the Studio template (BAMBU_TEMPLATE_3MF): 6 filaments in the built-in ones
 # Big triangles (edge > PAINT_SPLIT_MIN_EDGE_MM) are cut exactly along the mask outlines (the shape does not change); every other
 # triangle an outline crosses is painted as a subdivision tree down to PAINT_LEAF_MM.
 [paint]
@@ -153,7 +153,7 @@ SURFACE_ICE_FILAMENT = 5           # glacier colour (required when SURFACE_ICE_P
 [vegetation]
 ALL_VEG_FILAMENT = 3
 FOREST_FILAMENT = 2
-# CROPS_FILAMENT = 7               # needed with CROPS_PATH: a slot the Studio template has
+# CROPS_FILAMENT = 6               # needed with CROPS_PATH: a slot the Studio template has
 
 
 # ---------------------------------------------------------------- surface water paint (lakes and rivers)
@@ -164,7 +164,7 @@ FOREST_FILAMENT = 2
 #   - needs OUTPUT_FORMAT = "3mf"
 #   - SURFACE_WATER_PATH is set in [paths]; the file is reprojected to CRS and invalid rings are repaired.
 [surface_water]
-SURFACE_WATER_FILAMENT = 6         # filament slot for lakes and rivers; omit = BAMBU_SEA_FILAMENT (same blue as the sea)
+SURFACE_WATER_FILAMENT = 1         # filament slot for lakes and rivers; omit = BAMBU_SEA_FILAMENT (same blue as the sea)
 SURFACE_WATER_MIN_WIDTH_MM = 0.0   # parts of the water polygons narrower than this (model mm) are widened to it, so thin rivers survive slicing
                                    # (try ~0.4 = one line width); wide lakes keep their outline. 0 = paint the polygons exactly as they are
 
