@@ -233,12 +233,14 @@ class NodePanel(DropPage):
     run = Signal(bool)                                              # Run to here; True = only find
     open_ = Signal(str)                                             # a file of the node's folder
     stop = Signal()
+    centre = Signal()                                               # a Frame Picker's "Center projection here"
     order = Signal(str, list)                                       # input, its links in their new order
 
     def __init__(self, graph, node_id):
         super().__init__()
         self.id, kind, raw = node_id, graph.kind(node_id), graph.raw(node_id)
         self.setting_of, self.fields, self.rows, self.box = {s.key: s for s in kind.settings} if kind else {}, {}, {}, None
+        self.centre_button = None
         column = QVBoxLayout(self)
         self.name = QLineEdit(str(raw.get("label") or ""))
         self.name.setPlaceholderText(kind.label if kind else str(raw.get("type")))
@@ -292,6 +294,12 @@ class NodePanel(DropPage):
                 for w in (label, field):
                     w.setToolTip(help_of(s))
                 self.form.addRow(label, field)
+            if kind.sizes_print:
+                self.centre_button = QPushButton("Center projection here")
+                self.centre_button.setToolTip("Print Region's projection centered on the box: north is up there. Applies the box and reruns Print Region; "
+                                              "the nodes after it are out of date")
+                self.centre_button.clicked.connect(lambda: self.centre.emit())
+                self.form.addRow("", self.centre_button)
             column.addLayout(self.form)
             self._show_rows()
             if kind.type == "print" and (sizer := graph.sizer()):   # a Frame Picker sets the print size; what is here stays in the file, unused

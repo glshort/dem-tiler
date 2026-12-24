@@ -78,6 +78,10 @@ class Node:
     def upgrade_links(cls, node, nodes):
         """The same for settings that moved to other nodes: called after upgrade() of all. nodes: {id: node}, as in the file."""
 
+    def prefill(self, graph, node_id, connected=None):
+        """{setting: value} written into a new node (Graph.add, Graph.swap), or into one whose input `connected` was just connected."""
+        return {}
+
     def before_set(self, graph, node_id, key, value):
         """Called before a setting is changed (Graph.set): to keep its notes right."""
 

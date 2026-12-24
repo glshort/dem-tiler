@@ -171,6 +171,7 @@ class FramePage(QWidget):
     """What shows below the graph while a Frame Picker is picked."""
     apply_ = Signal(str, dict)                                      # node, {setting: value}
     run = Signal(str)                                               # node
+    may_centre = Signal(bool)                                       # whether "Center projection here", in the node's panel, would do anything
     recentre = Signal(dict, str)                                    # {node: {setting: value}}, the region's node: to run again
     loaded = Signal(object, object, str)
     neighbours = Signal(object, object)                             # what was read, blocks to draw: after the land, they can take long
@@ -207,12 +208,8 @@ class FramePage(QWidget):
         self.caption.move(6, 6)
         self.go = QPushButton("Run Print Region", self.view)
         self.go.clicked.connect(lambda: self.run.emit(self.region))
-        button = self.buttons["centre"] = QPushButton("Center projection here", self.view)      # on the map, by the tilt: the row above is wide enough
-        button.setToolTip("Print Region's projection centered on the box: north is up there. Applies the box and reruns Print Region; the nodes after it "
-                          "are out of date")
-        button.clicked.connect(lambda: self.centre())
-        for button in (self.go, self.buttons["centre"]):
-            button.setStyleSheet(ON_MAP)
+        self.go.setStyleSheet(ON_MAP)
+        self.can_centre = False
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 0, 0, 0)
         column.addLayout(bar)
@@ -392,9 +389,10 @@ class FramePage(QWidget):
         s = self.settings if self.graph and self.node in self.graph.ids else None
         at = self.where() if s and self.land else None
         changed = self.draft is not None
-        for name, on in (("apply", bool(at) and changed), ("revert", changed), ("fit", bool(at)), ("turn", bool(s)),
-                         ("centre", bool(at) and not self.busy_ and self._centred(at) is not None), ("zoom", self.land is not None)):
+        for name, on in (("apply", bool(at) and changed), ("revert", changed), ("fit", bool(at)), ("turn", bool(s)), ("zoom", self.land is not None)):
             self.buttons[name].setEnabled(on)
+        self.can_centre = bool(at) and not self.busy_ and self._centred(at) is not None
+        self.may_centre.emit(self.can_centre)
         self.scale.setEnabled(bool(at))
         self.go.setVisible(bool(self.region) and self._job is None)
         self.go.setEnabled(not self.busy_)
@@ -420,10 +418,7 @@ class FramePage(QWidget):
         self.caption.setText(text)
         self.caption.adjustSize()
         self.go.adjustSize()
-        self.buttons["centre"].setVisible(self._job is not None)    # there while the land is read, too: it can take a while
-        self.buttons["centre"].adjustSize()
-        for button in (self.go, self.buttons["centre"]):            # never both
-            button.move(6, 12 + self.caption.height())
+        self.go.move(6, 12 + self.caption.height())
 
     def _lines(self, s, size, at, mm, moving):
         x, y, wide = at
@@ -435,12 +430,8 @@ class FramePage(QWidget):
             yield f"North tilts {abs(tilt):.1f}\u00b0 {'right' if tilt > 0 else 'left'} here"
         if moving:
             return                                                  # the rest once it is let go
-        free = 1 - self.land.shape.intersection(shapely.box(x - wide / 2, y - high / 2, x + wide / 2, y + high / 2)).area / (wide * high)
-        g = self.graph
-        if free > 0.9999:
+        if self.land.shape.intersection(shapely.box(x - wide / 2, y - high / 2, x + wide / 2, y + high / 2)).area < 1e-4 * wide * high:
             yield "No land of the region in the box"
-        elif free > 0.001 and not any(g.raw(i).get("type") == "unmapped_land" and not g.muted(i) for i in g.ids):
-            yield f"{100 * free:.0f}% of the box is outside the region: prints as sea. Unmapped Land Mask adds the land there"
         if self.draft is not None:
             yield "Not applied"
 

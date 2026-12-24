@@ -7,7 +7,8 @@ import shapely
 
 from tiler.core.common import tile_id_column, tile_label
 from tiler.core.config import defaults, template_file
-from tiler.core.layout import (check_grid, exclude_tag, load_outline, parse_template_settings, plate_check, read_template_raw, tower_box)
+from tiler.core.layout import (bullnose_levels, check_grid, exclude_tag, load_outline, parse_template_settings, plate_check, read_template_raw, template_bed_size,
+                               template_exclude, tile_problem, tower_box)
 from tiler.core.nodes.base import Node, Out
 from tiler.core.prep_tools import info, parts_gdf, step, warn
 from tiler.core.settings import Setting
@@ -85,21 +86,56 @@ def _upright_size(g, mm):
     return float(np.hypot(*one)) / mm, float(np.hypot(*two)) / mm
 
 
+def tower_strip(cfg, tpl):
+    """Without a template nobody knows how big the prime tower is, and the tiler doesn't place it: a strip for it. With one, every tile is tried on the plate."""
+    return cfg.PRIME_TOWER_DEPTH_MM + cfg.PRIME_TOWER_GAP_MM if cfg.PRIME_TOWER_AUTOPLACE and not tpl else 0.0
+
+
+def edge_room(base_mm):
+    """How far around the map (mm) a new grid keeps room for: a bullnose edge grows about 0.21 x the base's thickness out of the border."""
+    return max(3.0, 0.25 * base_mm)
+
+
+def largest_print(project, page):
+    """(width, height) in whole mm of the biggest rectangular map that is a single tile of a new Tile Grid, prime tower included; None if there is none.
+    page: a print.json."""
+    cfg = SimpleNamespace(**PLATE | {"BASE_MM": base_of(page)}, **printer_settings(project, page))
+    tpl = parse_template_settings(read_template_raw(cfg.BAMBU_TEMPLATE_3MF))
+    bed, tower, no_go = template_bed_size(tpl, cfg.BED_W_MM, cfg.BED_D_MM), tower_box(cfg, tpl), template_exclude(tpl)
+    edge = 2 * bullnose_levels(cfg)[1] if cfg.BULLNOSE_ENABLED else 0.0       # a rounded edge grows out of the border
+
+    def fits(w, d):
+        w, d = w + edge, d + edge
+        return not tile_problem(cfg, np.array([(0.0, 0.0), (w, 0.0), (w, d), (0.0, d)]), *bed, tower, no_go)
+
+    found = []
+    margin = next(s.default for s in TileGrid.settings if s.key == "margin_mm")
+    for size in largest_tile_mm(cfg.DUAL_W_MM, cfg.DUAL_D_MM, margin, tower_strip(cfg, tpl)):
+        w, d = (int(v - 2 * edge_room(cfg.BASE_MM)) for v in size)
+        for high, of in ((w, lambda v: (v, d)), (d, lambda v: (w, v))):       # the tower beside it, or behind it
+            low = 0
+            while low < high:
+                v = (low + high + 1) // 2
+                low, high = (v, high) if fits(*of(v)) else (low, v - 1)
+            found.append(of(low))
+    w, d = max(found, key=lambda s: s[0] * s[1], default=(0, 0))
+    return (w, d) if w > 0 and d > 0 else None
+
+
 def make(cfg, border_path, border, s, margin_name="Plate margin"):
     """As few tiles as the printer allows, by the same rules as the tiler (layout.plate_check). s: lines, margin_mm, join_below_percent;
     margin_name: that setting's, for messages. Returns grid (tile_id), shapes (tile_id, width_mm, height_mm), held."""
     mm, crs = cfg.MM_TO_M, cfg.CRS
     tpl = parse_template_settings(read_template_raw(cfg.BAMBU_TEMPLATE_3MF))
     tower = tower_box(cfg, tpl)
-    # without a template nobody knows how big the tower is, and the tiler doesn't place it: a strip for it. With one, every tile is tried on the plate
-    strip = cfg.PRIME_TOWER_DEPTH_MM + cfg.PRIME_TOWER_GAP_MM if cfg.PRIME_TOWER_AUTOPLACE and not tpl else 0.0
+    strip = tower_strip(cfg, tpl)
     sizes = largest_tile_mm(cfg.DUAL_W_MM, cfg.DUAL_D_MM, s.margin_mm, strip)
     if not sizes:
         raise SystemExit(f"config: no room for a tile on the plate: lower {margin_name}")
     info(f"Tile grid for a {cfg.DUAL_W_MM:g} x {cfg.DUAL_D_MM:g} mm plate: tiles up to {' or '.join(f'{w:g} x {d:g}' for w, d in sizes)} mm"
          + (" (the rest is for the prime tower)" if strip else f", with room for a prime tower of {tower[0]:g} x {tower[1]:g} mm" if tower else ""))
     problem = plate_check(cfg, load_outline(cfg, border_path))
-    reach = max(3.0, 0.25 * cfg.BASE_MM) * mm                 # a bullnose edge grows about 0.21 x BASE_MM out of the border
+    reach = edge_room(cfg.BASE_MM) * mm
     latlon = s.lines == LATLON
     with step("Trying grids on the plate"):
         found = make_grid(border, [(w * mm, d * mm) for w, d in sizes], reach, s.join_below_percent / 100.0, crs if latlon else None,

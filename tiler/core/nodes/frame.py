@@ -13,6 +13,7 @@ from pyproj import Transformer
 from tiler.core.common import parse_crs
 from tiler.core.config import defaults
 from tiler.core.nodes.base import In, Node, Out, polygons_of
+from tiler.core.nodes.grid import largest_print
 from tiler.core.nodes.region import Outline
 from tiler.core.prep_tools import (FIRST_LOOK, RASTER_CELLS_ACROSS, info, need_files, open_path, raster_box, read_raster_union, read_union, step, warn)
 from tiler.core.settings import Setting
@@ -20,6 +21,7 @@ from tiler.core.settings import Setting
 LAYER_MM = defaults()["OCEAN_LAYER_MM"]
 ROOM = 1.05                        # fit to region: the box is this many times as big as the land needs
 EDGE_GROWS = 0.207                 # x base thickness: how far a rounded outer edge reaches past the border (layout.bullnose_levels)
+NEW = {"clearance_mm": 0.0, "backer_mm": 5.0, "raise_mm": 1.0}         # what a new node starts with. Not the settings' defaults: a node that doesn't name them keeps its size
 PLACED = "frame.json"              # next to the border: the sizes it was made with
 
 
@@ -89,6 +91,22 @@ class FramePicker(Node):
         Setting("center", "Center", "text", "Latitude, longitude; empty = the region's middle", default=""),
         Setting("ground_width_km", "Ground width", "number", "Terrain's width on the ground; 0 = fits the region", "km", "fit to region"),
     )
+
+    def prefill(self, graph, node_id, connected=None):
+        """A new one: NEW, and the biggest opening whose print, backer included, is one tile on the printer; that also once Print Settings is connected."""
+        values, s = {} if connected else dict(NEW), graph.settings(node_id)
+        source = graph.source_of(node_id, "print") or next((i for i in graph.ids if (k := graph.kind(i)) and k.type == "print"), None)
+        if s["width_mm"] or s["height_mm"] or connected not in (None, "print") or not source:
+            return values
+        ctx = graph.ctx(source)
+        try:
+            backer = {**s, **values}["backer_mm"]
+            size = None if ctx.graph.kind(source).problems(ctx) else largest_print(graph.folder, SimpleNamespace(**graph.kind(source).made(ctx)))
+            if size and min(size) > 2 * backer:
+                values |= {"width_mm": size[0] - 2 * backer, "height_mm": size[1] - 2 * backer}
+        except (SystemExit, TypeError):                             # Print Settings can't be used as it is: the node there says why
+            pass
+        return values
 
     def positioned(self, ctx):
         """Whether the box is where it is whatever the land is like."""

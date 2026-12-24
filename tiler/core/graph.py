@@ -554,8 +554,8 @@ class Graph:
         return "\n\n".join(t for t in dict.fromkeys(texts) if t) + "\n"
 
     # ---------------------------------------------------------------- changing it
-    def add(self, kind, node_id=None, /, at=None, **values):
-        """A new node of this type; returns its id. values: its settings."""
+    def add(self, kind, node_id=None, /, at=None, fresh=True, **values):
+        """A new node of this type; returns its id. values: its settings; fresh=False: a copy of another node, without what a new one starts with."""
         if kind not in REGISTRY:
             raise GraphError(f"unknown node type: {kind!r}")
         cls, taken = REGISTRY[kind], {i.lower() for i in (*self.ids, *self.groups)}
@@ -574,11 +574,17 @@ class Graph:
         table.add(tomlkit.nl())
         self.doc["nodes"][node_id] = table
         self._forget()
+        if fresh:
+            self._prefill(node_id)
         for key, value in values.items():
             self.set(node_id, key, value)
         if at is not None:
             self.move(node_id, *at)
         return node_id
+
+    def _prefill(self, node_id, connected=None):
+        for key, value in self.kind(node_id).prefill(self, node_id, connected).items():
+            self.set(node_id, key, value)
 
     def remove(self, node_id):
         """Take a node out, and the links from it. Its results stay on disk."""
@@ -633,6 +639,7 @@ class Graph:
         links = [x for x in self.links(node_id).get(name, []) if x != link] if wanted.many else []
         links.insert(len(links) if index is None else index, link)
         self._write_links(node_id, name, links)
+        self._prefill(node_id, name)
 
     def disconnect(self, link, node_id, name):
         self._must_be(node_id)
@@ -692,9 +699,12 @@ class Graph:
         for key in kept[old.type]:
             node.pop(key)
         node["type"] = kind
-        for key, value in kept.pop(kind, {}).items():
+        back = kept.pop(kind, None)
+        for key, value in (back or {}).items():
             insert_key(node, key, value)
         self._forget()
+        if back is None:
+            self._prefill(node_id)
         suited = []
         for other in self.ids:
             k = self.kind(other)

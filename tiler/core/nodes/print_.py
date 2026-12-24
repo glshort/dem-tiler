@@ -75,7 +75,8 @@ class Print(Node):
     def preview(self, ctx):
         return [("plate", ctx.out("print.json"))]
 
-    def run(self, ctx):
+    def made(self, ctx):
+        """What print.json says, from the settings as they are now."""
         s, tpl = ctx.s, self.template(ctx)
         slicer = slicer_of(s.printer)
         if slicer == "bambu":
@@ -84,12 +85,16 @@ class Print(Node):
             bed = {"BED_W_MM": s.bed_w_mm, "BED_D_MM": s.bed_d_mm, "DUAL_W_MM": s.bed_w_mm, "DUAL_D_MM": s.bed_d_mm, "DUAL_X_MM": ""}
         settings = parse_template_settings(read_template_raw(tpl)) if tpl else {}
         tower = tower_box(SimpleNamespace(**bed, **TOWER, SLICER=slicer), settings)
-        ctx.write_json("print.json", {
+        return {
             "size_mm": s.size_mm, "axis": s.axis, "nozzle_mm": s.nozzle_mm, "cell_nozzle_ratio": s.cell_nozzle_ratio,
             "mesh_cell_mm": round(s.nozzle_mm * s.cell_nozzle_ratio, 4), "slicer": slicer, "printer": s.printer if slicer == "bambu" else None,
             "bed_mm": list(template_bed_size(settings, bed["BED_W_MM"], bed["BED_D_MM"])), "tile_zone_mm": [bed["DUAL_W_MM"], bed["DUAL_D_MM"]],
             "tile_zone_from_left_mm": bed["DUAL_X_MM"] or None, "template": s.template or None, "prime_tower_mm": tower and list(tower),
-            "rounded_edge": s.rounded_edge, "base_mm": s.base_mm})
+            "rounded_edge": s.rounded_edge, "base_mm": s.base_mm}
+
+    def run(self, ctx):
+        s, slicer = ctx.s, slicer_of(ctx.s.printer)
+        ctx.write_json("print.json", self.made(ctx))
         sizer = ctx.graph and ctx.graph.sizer()
         info("Print Settings: " + (f"print size from {ctx.graph.label(sizer)}" if sizer else f"{s.size_mm:g} mm along the {ALONG[s.axis]}") + f"; {s.nozzle_mm:g} mm nozzle; "
              + (s.printer if slicer == "bambu" else f"other printer, bed {s.bed_w_mm:g} x {s.bed_d_mm:g} mm"))

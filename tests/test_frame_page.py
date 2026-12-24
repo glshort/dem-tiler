@@ -39,7 +39,7 @@ def ready(tab):
 
 def framed(tab, **values):
     tab.swap("border", "frame_picker")
-    tab._apply("border", {"width_mm": 102.0, "height_mm": 52.0, **values})
+    tab._apply("border", {"width_mm": 102.0, "height_mm": 52.0, "clearance_mm": 1.0, "backer_mm": 0.0, **values})
     ready(tab)
 
 
@@ -65,9 +65,9 @@ def test_swap_from_the_menu(tab, monkeypatch):
     assert on_disk(tab).raw("border")["type"] == "frame_picker" and len(tab._undo) == steps + 1
     assert tab.below.currentWidget() is tab.frame and set(tab.panel.fields) >= {"width_mm", "backer_mm", "raise_mm"}
     form = tab.panel.form
+    assert form.isRowVisible(tab.panel.fields["raise_mm"]) and tab.panel.fields["width_mm"].value() > 0
+    tab.panel.fields["backer_mm"].setValue(0)
     assert not form.isRowVisible(tab.panel.fields["raise_mm"])
-    tab.panel.fields["backer_mm"].setValue(5)
-    assert form.isRowVisible(tab.panel.fields["raise_mm"])
     tab._node_menu("border", None)
     next(a for a in menus[-1].actions() if a.text() == "Replace with Outer Border").trigger()
     assert on_disk(tab).raw("border")["type"] == "border" and tab.below.currentWidget() is tab.map
@@ -144,10 +144,10 @@ def test_neighbours_come_after_the_land(tab, monkeypatch):
     monkeypatch.setattr(frame_page, "_around", lambda *a: go.wait(60) and np.array([shapely.box(0, 0, 1000, 1000)], dtype=object))
     try:
         tab.swap("border", "frame_picker")
-        assert tab.frame.buttons["centre"].isVisible() and not tab.frame.buttons["centre"].isEnabled()       # there before the land is
+        assert tab.panel.centre_button.isVisible() and not tab.panel.centre_button.isEnabled()       # there before the land is
         tab._apply("border", {"width_mm": 102.0, "height_mm": 52.0})
         ready(tab)
-        assert tab.frame.view.box.isVisible() and tab.frame.buttons["centre"].isEnabled() and len(tab.frame._items) == 1
+        assert tab.frame.view.box.isVisible() and tab.panel.centre_button.isEnabled() and len(tab.frame._items) == 1
     finally:
         go.set()
     until(lambda: len(tab.frame._items) == 2, "the neighbours on the map")
@@ -162,17 +162,19 @@ def test_projection_centred_on_the_box(tab):
     page._show()
     lon, lat = Transformer.from_crs(page.crs, 4326, always_xy=True).transform(x + 4000, y - 3000)
     before, steps, tilt = tab.graph.text, len(tab._undo), page._tilt(x + 4000, y - 3000)
-    assert page.buttons["centre"].isEnabled()
-    page.buttons["centre"].click()
+    assert tab.panel.centre_button.isEnabled()
+    page._say()
+    assert "outside the region" not in page.caption.text()
+    tab.panel.centre_button.click()
     ready(tab)
     g = on_disk(tab)
     assert g.settings("region")["crs"] == f"+proj=laea +lat_0={lat:.4f} +lon_0={lon:.4f} +datum=WGS84 +units=m +no_defs"
     assert tab._state("region")[0] == "current" and tab._state("border")[0] == "outdated" and len(tab._undo) == steps + 1
     assert page.where() == pytest.approx((0, 0, wide / 2), abs=10)      # the same place and width; now the middle of the map
     assert abs(page._tilt(*page.where()[:2])) < 0.001 and abs(page._tilt(*page.where()[:2])) <= abs(tilt)
-    assert page.view.box.isVisible() and not page.buttons["centre"].isEnabled() and not page.buttons["apply"].isEnabled()
+    assert page.view.box.isVisible() and not tab.panel.centre_button.isEnabled() and not page.buttons["apply"].isEnabled()
     page._dragged(5000, 0, wide / 2)
-    assert page.buttons["centre"].isEnabled()                           # moved on: can be centred again
+    assert tab.panel.centre_button.isEnabled()                          # moved on: can be centred again
     page.revert()
     tab.run("border")
     settle(tab)

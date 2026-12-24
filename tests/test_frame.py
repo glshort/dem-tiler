@@ -2,6 +2,7 @@
 import json
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import geopandas as gpd
 import numpy as np
@@ -17,15 +18,18 @@ from test_graph_layers import add
 from test_graph_tiles import tiles_graph
 from tiler.core import build_tiles, tile_preview
 from tiler.core.graph import Graph, GraphError
+from tiler.core.layout import plate_check
+from tiler.core.nodes.grid import plate_settings, tower_strip
 from tiler.core.nodes.tiles import graph_config
+from tiler.core.tile_grid import largest_tile_mm
 
 CRS = "EPSG:3338"
 
 
 def framed(g, **settings):
-    """The graph's Outer Border replaced with a Frame Picker."""
+    """The graph's Outer Border replaced with a Frame Picker, with 1 mm of clearance and no backer unless settings say otherwise."""
     g.swap("border", "frame_picker")
-    for key, value in settings.items():
+    for key, value in {"clearance_mm": 1.0, "backer_mm": 0.0, "raise_mm": 0.0, **settings}.items():
         g.set("border", key, value)
     g.save()
     return g
@@ -78,7 +82,7 @@ def test_what_it_says_is_wrong(tmp_path):
     g = synthetic_graph(tmp_path)
     g.set("print", "size_mm", 0.0)
     assert g.problems("print") == ["no print size set yet"]
-    framed(g)
+    framed(g, width_mm=0.0)
     assert g.problems("print") == [] and "opening is not set" in g.problems("border")[0]
     g.set("border", "width_mm", 2.0)
     g.set("border", "height_mm", 50.0)
@@ -96,6 +100,49 @@ def test_what_it_says_is_wrong(tmp_path):
         g.add("border")
     with pytest.raises(GraphError, match="only one Frame Picker"):
         g.add("frame_picker")
+
+
+def test_new_one_fills_the_plate(tmp_path):
+    """Its opening is the biggest whose print, backer included, is one tile beside the prime tower."""
+    make_project(tmp_path)
+    g = synthetic_graph(tmp_path)
+    border = lambda w, h: box(0, 0, w, h)                                          # 1 m = 1 mm
+    wide = {}
+    for printer in ("H2D", "A1 mini", "P1S", "other"):
+        for rounded in (False, True):
+            new = Graph(tmp_path, g.text)
+            for key, value in {"printer": printer, "template": "", "bed_w_mm": 250.0, "bed_d_mm": 210.0, "rounded_edge": rounded}.items():
+                new.set("print", key, value)
+            new.swap("border", "frame_picker")
+            s = new.settings("border")
+            assert (s["clearance_mm"], s["backer_mm"], s["raise_mm"]) == (0, 5, 1) and new.problems("border") == []
+            wide[printer, rounded] = s["width_mm"], s["height_mm"]
+            cfg = plate_settings(tmp_path, SimpleNamespace(page=SimpleNamespace(**new.kind("print").made(new.ctx("print"))), crs=CRS, scale=1000.0))
+            w, h = s["width_mm"] + 10, s["height_mm"] + 10
+            assert plate_check(cfg, border(w, h))(border(w, h).buffer(50)) == "" and plate_check(cfg, border(w + 2, h + 2))(border(w + 2, h + 2).buffer(50)) != ""
+            zone = [(a * 1.0, b * 1.0) for a, b in largest_tile_mm(cfg.DUAL_W_MM, cfg.DUAL_D_MM, 5.0, tower_strip(cfg, not printer == "other"))]
+            assert any(sorted((w + 6, h + 6))[0] <= min(z) and sorted((w + 6, h + 6))[1] <= max(z) for z in zone)
+    assert wide["H2D", False] == (215, 294) and wide["A1 mini", False] == (95, 154)
+
+    g.set("print", "template", "")                                                # and the grid made for it is one tile
+    g.swap("border", "frame_picker")
+    add(g, "tile_grid", "cells", {}, lines="rectangular")
+    g.save()
+    run("tiler.core.graph", tmp_path, "--to", "cells")
+    assert len(gpd.read_file(tmp_path / "interim/cells/tile_grid.gpkg")) == 1
+
+
+def test_a_new_one_without_print_settings(tmp_path):
+    g = Graph(tmp_path)
+    g.add("frame_picker", "frame")
+    assert g.settings("frame")["width_mm"] == 0 and g.settings("frame")["backer_mm"] == 5
+    g.add("print", "print")
+    g.connect("print", "frame", "print")
+    assert (g.settings("frame")["width_mm"], g.settings("frame")["height_mm"]) == (215, 294)
+    g.set("frame", "width_mm", 100.0)
+    g.set("frame", "backer_mm", 0.0)
+    g.connect("print", "frame", "print")                                          # what is set stays
+    assert (g.settings("frame")["width_mm"], g.settings("frame")["backer_mm"]) == (100, 0)
 
 
 def test_swap_and_back(tmp_path):

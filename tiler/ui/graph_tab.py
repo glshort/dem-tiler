@@ -75,6 +75,7 @@ class GraphTab(QWidget):
         self.frame.apply_.connect(self._apply)
         self.frame.run.connect(self.run)
         self.frame.recentre.connect(self._recentre)
+        self.frame.may_centre.connect(self._show_centre)
         for page in (self.map, self.tiles, self.text, self.frame):
             self.below.addWidget(page)
         self.buttons, bar = {}, QHBoxLayout()
@@ -356,6 +357,10 @@ class GraphTab(QWidget):
         if self.change(act):
             self.run(region)
 
+    def _show_centre(self, on):
+        if button := getattr(self.panel, "centre_button", None):
+            button.setEnabled(on)
+
     def swap(self, node, kind):
         """The node that makes the frame replaced with one of the other type."""
         self.change(lambda g: g.swap(node, kind))
@@ -461,6 +466,8 @@ class GraphTab(QWidget):
             p.stop.connect(lambda i=p.id: self.stop_node(i))
             p.order.connect(lambda name, links, i=p.id: self._order(i, name, links))
             p.dropped.connect(self._take)
+            p.centre.connect(self.frame.centre)
+            self._show_centre(self.frame.can_centre)
             self.side.setWidget(p)
             self._show_panel_state()
             self.side.verticalScrollBar().setValue(bar)
