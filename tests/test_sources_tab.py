@@ -1,4 +1,4 @@
-"""The Sources tab: everything in the app's Sources folder, for all projects, with downloads under way seen from the files alone."""
+"""The Sources tab: everything in the app's Sources folder, for all projects."""
 import os
 import shutil
 import time
@@ -47,32 +47,23 @@ def test_inventory(tmp_path, shared_sources):
     assert entries["old/"].unlisted == ["old/arcticdem.tif"] and not entries["old/"].listed and archive.size_on_disk(shared_sources, entries["old/"]) == 10
     assert entries["(top of the folder)/"].unlisted == ["stray.zip"]
 
-    part = shared_sources / "dem" / "3.tif.part"                      # another process downloading it
-    part.write_bytes(DATA[:1000])
-    s = archive.status(shared_sources, dem)
-    assert s["state"] == "running" and s["done"] == 2 * len(DATA) + 1000 and s["total"] == 3 * len(DATA)
-    os.utime(part, (time.time() - 60,) * 2)                           # stopped a while ago
-    assert archive.status(shared_sources, dem)["state"] == "new" and "stray.zip" not in [p for e in entries.values() for p in e.unlisted if p.endswith(".part")]
+    (shared_sources / "dem" / "3.tif.part").write_bytes(DATA[:1000])  # an unfinished download: not a file of its own
+    assert archive.status(shared_sources, dem)["text"] == "Pending, 1/3 remaining, 1000 bytes already downloaded"
+    assert not [p for e in archive.inventory(shared_sources, projects) for p in e.unlisted if p.endswith(".part")]
+    (projects / "bad").mkdir()
+    (projects / "bad" / fetch.LIST).write_text("## ../out.tif\n")     # a list that can't be read: the others still count
+    assert [e.path for e in archive.inventory(shared_sources, projects)] == list(entries)
 
 
-def test_file_states_and_speed(tmp_path, shared_sources):
+def test_file_states(tmp_path, shared_sources):
     projects = two_projects(tmp_path, shared_sources)
     dem = {e.path: e for e in archive.inventory(shared_sources, projects)}["dem/"]
     assert dem.file_users == {"dem/1.tif": ["a"], "dem/2.tif": ["a", "b"], "dem/3.tif": ["b"]}
     assert archive.parts(shared_sources, dem) == ["dem/1.tif", "dem/2.tif", "dem/3.tif", "dem/readme.txt"]
     (shared_sources / "dem" / "3.tif.part").write_bytes(DATA[:1000])
     s = archive.file_status(shared_sources, dem, "dem/3.tif")
-    assert s["state"] == "running" and s["done"] == 1000 and s["total"] == len(DATA)
-    assert archive.progress_text(s, 2048) == f"Downloading, 1000 bytes of {fetch.size_text(len(DATA))} (0%), 2.0 KB/s"
+    assert s == {"state": "new", "text": "Pending, 1000 bytes already downloaded", "size": len(DATA)}
     assert archive.file_status(shared_sources, dem, "dem/1.tif")["state"] == "current"
-
-    rates = archive.Rates()
-    assert rates.rate("x", 0, now=100) is None                        # one look says nothing yet
-    assert rates.rate("x", 1000, now=102) == 500
-    assert rates.rate("x", 5000, now=120) == 4000 / 18 and len(rates.seen["x"]) == 2      # older looks drop out
-    assert rates.rate("x", 10, now=121) is None                       # started again
-    rates.forget([])
-    assert not rates.seen
 
 
 def test_tab_with_and_without_a_project(tmp_path, shared_sources):
@@ -84,7 +75,7 @@ def test_tab_with_and_without_a_project(tmp_path, shared_sources):
     w.show()
     w.tabs.setCurrentWidget(tab)
     app.processEvents()
-    assert list(tab.items) == ["dem/", "water.zip", "ice/", "old/", "(top of the folder)/"] and tab.timer.isActive()
+    assert list(tab.items) == ["dem/", "water.zip", "ice/", "old/", "(top of the folder)/"]
     assert [tab.items["dem/"].text(c) for c in (1, 2, 3)] == ["2.0 MB", "a, b", "Pending, 1/3 remaining"]
     assert tab.items["old/"].text(3) == "No project lists it" and str(shared_sources) in tab.summary.text()
     tab.list.setCurrentItem(tab.items["ice/"])
@@ -106,7 +97,7 @@ def test_tab_with_and_without_a_project(tmp_path, shared_sources):
     part = shared_sources / "dem" / "3.tif.part"
     part.write_bytes(DATA[:1000])
     tab.refresh()
-    assert dem.text(3).startswith("Downloading, ") and rows["dem/3.tif"].text(3).startswith("Downloading, 1000 bytes of ")
+    assert rows["dem/3.tif"].text(3) == "Pending, 1000 bytes already downloaded"
     assert tab.current_file == "dem/3.tif" and dem.isExpanded()           # still where it was
     (shared_sources / "dem" / "4.tif").write_bytes(b"w")              # a new file: the rows are made again, open stays open
     tab.refresh()
@@ -156,7 +147,7 @@ def test_removal(tmp_path, shared_sources):
     assert archive.removal(shared_sources, entries["dem/"], "dem/3.tif") == [shared_sources / "dem" / "3.tif.part"]
     unused = [p for e in archive.unused(entries.values()) for p in archive.removal(shared_sources, e, unused_only=True)]
     assert sorted(unused) == sorted([shared_sources / "dem" / "readme.txt", shared_sources / "old", shared_sources / "stray.zip"])
-    assert archive.removal_size(unused) == 3 + 10 + 5
+    assert archive.removal_size(unused) == archive.unused_size(shared_sources, entries.values()) == 3 + 10 + 5
     (shared_sources / "dem" / "1.cpg").write_bytes(b"UTF-8")                  # goes with 1.tif: never unused
     entries = {e.path: e for e in archive.inventory(shared_sources, projects)}
     assert archive.goes_with(entries["dem/"], "dem/1.cpg") == "dem/1.tif" and archive.goes_with(entries["dem/"], "dem/readme.txt") is None

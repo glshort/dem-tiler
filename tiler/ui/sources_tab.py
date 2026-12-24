@@ -1,5 +1,5 @@
 """The Sources tab: everything in the app's Sources folder, for all projects at once. Each dataset a project lists, with the projects that use it,
-its size and state (also of downloads under way, in any process, with their speed), and the files no project lists. A folder opens up to show its
+its size and state, and the files no project lists; looked at when the tab is opened and after each action here. A folder opens up to show its
 files, each with its own size, users and state. The stages download what they need when they run, and say how to get by hand what a
 program can't. Here files can be checked against their sha256, and taken away (into the Recycle Bin where there is one): those no project lists,
 or a dataset a project still uses, which its stage then downloads again."""
@@ -8,7 +8,7 @@ import re
 import shutil
 import time
 
-from PySide6.QtCore import QFile, QObject, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QFile, QObject, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QHeaderView, QLabel, QPushButton, QSplitter, QTextBrowser, QTreeWidget, QTreeWidgetItem,
                                QVBoxLayout, QWidget)
@@ -18,9 +18,7 @@ from tiler.core.sources import shared_folder
 from tiler.ui.fields import COLOURS, _dot
 
 ABOUT = (("what", "What"), ("licence", "Licence"), ("cite", "Cite"), ("downloaded", "Listed version"), ("note", "Note"))
-LOOK_EVERY_MS = 2000
 FILE = Qt.ItemDataRole.UserRole + 1                                 # a file's path, on its row
-RUNNING = Qt.ItemDataRole.UserRole + 2                              # on a file's row: it is being downloaded
 
 
 def _linked(text):
@@ -36,7 +34,6 @@ class SourcesTab(QWidget):
         self.window_ = window
         self.entries, self.status, self.sizes, self.items = {}, {}, {}, {}
         self.parts, self.rows = {}, {}                              # {dataset: [file]}, {dataset: {file: its row}}
-        self.rates = archive.Rates()
 
         self.list = QTreeWidget()
         self.list.setHeaderLabels(["Dataset", "Size", "Used by", "Status"])
@@ -66,6 +63,7 @@ class SourcesTab(QWidget):
         buttons.addStretch(1)
         for b in (self.check_all_button, self.unused_button):
             buttons.addWidget(b)
+        self.about = ""                                              # the summary, without how far a check is
         self.checker = None                                          # (thread, worker) while files are being checked
         self.details = QTextBrowser()
         self.details.setOpenExternalLinks(True)
@@ -83,8 +81,6 @@ class SourcesTab(QWidget):
         split.setChildrenCollapsible(False)
         QVBoxLayout(self).addWidget(split)
         self.trash = lambda path: QFile.moveToTrash(str(path))      # the tests put their own
-        self.timer = QTimer(self, interval=LOOK_EVERY_MS)
-        self.timer.timeout.connect(self.refresh)
 
     @property
     def root(self):
@@ -104,11 +100,6 @@ class SourcesTab(QWidget):
     def showEvent(self, event):
         super().showEvent(event)
         self.refresh()
-        self.timer.start()
-
-    def hideEvent(self, event):
-        super().hideEvent(event)
-        self.timer.stop()
 
     def refresh(self):
         """Look at the folder and the projects' lists again. Quick: names and sizes only."""
@@ -125,18 +116,18 @@ class SourcesTab(QWidget):
             self._show_row(path)
             if self.items[path].isExpanded():
                 self._show_files(path)
-        self.rates.forget([k for k, v in self.status.items() if v["state"] == "running"] + self._running_files)
         total = sum(self.sizes.values())
         try:
             free = f", {fetch.size_text(shutil.disk_usage(root).free)} free on that disk" if root.is_dir() else ""
         except OSError:
             free = ""
         listed = sum(e.listed for e in self.entries.values())
-        spare = sum(archive.removal_size(archive.removal(root, e, unused_only=True)) for e in archive.unused(self.entries.values()))
-        self.summary.setText((f"{root}: {fetch.size_text(total)} in {listed} dataset{'s' if listed != 1 else ''} the projects in "
-                              f"{self.window_.projects_folder} list{free}. The nodes download what they need when they run."
-                              if self.entries else f"{root} empty. Stages download sources when run.")
-                             + (f" {fetch.size_text(spare)} in files no project lists." if spare else "") + self._checking_text())
+        spare = archive.unused_size(root, self.entries.values())
+        self.about = ((f"{root}: {fetch.size_text(total)} in {listed} dataset{'s' if listed != 1 else ''} the projects in "
+                       f"{self.window_.projects_folder} list{free}. The nodes download what they need when they run."
+                       if self.entries else f"{root} empty. Stages download sources when run.")
+                      + (f" {fetch.size_text(spare)} in files no project lists." if spare else ""))
+        self.summary.setText(self.about + self._checking_text())
         graphs = archive.graph_projects(self.window_.projects_folder)
         self.unused_button.setEnabled(bool(spare) and not graphs)
         self.unused_button.setToolTip(f"Unavailable: sources of node projects unknown ({', '.join(graphs)})" if graphs else "Move unlisted files to Recycle Bin")
@@ -168,18 +159,12 @@ class SourcesTab(QWidget):
         if self.items:
             self.list.setCurrentItem(self.rows.get(selected, {}).get(selected_file) or self.items.get(selected) or next(iter(self.items.values())))
 
-    @property
-    def _running_files(self):
-        return [name for rows in self.rows.values() for name, row in rows.items() if row.data(0, RUNNING)]
-
     def _show_row(self, path):
         item, e, s = self.items[path], self.entries[path], self.status[path]
         size = self.sizes[path]
         item.setText(1, fetch.size_text(size) if size else "")
         item.setText(2, ", ".join(e.used_by))
         state, text = s["state"], s["text"]
-        if state == "running":
-            text = archive.progress_text(s, self.rates.rate(path, s["done"]))
         item.setIcon(3, _dot(COLOURS.get("new" if state == "manual" else state)))
         item.setText(3, text)
         item.setToolTip(3, text)
@@ -192,9 +177,6 @@ class SourcesTab(QWidget):
         for name, row in rows.items():
             s = archive.file_status(self.root, e, name, done=getattr(self, "done", None))
             state, text = s["state"], s["text"]
-            if state == "running":
-                text = archive.progress_text(s, self.rates.rate(name, s["done"]))
-            row.setData(0, RUNNING, state == "running")
             row.setText(1, fetch.size_text(s["size"]) if s.get("size") else "")
             users = e.file_users.get(name, [])
             row.setText(2, ", ".join(users) if users != e.used_by else "")      # only where it differs from the dataset's
@@ -215,7 +197,7 @@ class SourcesTab(QWidget):
         if (name := self.current_file) is not None:
             s = archive.file_status(self.root, e, name)
             f = e.files.get(name)
-            out.append(f"<p><b>{html.escape(name)}</b>: {html.escape(archive.progress_text(s) if s['state'] == 'running' else s['text'])}"
+            out.append(f"<p><b>{html.escape(name)}</b>: {html.escape(s['text'])}"
                        + (f"<br>Used by: {html.escape(', '.join(e.file_users.get(name, [])))}" if f else "")
                        + (f"<br>From: {_linked(f.info['url'])}" if f and f.info.get("url") else "")
                        + (f"<br>To be got by hand: {html.escape(f.by_hand)}" if f and f.by_hand and s["state"] == "manual" else "") + "</p>")
@@ -243,7 +225,7 @@ class SourcesTab(QWidget):
             if e.info.get("page"):
                 out.append(f"<p><b>Page:</b> {_linked(e.info['page'])}</p>")
         new = "".join(out)
-        if new != getattr(self, "_details", None) or not self.details.toPlainText():       # else it would scroll back up every few seconds
+        if new != getattr(self, "_details", None) or not self.details.toPlainText():       # else it would scroll back up at every look
             self._details = new
             self.details.setHtml(new)
 
@@ -262,7 +244,8 @@ class SourcesTab(QWidget):
     def _checkable(self, e, name=None):
         """[fetch.File] of a dataset (or one file of it) that can be checked: there, with a sha256 listed. Checked ones again too."""
         files = [e.files[name]] if name in e.files else [] if name else list(e.files.values())
-        return [f for f in files if f.sha256 and (self.root / f.path).is_file()]
+        root = self.root                                             # worked out anew each time it is asked for
+        return [f for f in files if f.sha256 and (root / f.path).is_file()]
 
     def check(self, all_):
         """Check the picked file or dataset (all_: every file not checked since it changed) in a thread; all_ while checking stops it."""
@@ -295,6 +278,7 @@ class SourcesTab(QWidget):
 
     def _checked_so_far(self, done, total):
         self.check_progress = (done, total)
+        self.summary.setText(self.about + self._checking_text())
 
     def _checking_text(self):
         if not self.checker:

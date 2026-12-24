@@ -1,12 +1,10 @@
-"""What is in the shared sources folder, for all projects at once: each dataset a project lists, with the projects that use it, what is there and
-what is coming, and the files no project lists. Only looks: downloads are started by the stages that need them (see prep_tools.need_source).
-
-Downloads under way are seen from the files alone (a .part that grew a moment ago), so every process counts, without messages between them."""
+"""What is in the shared sources folder, for all projects at once: each dataset a project lists, with the projects that use it and what is there,
+and the files no project lists. Only looks: downloads are started by the stages that need them (see prep_tools.need_source)."""
 import hashlib
 import json
 import os
-import time
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path, PurePosixPath
 
 from tiler.core import fetch, sources
@@ -32,13 +30,35 @@ class Entry:
     def dataset(self):
         return fetch.Dataset(self.path, self.info, list(self.files.values()))
 
+    @cached_property
+    def by_stem(self):
+        """{(folder, name up to the first dot): the first listed file called that}, for goes_with. Only once `files` is complete."""
+        out = {}
+        for f in self.files:
+            out.setdefault(_stem(f), f)
+        return out
 
-def project_folders(projects):
-    """The projects in the app's Projects folder that have a list of sources."""
+
+def _stem(path):
+    folder, _, name = path.rpartition("/")
+    return folder, name.split(".")[0]
+
+
+def listed_by(projects):
+    """[(project folder, its datasets)] of the projects in the app's Projects folder whose list of sources can be read."""
     try:
-        return sorted(p for p in Path(projects).iterdir() if p.is_dir() and fetch.listed_datasets(p) is not None)
+        folders = sorted(p for p in Path(projects).iterdir() if p.is_dir())
     except OSError:
         return []
+    out = []
+    for p in folders:
+        try:
+            datasets = fetch.listed_datasets(p)
+        except (fetch.Problem, OSError):
+            continue
+        if datasets is not None:
+            out.append((p, datasets))
+    return out
 
 
 def graph_projects(projects):
@@ -62,11 +82,7 @@ def graph_projects(projects):
 def inventory(root, projects):
     """[Entry] of the datasets the projects list (in the order they first come), then the folders with files no project lists."""
     root, entries = Path(root), {}
-    for project in project_folders(projects):
-        try:
-            datasets = fetch.listed_datasets(project) or []
-        except fetch.Problem:
-            continue
+    for project, datasets in listed_by(projects):
         for ds in datasets:
             e = entries.setdefault(ds.path, Entry(ds.path, dict(ds.info)))
             for f in ds.files:
@@ -96,13 +112,13 @@ def inventory(root, projects):
 
 def _files(root):
     """Paths below the shared folder of the files in it, without the locks, unpacked copies, records and unfinished downloads."""
-    if not root.is_dir():
-        return []
     out = []
-    for p in root.rglob("*"):
-        rel = p.relative_to(root)
-        if p.is_file() and rel.parts[0] not in HIDDEN and not p.name.endswith(NOT_OURS):
-            out.append(rel.as_posix())
+    for folder, folders, names in os.walk(root):           # much quicker than rglob with thousands of files
+        rel = os.path.relpath(folder, root).replace(os.sep, "/")
+        if rel == ".":
+            folders[:] = [n for n in folders if n not in HIDDEN]
+            names = [n for n in names if n not in HIDDEN]
+        out += [n if rel == "." else f"{rel}/{n}" for n in names if not n.endswith(NOT_OURS)]
     return out
 
 
@@ -187,6 +203,16 @@ def removal(root, entry, path=None, unused_only=False):
     """[Path] to take away, for a dataset (or one file of it): its files, their unfinished downloads and the shared unpacked copies of packed ones.
     A folder whose files all go is named instead of its files. unused_only: only files no project lists."""
     root = Path(root)
+    return _whole_folders(root, _going(root, entry, path, unused_only))
+
+
+def unused_size(root, entries):
+    """Bytes `removal` of everything no project lists would take away."""
+    return sum(removal_size(_going(Path(root), e, unused_only=True)) for e in unused(entries))
+
+
+def _going(root, entry, path=None, unused_only=False):
+    """What `removal` takes away, file by file."""
     if path is not None:
         paths = [path] + [p for p in entry.unlisted if goes_with(entry, p) == path]
     elif unused_only or not entry.listed:
@@ -201,8 +227,9 @@ def removal(root, entry, path=None, unused_only=False):
         for extra in (full, Path(str(full) + ".part"), Path(str(full) + ".part.from")):
             if extra.exists():
                 out.append(extra)
-        out += sources.unpacked_copy(full, root)
-    return _whole_folders(root, out)
+        if sources.is_packed(p):
+            out += sources.unpacked_copy(full, root)
+    return out
 
 
 def _all_files(p):
@@ -237,12 +264,7 @@ def unused(entries):
 def goes_with(entry, path):
     """The listed file of the dataset that this unlisted one belongs to (a shapefile's .cpg, a raster's .aux.xml: same name up to the first dot),
     None if none."""
-    p = PurePosixPath(path)
-    for f in entry.files:
-        q = PurePosixPath(f)
-        if q.parent == p.parent and p.name.startswith(q.name.split(".")[0] + "."):
-            return f
-    return None
+    return entry.by_stem.get(_stem(path)) if "." in path.rpartition("/")[2] else None
 
 
 def size_on_disk(root, entry):
@@ -252,28 +274,6 @@ def size_on_disk(root, entry):
         folder = root / entry.path
         return sum(p.stat().st_size for p in folder.rglob("*") if p.is_file() and not p.name.endswith(NOT_OURS)) if folder.is_dir() else 0
     return sum(fetch._size(root / p) or 0 for p in paths)
-
-
-def coming(root, entry, now=None):
-    """(bytes there, bytes expected or None) of the files being downloaded right now; None if none is."""
-    now, root = now or time.time(), Path(root)
-    live = []
-    for f in entry.files.values():
-        part = fetch.part_of(root, f)
-        try:
-            st = part.stat()
-        except OSError:
-            continue
-        if now - st.st_mtime < LIVE_S:
-            live.append(f)
-    if not live:
-        return None
-    files = [f for f in entry.files.values() if not (root / f.path).is_file()]
-    sizes = [f.about_size for f in files]
-    have = sum(fetch._size(fetch.part_of(root, f)) or 0 for f in files)
-    done = sum(fetch._size(root / f.path) or 0 for f in entry.files.values() if (root / f.path).is_file())
-    total = None if None in sizes else sum(sizes) + done
-    return have + done, total
 
 
 def parts(root, entry):
@@ -287,9 +287,9 @@ def parts(root, entry):
     return list(entry.files) + list(entry.unlisted)
 
 
-def file_status(root, entry, path, now=None, done=None):
-    """{state, text} of one file of a dataset; "running" with done and total while it is being downloaded. done: checks(root), if read already."""
-    root, now = Path(root), now or time.time()
+def file_status(root, entry, path, done=None):
+    """{state, text, size} of one file of a dataset. done: checks(root), if read already."""
+    root = Path(root)
     f = entry.files.get(path)
     if f is None:
         there = fetch._size(root / path)
@@ -297,13 +297,6 @@ def file_status(root, entry, path, now=None, done=None):
             return {"state": "current", "text": f"Sidecar of {PurePosixPath(owner).name}", "size": there}
         return ({"state": None, "text": "No project lists it", "size": there} if path in entry.unlisted
                 else {"state": "current", "text": "Ready", "size": there})
-    part = fetch.part_of(root, f)
-    try:
-        st = part.stat()
-    except OSError:
-        st = None
-    if st and now - st.st_mtime < LIVE_S and not (root / path).is_file():
-        return {"state": "running", "text": "Downloading", "done": st.st_size, "total": f.about_size, "size": f.about_size}
     out = fetch.file_status(root, f) | {"size": fetch._size(root / path) or f.about_size}
     if out["state"] == "current":
         found = check_result(root, f, done)
@@ -314,46 +307,12 @@ def file_status(root, entry, path, now=None, done=None):
     return out
 
 
-class Rates:
-    """Download speeds, from the bytes seen at each look: {key: bytes a second} over the last WINDOW_S seconds."""
-    WINDOW_S = 10
-
-    def __init__(self):
-        self.seen = {}                                     # {key: [(time, bytes)]}
-
-    def rate(self, key, done, now=None):
-        now = now or time.time()
-        seen = self.seen.setdefault(key, [])
-        if seen and done < seen[-1][1]:                    # started again
-            seen.clear()
-        seen.append((now, done))
-        while len(seen) > 2 and now - seen[1][0] >= self.WINDOW_S:
-            seen.pop(0)
-        (t0, b0), (t1, b1) = seen[0], seen[-1]
-        return (b1 - b0) / (t1 - t0) if t1 - t0 >= 1 else None
-
-    def forget(self, keep):
-        for key in set(self.seen) - set(keep):
-            del self.seen[key]
-
-
-def progress_text(p, rate=None):
-    """'Downloading, 3.1 MB of 50 MB (6%), 4.0 MB/s'."""
-    done, total = p["done"], p.get("total")
-    return ("Downloading, " + fetch.size_text(done) + (f" of {fetch.size_text(total)} ({min(99, 100 * done // total)}%)" if total else "")
-            + (f", {fetch.size_text(int(rate))}/s" if rate else ""))
-
-
 def status(root, entry, done=None):
-    """{state, text} as fetch.status gives it, plus downloads seen on the disk (state "running"), files no project lists and what checking
-    them against their sha256 found. done: checks(root), if read already."""
+    """{state, text} as fetch.status gives it, plus files no project lists and what checking them against their sha256 found.
+    done: checks(root), if read already."""
     if not entry.listed:
         n = len(entry.unlisted)
         return {"state": None, "text": f"No project lists {'it' if n == 1 else f'these {n} files'}"}
-    if p := coming(root, entry):
-        done, total = p
-        return {"state": "running", "text": "Downloading, " + fetch.size_text(done) + (f" of {fetch.size_text(total)}" if total else ""),
-                "done": done, "total": total}
     out = fetch.status(root, entry.dataset())
     if out["state"] in ("current", "new", "manual") and entry.files:     # a wrong file goes before those still to come
         done = checks(root) if done is None else done
