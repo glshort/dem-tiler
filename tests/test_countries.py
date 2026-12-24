@@ -1,5 +1,6 @@
 """New projects for the countries of Europe, North and South America (the basic Countries recipe), and LAND_BOX, which leaves out a country's
 far-off parts."""
+import math
 import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")               # before Qt starts
@@ -8,13 +9,14 @@ import geopandas as gpd
 import pytest
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
-from shapely.geometry import Point
+from shapely.geometry import Point, Polygon, box
 
 from synthetic import CENTRE, CRS, make_project, run
 from test_graph import synthetic_graph
 from test_nodes import read
 from tiler.core import fetch
 from tiler.core.graph import Graph
+from tiler.core.prep_tools import read_union
 from tiler.ui import countries, regions
 from tiler.ui.main_window import MainWindow
 from tiler.ui.new_project import NewProjectDialog
@@ -78,7 +80,6 @@ def test_glaciers_only_where_there_are_any(tmp_path):
 def test_world_file_in_a_utm_zone(tmp_path):
     """Countries on the other side of the world come out of a UTM zone with infinite coordinates: they are cut to the area first, or left out."""
     from shapely.geometry import box
-    from tiler.core.prep_tools import read_union
     path = tmp_path / "world.gpkg"
     gpd.GeoDataFrame({"CNTR_ID": ["LU", "BE", "NZ", "RU"]}, geometry=[box(5.7, 49.4, 6.5, 50.2), box(2.5, 49.5, 5.7, 51.5), box(166, -47, 178, -34),
                                                                      box(19, 41, 180, 82)], crs=4326).to_file(path)
@@ -129,3 +130,22 @@ def test_dialog_and_window(app, tmp_path):
     assert w.tabs.currentWidget() is w.graph_tab and g.settings("region")["where"] == "CNTR_ID = 'CH'" and "unmapped" in g.ids
     assert g.settings("region")["neighbours_where"] == "CNTR_ID NOT IN ('CH')"
     w.graph_tab.stop()
+
+
+def test_world_file_on_a_map_of_one_place(tmp_path):
+    """Antarctica and Indonesia used to come out inside out, over all of a far-off map, and a border along a parallel as a straight line."""
+    path = tmp_path / "world.gpkg"
+    coast = [(lon, -70 + 5 * math.sin(lon / 9)) for lon in range(180, -181, -1)]
+    world = {"AQ": Polygon([(-180, -90), (180, -90), *coast]), "parallel": box(-139, 50, -114, 60), "east": box(178, 66, 180, 67), "west": box(-180, 66, -178, 67),
+             "north": box(-40, 82, -30, 84), "far side": box(95, -10, 141, 6)}
+    gpd.GeoDataFrame({"CNTR_ID": list(world)}, geometry=list(world.values()), crs=4326).to_file(path)
+    def near(crs, *b):
+        return read_union(str(path), crs, touching=box(*b), cut=True)
+    bc = "+proj=aea +lat_1=50.26 +lat_2=58.05 +lat_0=54.16 +lon_0=-126.55 +datum=WGS84 +units=m +no_defs"
+    g, n = near(bc, -1_200_000, -900_000, 1_200_000, 1_000_000)
+    right = gpd.GeoSeries([world["parallel"].segmentize(0.01)], crs=4326).to_crs(bc).iloc[0]
+    assert n == 1 and g.symmetric_difference(right).area < 1e-4 * right.area                      # on 60 N, too
+    assert near("EPSG:32717", 0, 9_400_000, 1_200_000, 10_200_000)[1] == 0                        # Ecuador, in its UTM zone: what lies on the far side of the world
+    chukotka = "+proj=aea +lat_1=63 +lat_2=70 +lat_0=67 +lon_0=-180 +datum=WGS84 +units=m +no_defs"
+    assert near(chukotka, -400_000, -400_000, 400_000, 400_000)[1] == 2                           # on both sides of 180 degrees
+    assert near("EPSG:3413", -1_000_000, -1_000_000, 1_000_000, 1_000_000)[1] == 1                # the pole is in the map

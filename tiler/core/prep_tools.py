@@ -333,9 +333,20 @@ def read_union(path, crs, layer=None, where=None, touching=None, min_km2=0.0, in
     return polys_only((union_in_blocks if in_blocks else shapely.union_all)(shapely.make_valid(geoms))), len(geoms)
 
 
+# Edges longer than this (degrees) get points in between before they are reprojected: a border along a parallel is one long edge in many files and a
+# curve on the map (British Columbia's along 60 N was 36 km off)
+LONG_EDGE_DEG = 0.1
+
+
 def _to_map(gdf, crs, touching=None):
     """Features reprojected to the map. Those that come out with infinite coordinates (other continents of a world file, in a UTM zone) are cut
-    to the box around `touching` in their own projection first, and reprojected again; without `touching` they are left out."""
+    to the box around `touching` in their own projection first, and reprojected again; without `touching` they are left out.
+    Of a file in degrees, only what is near `touching` is reprojected at all: Antarctica comes out of a northern map's conic projection inside out,
+    over all of the map."""
+    if touching is not None and gdf.crs.is_geographic:
+        gdf = gdf[gdf.intersects(_in_degrees(touching.bounds, crs, gdf.crs))]
+    if gdf.crs.is_geographic:
+        gdf = gdf.set_geometry(gdf.geometry.segmentize(LONG_EDGE_DEG))
     out = gdf.to_crs(crs)
     bad = ~np.isfinite(out.geometry.bounds.to_numpy()).all(axis=1)
     if not bad.any():
@@ -349,6 +360,25 @@ def _to_map(gdf, crs, touching=None):
         keep[bad] = again.values
     out = out.set_geometry(keep)
     return out[np.isfinite(out.geometry.bounds.to_numpy()).all(axis=1)]          # empty ones (bounds NaN) go too
+
+
+def _in_degrees(bounds, crs, degrees):
+    """A box in longitude and latitude (`degrees`, a CRS) that holds the map's box `bounds`, with a little room; around the world if the map
+    crosses 180 degrees or has a pole in it."""
+    x0, y0, x1, y1 = bounds
+    rim = shapely.segmentize(shapely.box(*bounds), max(x1 - x0, y1 - y0) / 50)
+    lon, lat = shapely.get_coordinates(gpd.GeoSeries([rim], crs=crs).to_crs(degrees).iloc[0]).T
+    if not (np.isfinite(lon).all() and np.isfinite(lat).all()):
+        return shapely.box(-360, -90, 360, 90)
+    west, south, east, north = lon.min(), lat.min(), lon.max(), lat.max()
+    for pole in (-90, 90):
+        x, y = shapely.get_coordinates(gpd.GeoSeries([shapely.Point(0, pole)], crs=degrees).to_crs(crs).iloc[0])[0]
+        if x0 <= x <= x1 and y0 <= y <= y1:
+            south, north, west, east = min(south, pole), max(north, pole), -360, 360
+    if east - west > 180:
+        west, east = -360, 360
+    room = 0.05 * max(east - west, north - south)
+    return shapely.box(west - room, south - room, east + room, north + room)
 
 
 def _portions(path, layer, where):
