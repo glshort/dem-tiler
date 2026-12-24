@@ -1,5 +1,5 @@
-"""Where a Frame Picker's box goes, on a map of the region: drag it, resize it by a corner; its proportions are those of the frame. Nothing changes in the
-graph before Apply or the next run, which applies it. The land is read in a thread, from files that are there already; nothing is downloaded for it."""
+"""Where a Frame Picker's box goes, on a map of the region: drag it, resize it by a corner; its proportions are those of the frame. The graph
+changes when the box is let go, one step for Undo each time. The land is read in a thread, from files that are there already; nothing is downloaded for it."""
 import json
 import math
 from concurrent.futures import ThreadPoolExecutor
@@ -178,17 +178,16 @@ class FramePage(QWidget):
 
     def __init__(self):
         super().__init__()
-        self.node = self.graph = self.crs = self.land = self.draft = None        # draft: (x, y, width) not applied yet; "fit": as Fit to region
+        self.node = self.graph = self.crs = self.land = self.draft = None        # draft: (x, y, width) while the box is dragged
         self._job, self._from, self._items = None, None, []
         self._pool = ThreadPoolExecutor(1)
         self.loaded.connect(self._loaded)
         self.neighbours.connect(self._neighbours)
         self.view = BoxView()
         self.view.moved.connect(self._dragged)
-        self.view.let_go.connect(self._say)
+        self.view.let_go.connect(self._let_go)
         self.buttons, bar = {}, QHBoxLayout()
         for name, text, tip, action in (
-                ("apply", "Apply", "Box position and size into the node", self.apply), ("revert", "Revert", "Back to the node's settings", self.revert),
                 ("fit", "Fit to region", "Smallest box with all of the region's land", self.fit_region),
                 ("turn", "Swap width / height", "Opening on its side", self.turn), ("zoom", "Zoom to fit", "", self.view.fit)):
             button = self.buttons[name] = QPushButton(text)
@@ -303,8 +302,6 @@ class FramePage(QWidget):
 
     def where(self):
         """(x, y, width) of the box on screen, in metres on the map."""
-        if self.draft == "fit":
-            return place(SimpleNamespace(**{**vars(self.settings), "center": "", "ground_width_km": 0}), self.crs, self.land.bounds)
         return self.draft or self._set()
 
     def _show(self):
@@ -339,39 +336,22 @@ class FramePage(QWidget):
     def _scaled(self, scale):
         at = self.where() if self.land and self.graph and self.settings else None
         if at:
-            self.draft = (at[0], at[1], scale * sizes(self.settings).terrain[0] / 1000)
-            self._show()
+            self._apply(self._values((at[0], at[1], scale * sizes(self.settings).terrain[0] / 1000)))
 
     def fit_region(self):
-        self.draft = "fit"
         self.view.fitted = True
-        self._show()
+        self._apply({"center": "", "ground_width_km": 0.0})
         self.view.fit()
 
-    def revert(self):
-        self.draft = None
-        self._show()
+    def _let_go(self):
+        if self.draft is None:                                      # taken hold of, not moved
+            return self._say()
+        self._apply(self._values(self.draft))
 
-    def apply(self):
-        if self.draft is not None:
-            self.apply_.emit(self.node, self._take())
-
-    def _take(self):
-        """The settings of the box on screen, which is a draft no longer."""
-        values = {"center": "", "ground_width_km": 0.0} if self.draft == "fit" else self._values(self.draft)
+    def _apply(self, values):
         self.draft, self._from = None, None
-        return values
-
-    def take_draft(self, graph):
-        """(node, {setting: value}) of a box not applied yet, for a run; None if there is none. Another node may be picked, so the graph may have changed
-        since the box was drawn: a position typed, undone or read from the file meanwhile wins, as in _show."""
-        if self.draft is None or self.graph.folder != graph.folder or self.node not in graph.ids or not getattr(graph.kind(self.node), "sizes_print", False):
-            return None
-        s = graph.settings(self.node)
-        if self._from is not None and (s["center"], s["ground_width_km"]) != self._from[:2]:
-            self.draft = None
-            return None
-        return self.node, self._take()
+        self.apply_.emit(self.node, values)
+        self._show()
 
     def _values(self, at):
         x, y, wide = at
@@ -399,8 +379,7 @@ class FramePage(QWidget):
     def _say(self, moving=False):
         s = self.settings if self.graph and self.node in self.graph.ids else None
         at = self.where() if s and self.land else None
-        changed = self.draft is not None
-        for name, on in (("apply", bool(at) and changed), ("revert", changed), ("fit", bool(at)), ("turn", bool(s)), ("zoom", self.land is not None)):
+        for name, on in (("fit", bool(at)), ("turn", bool(s)), ("zoom", self.land is not None)):
             self.buttons[name].setEnabled(on)
         self.can_centre = bool(at) and not self.busy_ and self._centred(at) is not None
         self.may_centre.emit(self.can_centre)
@@ -439,14 +418,12 @@ class FramePage(QWidget):
         yield f"Print: {two(*size.whole, 'g')} mm" + (f", terrain {two(*size.terrain, 'g')} mm" if size.rim else "") + self._tiles(size)
         if (tilt := self._tilt(x, y)) is not None and abs(tilt) >= 0.1:
             yield f"North tilts {abs(tilt):.1f}\u00b0 {'right' if tilt > 0 else 'left'} here"
-        if self.draft == "fit" or self.draft is None and not s.ground_width_km:
+        if self.draft is None and not s.ground_width_km:
             yield "Fits the whole region"
         if moving:
             return                                                  # the rest once it is let go
         if self.land.shape.intersection(shapely.box(x - wide / 2, y - high / 2, x + wide / 2, y + high / 2)).area < 1e-4 * wide * high:
             yield "No land of the region in the box"
-        if self.draft is not None:
-            yield "Not applied. The next run applies it"
 
     def _tiles(self, size):
         """How many tiles about, by the plate Print Settings made; nothing before it ran."""

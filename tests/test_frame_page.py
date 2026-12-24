@@ -94,39 +94,50 @@ def test_the_box_on_the_map(tab):
     page, view = tab.frame, tab.frame.view
     x, y, wide = page.where()
     x0, y0, x1, y1 = page.land.bounds
-    assert x - wide / 2 < x0 and x + wide / 2 > x1 and view.box.isVisible() and not page.buttons["apply"].isEnabled()     # around all of the land
+    assert x - wide / 2 < x0 and x + wide / 2 > x1 and view.box.isVisible() and "Fits the whole region" in page.caption.text()      # around all of the land
     assert "Ground: " in page.caption.text() and "Print: 100 \u00d7 50 mm" in page.caption.text() and "tile" in page.caption.text()
-    text, now, looked = tab.graph.text, states(tab), view.transform()
+    tab.run("border")
+    settle(tab)
+    text, looked, steps = tab.graph.text, view.transform(), len(tab._undo)
+    assert tab._state("border")[0] == "current"
 
-    r = view.box.inner
-    pull(view, r.center(), r.center() + QPointF(3000, 2000))        # inside: moves it
     pixel = 1.5 / view.transform().m11()
-    assert page.where()[:2] == pytest.approx((x + 3000, y - 2000), abs=2 * pixel) and page.where()[2] == pytest.approx(wide)
-    assert tab.graph.text == text and states(tab) == now and page.buttons["apply"].isEnabled() and "Not applied" in page.caption.text()
-    page.revert()
-    assert page.where() == pytest.approx((x, y, wide)) and not page.buttons["revert"].isEnabled()
+    page._dragged(x + 1000, y, wide)                                # while it is dragged nothing changes
+    page._show()
+    assert tab.graph.text == text and page.where()[0] == x + 1000 and "Fits the whole region" not in page.caption.text()
+    page.draft = None
+    page._show()
 
     r = view.box.inner
-    pull(view, r.bottomRight(), r.bottomRight() - QPointF(r.width() / 2, 0))             # a corner: the opposite one stays, and so do the proportions
-    new = view.box.inner
-    assert new.width() / new.height() == pytest.approx(2) and new.topLeft().x() == pytest.approx(r.left(), abs=1) and new.topLeft().y() == pytest.approx(r.top(), abs=1)
-    assert new.width() < r.width() or new.height() == pytest.approx(r.height(), rel=0.02)
-    assert view.transform() == looked                               # the map itself stays where it is
-    pull(view, r.bottomRight(), r.bottomRight() - QPointF(1, 1))    # no box there any more: moves the map
-    kept = page.where()
-    steps = len(tab._undo)
-    page.apply()
+    pull(view, r.center(), r.center(), steps=0)                     # clicked, not moved
+    assert page.draft is None and tab.graph.text == text and len(tab._undo) == steps
+
+    pull(view, r.center(), r.center() + QPointF(3000, 2000))        # inside: moves it; in the graph once let go, one step for Undo
     s = on_disk(tab).settings("border")
-    assert s["ground_width_km"] == pytest.approx(kept[2] / 1000, abs=1e-3) and "," in s["center"] and len(tab._undo) == steps + 1
-    assert page.where() == pytest.approx(kept, abs=2) and not page.buttons["apply"].isEnabled()
+    assert page.where()[:2] == pytest.approx((x + 3000, y - 2000), abs=2 * pixel) and page.where()[2] == pytest.approx(wide, abs=1)
+    assert s["ground_width_km"] == pytest.approx(wide / 1000, abs=1e-3) and "," in s["center"] and len(tab._undo) == steps + 1 and page.draft is None
+    assert view.transform() == looked                               # the map itself stays where it is
+    settle(tab)
+    assert tab._state("border")[0] == "outdated" and "Fits the whole region" not in page.caption.text()
+    tab.undo()
+    settle(tab)
+    assert tab.graph.text == text and page.where() == pytest.approx((x, y, wide)) and tab._state("border")[0] == "current"         # what was made with it counts again
+
+    r = view.box.inner
+    pull(view, r.bottomRight(), r.bottomRight() - QPointF(r.width() / 2, r.height() / 2))             # a corner: the opposite one stays, and so do the proportions
+    new = view.box.inner
+    assert new.width() / new.height() == pytest.approx(2) and new.topLeft().x() == pytest.approx(r.left(), abs=2) and new.topLeft().y() == pytest.approx(r.top(), abs=2)
+    assert new.width() == pytest.approx(r.width() / 2, rel=0.05)
+    kept, steps = page.where(), len(tab._undo)
+    pull(view, r.bottomRight(), r.bottomRight() - QPointF(1000, 1000))    # no box there any more: moves the map
+    assert page.where() == kept and len(tab._undo) == steps
     ready(tab)
-    assert tab._state("border")[0] in ("outdated", "new")
 
     page.scale.setValue(200_000)
     assert page.where()[2] == pytest.approx(20_000) and page.where()[:2] == pytest.approx(kept[:2], abs=2)
+    assert on_disk(tab).settings("border")["ground_width_km"] == pytest.approx(20) and len(tab._undo) == steps + 1
     page.fit_region()
-    page.apply()
-    assert "center" not in on_disk(tab).raw("border") and page.where() == pytest.approx((x, y, wide))
+    assert "center" not in on_disk(tab).raw("border") and page.where() == pytest.approx((x, y, wide)) and "Fits the whole region" in page.caption.text()
     page.turn()
     s = on_disk(tab).settings("border")
     assert (s["width_mm"], s["height_mm"]) == (52, 102) and view.box.inner.height() > view.box.inner.width()
@@ -136,52 +147,6 @@ def test_the_box_on_the_map(tab):
     settle(tab)
     made = json.loads((tab.graph.interim / "border/frame.json").read_text(encoding="utf-8"))
     assert tab._state("border")[0] == "current" and (made["size_mm"], made["height_mm"]) == (50, 100)
-
-
-def test_a_run_applies_the_box(tab):
-    framed(tab)
-    page = tab.frame
-    assert "Fits the whole region" in page.caption.text()
-    x, y, wide = page.where()
-    page._dragged(x + 2000, y - 1000, wide / 2)
-    page._say()
-    assert "Fits the whole region" not in page.caption.text() and "Not applied" in page.caption.text()
-    tab.canvas.pick(["dem"])
-    settle(tab)
-    tab.canvas.pick(["border"])
-    ready(tab)
-    assert page.where() == pytest.approx((x + 2000, y - 1000, wide / 2)) and page.buttons["apply"].isEnabled()       # still there after another node
-
-    tab.canvas.pick(["print"])                                      # a run from anywhere takes it
-    steps = len(tab._undo)
-    tab.run("border")
-    settle(tab)
-    s = on_disk(tab).settings("border")
-    assert s["ground_width_km"] == pytest.approx(wide / 2000, abs=1e-3) and s["center"] and len(tab._undo) == steps + 1
-    assert tab._state("border")[0] == "current" and "box applied" in tab.log.toPlainText()
-    made = tab.graph.frame().terrain.bounds
-    assert made[2] - made[0] == pytest.approx(wide / 2, rel=1e-3) and (made[0] + made[2]) / 2 == pytest.approx(x + 2000, abs=2)
-    tab.canvas.pick(["border"])
-    ready(tab)
-    assert not page.buttons["apply"].isEnabled() and "Not applied" not in page.caption.text() and "Fits the whole region" not in page.caption.text()
-
-    page.fit_region()                                               # from the panel's own button, which is made anew by it
-    assert "Fits the whole region" in page.caption.text()
-    tab.panel.run.emit(False)
-    settle(tab)
-    assert "center" not in on_disk(tab).raw("border") and tab._state("border")[0] == "current"
-
-
-def test_a_run_leaves_a_box_that_was_overtaken(tab):
-    """The position was changed after the box was drawn, while another node was picked."""
-    framed(tab)
-    x, y, wide = tab.frame.where()
-    tab.frame._dragged(x, y, wide / 2)
-    tab.canvas.pick(["print"])
-    tab._apply("border", {"ground_width_km": 30.0})
-    tab.run("border")
-    settle(tab)
-    assert on_disk(tab).settings("border")["ground_width_km"] == 30 and tab.frame.draft is None and "box applied" not in tab.log.toPlainText()
 
 
 def test_neighbours_come_after_the_land(tab, monkeypatch):
@@ -218,10 +183,11 @@ def test_projection_centred_on_the_box(tab):
     assert tab._state("region")[0] == "current" and tab._state("border")[0] == "outdated" and len(tab._undo) == steps + 1
     assert page.where() == pytest.approx((0, 0, wide / 2), abs=10)      # the same place and width; now the middle of the map
     assert abs(page._tilt(*page.where()[:2])) < 0.001 and abs(page._tilt(*page.where()[:2])) <= abs(tilt)
-    assert page.view.box.isVisible() and not tab.panel.centre_button.isEnabled() and not page.buttons["apply"].isEnabled()
+    assert page.view.box.isVisible() and not tab.panel.centre_button.isEnabled()
     page._dragged(5000, 0, wide / 2)
     assert tab.panel.centre_button.isEnabled()                          # moved on: can be centred again
-    page.revert()
+    page.draft = None
+    page._show()
     tab.run("border")
     settle(tab)
     assert tab._state("border")[0] == "current"
