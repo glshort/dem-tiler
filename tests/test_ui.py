@@ -224,12 +224,6 @@ def test_token_or_login_switch(window):
 def test_project_folder_button(window, monkeypatch):
     opened = []
     monkeypatch.setattr("tiler.ui.main_window.QDesktopServices.openUrl", lambda url: opened.append(Path(url.toLocalFile())))
-    window.show()
-    assert not window.folder_button.isVisible()
     window.new_project("Mine")
-    window.tabs.setCurrentWidget(window.sources_tab)                # there on every tab
-    assert window.folder_button.isVisible()
-    window.folder_button.click()
+    window.graph_tab.buttons["folder"].click()
     assert opened == [window.project.folder]
-    window.close_project()
-    assert not window.folder_button.isVisible()

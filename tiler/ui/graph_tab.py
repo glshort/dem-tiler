@@ -99,6 +99,10 @@ class GraphTab(QWidget):
         self.note = QLabel()
         bar.addSpacing(8)
         bar.addWidget(self.note, 1)
+        folder = self.buttons["folder"] = QPushButton("Project folder")
+        folder.setToolTip("Open the project's folder")
+        folder.clicked.connect(window.show_folder)
+        bar.addWidget(folder)
 
         for keys, action in ((QKeySequence.StandardKey.Undo, self.undo), (QKeySequence.StandardKey.Redo, self.redo), ("Ctrl+Shift+Z", self.redo)):
             if isinstance(keys, str) and QKeySequence(keys) in QKeySequence.keyBindings(QKeySequence.StandardKey.Redo):
