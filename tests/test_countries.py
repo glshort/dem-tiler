@@ -19,7 +19,7 @@ from tiler.core.graph import Graph
 from tiler.core.prep_tools import read_union
 from tiler.ui import countries, regions
 from tiler.ui.main_window import MainWindow
-from tiler.ui.new_project import NewProjectDialog
+from tiler.ui.new_project import AROUND, ONLY, NewProjectDialog
 
 
 @pytest.fixture(scope="module")
@@ -118,10 +118,12 @@ def test_dialog_and_window(app, tmp_path):
     d = NewProjectDialog(tmp_path)
     d.pick("FR")
     assert d.name.text() == "France" and d.ok.isEnabled() and d.region == countries.NAME and d.country == "FR" and d.states == []
-    assert d.form.isRowVisible(d.edge) and d.edge.itemText(0) == "Border" and d.sea.isEnabled() and "GISCO" in d.about.text()
+    assert d.form.isRowVisible(d.edge) and d.around and not d.sea.isEnabled() and "GISCO" in d.about.text()
+    d.edge.setCurrentIndex(ONLY)
+    assert d.edge.currentText() == "Region Only" and d.sea.isEnabled() and d.sea_mm == 20
     d.pick("CH")                                                    # one at a time; no coast
     assert d.codes == ["CH"] and not d.sea.isEnabled() and d.sea_mm == 0
-    d.edge.setCurrentIndex(1)
+    d.edge.setCurrentIndex(AROUND)
     assert d.around and "Extends past the border" in d.about.text()
     w = MainWindow(tmp_path / "projects", QSettings(str(tmp_path / "app.ini"), QSettings.Format.IniFormat))
     w.error = lambda title, text: pytest.fail(text)

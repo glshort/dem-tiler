@@ -21,7 +21,7 @@ from tiler.core.prep_tools import read_union
 from tiler.core.graph import Graph
 from tiler.ui import us_states
 from tiler.ui.main_window import MainWindow
-from tiler.ui.new_project import NewProjectDialog
+from tiler.ui.new_project import AROUND, ONLY, NewProjectDialog
 
 
 # ---------------------------------------------------------------- the recipe
@@ -240,13 +240,15 @@ def test_dialog(app, tmp_path):
     d.name.setText("Corn")                                            # the user's own name stays
     tick(d, "US-NE")
     assert d.name.text() == "Corn" and d.states == ["IA", "MO", "NE"]
+    assert d.around and d.edge.currentText() == "Region + surroundings" and d.sea.value() == 20       # at first
+    d.edge.setCurrentIndex(ONLY)
     d.sea.setValue(10)                                                # no coast yet
     assert not d.sea.isEnabled() and d.sea_mm == 0 and "offshore" not in d.about.text()
     tick(d, "US-WI")
     assert d.sea.isEnabled() and d.sea_mm == 10 and "10 mm offshore" in d.about.text()
-    d.edge.setCurrentIndex(1)                                         # the land around: no strip of sea, Canada by hand
+    d.edge.setCurrentIndex(AROUND)                                         # the land around: no strip of sea, Canada by hand
     assert d.around and not d.sea.isEnabled() and d.sea_mm == 0 and "past the state line" in d.about.text() and "Statistics Canada" in d.about.text()
-    d.edge.setCurrentIndex(0)
+    d.edge.setCurrentIndex(ONLY)
     d.kind.setCurrentIndex(0)
     assert d.states == [] and d.ok.isEnabled() and d.sea_mm == 0
 

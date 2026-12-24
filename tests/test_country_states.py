@@ -18,7 +18,7 @@ from tiler.core.common import parse_crs
 from tiler.core.graph import Graph
 from tiler.ui import countries, country_states, regions
 from tiler.ui.main_window import MainWindow
-from tiler.ui.new_project import NewProjectDialog
+from tiler.ui.new_project import ONLY, NewProjectDialog
 from tiler.ui.project import check_name
 
 
@@ -104,12 +104,23 @@ def test_run(tmp_path, around):
         assert rest.intersects(to(-90.2, 20.4, -90.1, 20.6)) and rest.intersects(to(-89.6, 19.8, -89.4, 19.9)) and rest.intersection(land).area < 1
 
 
+def test_second_level(tmp_path):
+    """Where GADM's first level is another division than the tree's, its second is used."""
+    assert country_states.where(["LU-ES"]).startswith("GID_2 IN ('LUX.3.") and country_states.gadm(["LU-ES"]).endswith("gadm41_LUX_2.json.zip")
+    assert country_states.others_where(["GR-M"]).startswith("GID_2 NOT IN (") and "level 2" in country_states.sources_list("p", ["GR-M"])
+    assert len(country_states._states(["FI-16"])[0]["g"]) == 3 and regions.recipe_of("SI-061") and regions.recipe_of("SI-070")
+    assert not regions.recipe_of("SI-050") and not regions.recipe_of("SI-213")      # Koper, which GADM has as it was before Ankaran left it
+    g = Graph.load(country_states.fill(tmp_path / "p", ["GR-M"], 300))
+    assert g.settings("region")["where"].startswith("GID_2 IN") and not any(g.problems(i) for i in g.ids)
+
+
 def test_dialog_and_window(app, tmp_path):
     d = NewProjectDialog(tmp_path)
     d.pick("DE-BY", "DE-BW")
     assert d.codes == ["DE-BW", "DE-BY"] and d.region == country_states.NAME and d.provinces == d.codes and d.states == [] and d.country is None
     assert d.name.text() == "Baden-Württemberg and Bayern" and d.ok.isEnabled() and not d.sea.isEnabled() and "GADM" in d.about.text()
-    assert d.form.isRowVisible(d.edge) and d.edge.itemText(1) == "Region + surroundings"
+    assert d.form.isRowVisible(d.edge) and d.around
+    d.edge.setCurrentIndex(ONLY)
     d.pick("CA-BC")                                                 # another country: the others are unticked
     assert d.codes == ["CA-BC"] and d.sea.isEnabled()
     d.pick("CA")                                                    # the country itself: another recipe

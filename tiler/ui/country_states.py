@@ -1,6 +1,6 @@
 """New projects for states and provinces of the countries of Europe, North and South America: one, or several of the same country. No Qt in here.
 
-As the Countries recipe (tiler/ui/countries.py) in all but the outline, which comes from GADM 4.1's first level: a small file per country, simplified to
+As the Countries recipe (tiler/ui/countries.py) in all but the outline, which comes from GADM 4.1 (its first level; the second in five countries): a small file per country, simplified to
 points some 700 m apart. The country's other states are neighbours like the countries around, which come from Eurostat GISCO's countries. The two files
 draw the same border a little differently: the map's own land wins, and Unmapped Land Mask closes the gaps. What differs per state is in
 configs/country_states.json (tools/make_country_states.py). The US states, Greenland and Svalbard have recipes of their own."""
@@ -19,9 +19,9 @@ FOLDER = "outlines/gadm41"
 
 ENTRY = """## {path}
 - url: https://geodata.ucdavis.edu/gadm/gadm4.1/json/{file}
-- page: https://gadm.org/download_country.html (GADM 4.1, {country}, GeoJSON, level1)
-- what: GADM 4.1, {country}: first-level administrative areas
-- used by: Print Region, with its filter (GID_1); as its neighbours (the country's other areas): Unmapped Land Mask and the Outer Border's sea strip, where used
+- page: https://gadm.org/download_country.html (GADM 4.1, {country}, GeoJSON, level{level})
+- what: GADM 4.1, {country}: administrative areas, level {level}
+- used by: Print Region, with its filter (GID_{level}); as its neighbours (the country's other areas): Unmapped Land Mask and the Outer Border's sea strip, where used
 - licence: {licence}
 - cite: GADM (2022). Database of Global Administrative Areas, version 4.1. https://gadm.org
 - size: {size}
@@ -112,19 +112,24 @@ def _ids(units):
     return ", ".join(f"'{u}'" for u in units)
 
 
+def _level(places):
+    """GADM's level that has them."""
+    return data()[country_of(places)].get("level", 1)
+
+
 def where(places):
-    return f"GID_1 IN ({_ids(u for s in _states(places) for u in s['g'])})"
+    return f"GID_{_level(places)} IN ({_ids(u for s in _states(places) for u in s['g'])})"
 
 
 def others_where(places):
     """The country's other areas; big lakes, which GADM has as areas of their own, are no land."""
-    return f"GID_1 NOT IN ({_ids([*(u for s in _states(places) for u in s['g']), *data()[country_of(places)].get('water', [])])})"
+    return f"GID_{_level(places)} NOT IN ({_ids([*(u for s in _states(places) for u in s['g']), *data()[country_of(places)].get('water', [])])})"
 
 
 def sources_list(name, places):
     code = country_of(places)
     c = data()[code]
-    entry = ENTRY.format(path=gadm(places), file=c["file"], country=countries.data()[code]["n"], size=c["bytes"], licence=OTHER_LICENCE.get(code, LICENCE))
+    entry = ENTRY.format(path=gadm(places), file=c["file"], country=countries.data()[code]["n"], level=_level(places), size=c["bytes"], licence=OTHER_LICENCE.get(code, LICENCE))
     return "\n".join([countries.HEAD.format(name=name, country=in_words(places)), entry,
                       countries.GISCO_ENTRY.replace("Print Region, with its filter (CNTR_ID) and box; as its neighbours (the other countries): ",
                                                     "Print Region's neighbours (the other countries): ")])

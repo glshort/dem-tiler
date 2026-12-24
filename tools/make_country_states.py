@@ -1,5 +1,6 @@
 """Makes configs/country_states.json: what the recipe for states and provinces (tiler/ui/country_states.py) needs to know of each first-level part of the
-countries of Europe, North and South America (configs/countries.json), read from GADM 4.1's level 1 (one small GeoJSON per country).
+countries of Europe, North and South America (configs/countries.json), read from GADM 4.1's level 1 (one small GeoJSON per country), or its level 2 where
+that is what ISO has (LEVEL_2).
 
 Per state: which GADM units it is (GID_1; several where GADM still has older, smaller ones: Norway), its extent in degrees, a box that leaves out far-off
 parts (Easter Island), whether it has a coast and whether glaciers are near. ISO 3166-2 has the names and codes (configs/world_regions.json). GADM's units
@@ -7,7 +8,7 @@ are matched to them by hand (HAND), by GADM's own ISO code, by name, else by the
 A place whose parts all have a match (Ireland's provinces, the Dominican Republic's regions) is their sum. Countries whose GADM units are another kind
 of thing than ISO's are left out (LEFT_OUT), and so is what finds no match: it is printed.
 
-Run: python tools/make_country_states.py <folder with gadm41_XXX_1.json.zip> <CNTR_RG_01M_2024_4326.gpkg>
+Run: python tools/make_country_states.py <folder with gadm41_XXX_1.json.zip, _2 for LEVEL_2> <CNTR_RG_01M_2024_4326.gpkg>
 (https://geodata.ucdavis.edu/gadm/gadm4.1/json/gadm41_MEX_1.json.zip and so on; the GISCO file as in make_countries.py)
 Needs pycountry (requirements-tools.txt)."""
 import concurrent.futures as cf
@@ -31,9 +32,8 @@ from make_world_regions import _key                                       # noqa
 from tiler.core import glacier_catalog, projection                        # noqa: E402
 from tiler.core.prep_tools import polys_only                              # noqa: E402
 
-LEFT_OUT = {"US": "own recipe", "LV": "GADM has regions, ISO municipalities", "LU": "GADM has the old districts, ISO cantons",
-            "MT": "GADM has regions, ISO local councils", "SI": "GADM has statistical regions, ISO municipalities"}
-ONLY_BY_HAND = {"FI", "GR"}           # GADM has older, bigger units; a few are the same as today's
+LEFT_OUT = {"US": "own recipe", "LV": "GADM has regions and the districts of before 2009, ISO municipalities"}
+LEVEL_2 = {"FI", "GR", "LU", "MT", "SI"}          # GADM's first level is another division there
 # ISO code: GADM units, by number (3 = MEX.3_1) or by whole GID_1
 HAND = {
     "BY": {"BY-BR": "Brest", "BY-HO": "Gomel", "BY-HR": "Grodno", "BY-MA": "Mogilev", "BY-VI": "Vitebsk"},      # and Minsk, twice: below
@@ -43,10 +43,18 @@ HAND = {
     "DO": {"DO-07": "LaEstrelleta", "DO-08": "ElSeybo", "DO-19": "Salcedo"},
     "ES": {"ES-CT": "Cataluña", "ES-IB": "IslasBaleares", "ES-AS": "PrincipadodeAsturias", "ES-MC": "RegióndeMurcia", "ES-MD": "ComunidaddeMadrid",
            "ES-NC": "ComunidadForaldeNavarra", "ES-VC": "ComunidadValenciana"},
-    "FI": {"FI-10": "Lapland"},
+    "FI": {"FI-02": "SouthKarelia", "FI-03": "SouthernOstrobothnia", "FI-04": "SouthernSavonia", "FI-05": "Kainuu", "FI-06": "TavastiaProper",
+           "FI-07": "CentralOstrobothnia", "FI-08": "CentralFinland", "FI-09": "Kymenlaakso", "FI-10": "Lapland", "FI-11": "Pirkanmaa", "FI-12": "Ostrobothnia",
+           "FI-13": "NorthKarelia", "FI-14": "NorthernOstrobothnia", "FI-15": "NorthSavonia", "FI-16": ["FIN.1.3_1", "FIN.4.3_1", "FIN.5.5_1"], "FI-17": "Satakunta",
+           "FI-18": ["Uusimaa", "EasternUusimaa"], "FI-19": "FinlandProper"},
     "GB": {"GB-ENG": [1], "GB-SCT": [3, "NA"]},                            # NA: the north of Shetland, a unit without a name
     "GD": {"GD-10": "Carriacou"},
-    "GR": {"GR-I": "Attica", "GR-M": "Crete", "GR-69": "Athos"},
+    "GR": {"GR-69": "Athos", "GR-A": "EastMacedoniaandThrace", "GR-B": "CentralMacedonia", "GR-C": "WestMacedonia", "GR-D": "Epirus", "GR-E": "Thessaly",
+           "GR-F": "IonianIslands", "GR-G": "WestGreece", "GR-H": "CentralGreece", "GR-I": "Attica", "GR-J": "Peloponnese", "GR-K": "NorthAegean",
+           "GR-L": "SouthAegean", "GR-M": "Crete"},
+    "MT": {"MT-09": "Il-Furjana", "MT-27": "Wiedil-Għajn", "MT-39": "RaħalĠdid", "MT-45": "Il-BeltVictoria", "MT-46": "Ir-Rabat", "MT-48": "SanĠiljan",
+           "MT-49": "SanĠwann", "MT-50": "SanLawrenz", "MT-51": "SanPawlil-Baħar", "MT-53": "SantaLuċija", "MT-65": "Iż-Żebbuġ", "MT-66": "Ħaż-Żebbuġ"},
+    "SI": {"SI-116": "SvetiJurij"},
     "IT": {"IT-75": "Apulia", "IT-82": "Sicily"},
     "MD": {"MD-SN": "Transnistria", "MD-GA": "Găgăuzia"},
     "MX": {"MX-CMX": "DistritoFederal", "MX-MEX": "México"},
@@ -67,7 +75,10 @@ HAND = {
     "PA": {"PA-KY": "KunaYala"},
 }
 # Units that are no place of today's: two in one; what is left of an old province
-NO_PLACE = {("ES", "CeutayMelilla"), ("CU", "LaHabana")}
+NO_PLACE = {("ES", "CeutayMelilla"), ("CU", "LaHabana"),
+            # Slovenia's municipalities that others have split off from since (SI-194 to SI-213): their outlines are too big
+            *(("SI", n) for n in ("Litija", "GornjaRadgona", "Gorišnica", "Krško", "SlovenskaBistrica", "Trebnje", "NovaGorica", "Ormož", "NovoMesto", "Lenart",
+                                  "Bled", "Vrhnika", "Mozirje", "Koper"))}
 KINDS = re.compile(r"\b(okrug|kraj|kray|oblast'?|respublika|zupanija|lan|apskritis|avtonomnyy|avtonomnaya|rajono|savivaldybe)\b")
 CLOSE = 0.55                          # names at least this alike, if both have no better one
 WATER = {"waterbody", "water body", "lake"}
@@ -113,8 +124,6 @@ def match(code, g, places, first):
         small, big = sorted((i for i, r in enumerate(g.itertuples()) if r.NAME_1 == "Minsk"), key=lambda i: g.geometry.iloc[i].area)
         take("BY-HM", [small])
         take("BY-MI", [big])
-    if code in ONLY_BY_HAND:
-        return got, told
     left = lambda: [i for i in range(len(g)) if i not in used and str(g.ENGTYPE_1.iloc[i]).casefold() not in WATER and g.GID_1.iloc[i] not in ("NA", "?")
                     and (code, g.NAME_1.iloc[i]) not in NO_PLACE]
     for i in left():
@@ -160,6 +169,8 @@ def country(job):
     code, node, ids, path, world = job
     warnings.filterwarnings("ignore")
     g = gpd.read_file(path)
+    if code in LEVEL_2:
+        g = g.drop(columns=[c for c in g.columns if c.endswith("_1")]).rename(columns=lambda c: c.removesuffix("_2") + "_1" if c.endswith("_2") else c).assign(ISO_1="NA")
     g["geometry"] = shapely.make_valid(g.geometry.values)
     first = node["k"]
     places = first + [x for k in first for x in k.get("k", []) if "c" in x]
@@ -187,7 +198,8 @@ def country(job):
         groups = clusters(shapes, FAR_KM * 1000)
         whole, kept = shapely.union_all(shapes), polys_only(shapely.union_all(groups[0]))
         bounds = projection.lonlat_bounds(gpd.GeoDataFrame(geometry=[pieces[place[id(q)]] for q in groups[0]], crs=4326))
-        state = {"n": clean(p["n"]), "g": [g.GID_1.iloc[i] for i in rows], "b": [round(v, 2) for v in bounds]}
+        digits = 2 if max(bounds[2] - bounds[0], bounds[3] - bounds[1]) > 0.5 else 4       # Malta's Ta' Xbiex is 0.01 degrees wide
+        state = {"n": clean(p["n"]), "g": [g.GID_1.iloc[i] for i in rows], "b": [round(v, digits) for v in bounds]}
         if len(groups) > 1:
             state["box"] = [round(bounds[0] - PAD_DEG, 3), round(bounds[1] - PAD_DEG, 3), round(bounds[2] + PAD_DEG, 3), round(bounds[3] + PAD_DEG, 3)]
             told.append(f"  {p['c']} {p['n']}: far-off parts left out, {1 - kept.area / whole.area:.2%} of it")
@@ -209,7 +221,7 @@ def country(job):
         states[p["c"]] = state
     used = {i for rows in got.values() for i in rows}
     water = [g.GID_1.iloc[i] for i in range(len(g)) if i not in used and (str(g.ENGTYPE_1.iloc[i]).casefold() in WATER or g.GID_1.iloc[i] in ("NA", "?"))]
-    return code, {"file": Path(path).name, "bytes": Path(path).stat().st_size, **({"water": water} if water else {}), "states": states}, told
+    return code, {"file": Path(path).name, "bytes": Path(path).stat().st_size, **({"level": 2} if code in LEVEL_2 else {}), **({"water": water} if water else {}), "states": states}, told
 
 
 def tried(job):
@@ -227,7 +239,7 @@ def main(folder, world):
     tree = {n["c"]: n for c in json.loads((ROOT / "configs" / "world_regions.json").read_text(encoding="utf-8"))["world"] for n in c["k"]}
     jobs = []
     for code, c in countries.items():
-        path = Path(folder) / f"gadm41_{pycountry.countries.get(alpha_2=code).alpha_3}_1.json.zip"
+        path = Path(folder) / f"gadm41_{pycountry.countries.get(alpha_2=code).alpha_3}_{2 if code in LEVEL_2 else 1}.json.zip"
         node = {**tree[code], "k": [k for k in tree[code].get("k", []) if "c" in k]}
         if not node["k"] or code in LEFT_OUT or not path.exists():
             if node["k"]:
@@ -249,7 +261,7 @@ def main(folder, world):
             head = json.dumps({k: v for k, v in made.items() if k != "states"}, ensure_ascii=False)[:-1]
             lines.append(f'"{code}": {head}, "states": {{\n'
                          + ",\n".join(f"{json.dumps(k)}: {json.dumps(v, ensure_ascii=False, separators=(',', ':'))}" for k, v in made["states"].items()) + "}}")
-    about = "made by tools/make_country_states.py from GADM 4.1 level 1, GISCO CNTR_RG_01M_2024_4326.gpkg and configs/world_regions.json"
+    about = "made by tools/make_country_states.py from GADM 4.1, GISCO CNTR_RG_01M_2024_4326.gpkg and configs/world_regions.json"
     path = ROOT / "configs" / "country_states.json"
     path.write_text(f'{{"about": {json.dumps(about)},\n"countries": {{\n' + ",\n".join(lines) + "}}\n", encoding="utf-8", newline="\n")
     data = json.loads(path.read_text(encoding="utf-8"))["countries"]

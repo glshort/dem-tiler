@@ -20,6 +20,7 @@ from tiler.ui.regions import COUNTRIES, STATES, US_STATES, find, path_to, recipe
 # Recipes for one region each: modules with NAME, CODES, fill(project, print_mm), download_bytes(), bytes_here() and about(left)
 REGIONS = {r.NAME: r for r in (greenland, svalbard)}
 EMPTY, REGION, CUSTOM, MINE = range(4)                              # what the project starts with
+AROUND, ONLY = range(2)                                             # where the map ends
 SHOWN_AT_MOST = 500                                                 # search hits put in the tree
 
 
@@ -115,12 +116,12 @@ class NewProjectDialog(QDialog):
         self._own_size = None                                       # of the picked template's frame (Frame Picker), which then sets the print size
         self.size.setToolTip("Longer side of the print. Changeable later: Print Settings node")
         self.edge = QComboBox()
-        self.edge.addItems(["State line", "State + surroundings"])
-        self.edge.setToolTip("Line / border: the place's own outline (optional sea strip).\n"
-                             "+ surroundings: neighbouring land in one colour, sea all round, border 20 mm off the coast.\n"
+        self.edge.addItems(["Region + surroundings", "Region Only"])
+        self.edge.setToolTip("Region + surroundings: neighbouring land in one colour, sea all round, border 20 mm off the coast.\n"
+                             "Region Only: the place's own outline (optional sea strip).\n"
                              "Changeable later: Outer Border, Unmapped Land Mask nodes.")
-        self.sea = QDoubleSpinBox(minimum=0, maximum=100, decimals=0, value=0, singleStep=5, suffix=" mm", specialValueText="none")
-        self.sea.setToolTip("Print width; coastal places only. none = map ends at the shore. Stops at neighbouring coasts.\n"
+        self.sea = QDoubleSpinBox(minimum=0, maximum=100, decimals=0, value=20, singleStep=5, suffix=" mm", specialValueText="none")
+        self.sea.setToolTip("Region Only: print width; coastal places only. none = map ends at the shore. Stops at neighbouring coasts.\n"
                             "Changeable later: Outer Border node.")
         self.about = QLabel()
         self.about.setWordWrap(True)
@@ -353,7 +354,7 @@ class NewProjectDialog(QDialog):
     @property
     def around(self):
         """Does the map go on past the state line / the border?"""
-        return bool(self.states or self.country or self.provinces) and self.edge.currentIndex() == 1
+        return bool(self.states or self.country or self.provinces) and self.edge.currentIndex() == AROUND
 
     def _coastal(self):
         return (us_states.on_a_coast(self.states) if self.states else countries.on_a_coast(self.country) if self.country
@@ -432,9 +433,6 @@ class NewProjectDialog(QDialog):
         self._top_form.setRowVisible(self.file_part, kind == CUSTOM)
         for row in (self.edge, self.sea):
             self.form.setRowVisible(row, bool(states or country or provinces))
-        word = "Country" if country else "Region" if provinces else "State"
-        self.edge.setItemText(0, f"{word} line" if states else "Border")
-        self.edge.setItemText(1, f"{word} + surroundings")
         if kind == MINE:
             t = self.template
             self._suggest(t.name if t else "")
