@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QFormLayo
 
 from tiler.core.graph import GraphError, is_project
 from tiler.core.templates import empty, name_problem, project_from, save_new
-from tiler.ui import countries, custom_region, us_states
+from tiler.ui import countries, country_states, custom_region, us_states
 from tiler.ui.app_tab import AppTab
 from tiler.ui.graph_tab import GraphProject, GraphTab
 from tiler.ui.new_project import REGIONS, NewProjectDialog
@@ -107,14 +107,15 @@ class MainWindow(QMainWindow):
         dialog = NewProjectDialog(self.projects_folder, self)
         if dialog.exec():
             self.new_project(dialog.name.text().strip(), dialog.states, dialog.size.value(), dialog.sea_mm, dialog.around, region=dialog.region,
-                             custom=dialog.custom, country=dialog.country, template=dialog.template)
+                             custom=dialog.custom, country=dialog.country, template=dialog.template, provinces=dialog.provinces)
         dialog.deleteLater()
 
-    def new_project(self, name, states=(), print_mm=300.0, sea_mm=0, around=False, region=None, custom=None, country=None, template=None):
+    def new_project(self, name, states=(), print_mm=300.0, sea_mm=0, around=False, region=None, custom=None, country=None, template=None,
+                    provinces=()):
         """A node project with the whole chain from its region to its tiles, wired (core/templates.py). states: codes of US states to make it for;
         print_mm: how long the map's longer side gets; sea_mm: strip of sea along its coasts; around: the map goes on past the state line / border;
         region: a name in REGIONS (Greenland, Svalbard), for a map of it instead; custom: a GeoPackage of land polygons, for a map of that instead;
-        country: ISO code of a country of the Countries recipe; template: one of one's own (templates.Template), copied with this print size.
+        country: ISO code of a country of the Countries recipe; provinces: ISO codes of states of one other country than the US; template: one of one's own (templates.Template), copied with this print size.
         None of them: an empty project, for land of your own."""
         if not self.may_leave():
             return
@@ -128,6 +129,8 @@ class MainWindow(QMainWindow):
                 custom_region.fill(folder, custom, print_mm)
             elif country:
                 countries.fill(folder, country, print_mm, sea_mm, around)
+            elif provinces:
+                country_states.fill(folder, provinces, print_mm, sea_mm, around)
             elif states:                                            # before region: the dialog names the US states' recipe there too
                 us_states.fill(folder, states, print_mm, sea_mm, around)
             elif region:

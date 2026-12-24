@@ -78,6 +78,6 @@ def test_tree(app, tmp_path):
     d.item("GL").setCheckState(0, Qt.CheckState.Checked)                                            # one at a time for a recipe of one place
     assert d.codes == ["GL"] and d.name.text() == "Greenland"
     d.only.setChecked(True)
-    assert japan.isHidden() and not usa.isHidden() and not d.item("FR").isHidden() and not d.item("NO").isHidden() and d.item("NO-03").isHidden()
+    assert japan.isHidden() and not usa.isHidden() and not d.item("FR").isHidden() and not d.item("NO").isHidden() and d.item("NO-22").isHidden()     # Jan Mayen
     d.kind.setCurrentIndex(0)
     assert d.codes == [] and d.region is None and d.places_part.isHidden()

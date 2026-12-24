@@ -7,11 +7,12 @@ from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
-from tiler.ui import countries, greenland, svalbard, us_states
+from tiler.ui import countries, country_states, greenland, svalbard, us_states
 
 ROOT = Path(__file__).resolve().parents[2]
 US_STATES = "US states"
 COUNTRIES = countries.NAME
+STATES = country_states.NAME       # of other countries than the US
 WORLD = "World"
 
 
@@ -19,7 +20,7 @@ WORLD = "World"
 class Recipe:
     name: str
     codes: frozenset            # ISO 3166 codes of the places it makes projects for
-    several: bool               # may more than one of them be in one project?
+    several: bool               # may more than one of them (of one country) be in one project?
 
 
 @cache
@@ -29,12 +30,23 @@ def recipes():
     own = (Recipe(US_STATES, frozenset(f"US-{s}" for s in us_states.names()), True),
            *(Recipe(r.NAME, frozenset(r.CODES), False) for r in (greenland, svalbard)))
     taken = frozenset().union(*(r.codes for r in own))
-    return (*own, Recipe(COUNTRIES, frozenset(countries.codes()) - taken, False))
+    return (*own, Recipe(STATES, frozenset(country_states.codes()) - taken, True), Recipe(COUNTRIES, frozenset(countries.codes()) - taken, False))
+
+
+@cache
+def _by_code():
+    return {code: r for r in reversed(recipes()) for code in r.codes}
 
 
 def recipe_of(code):
     """The recipe for a place, or None."""
-    return next((r for r in recipes() if code and code in r.codes), None)
+    return _by_code().get(code)
+
+
+def together(a, b):
+    """May these two places (codes) be in one project?"""
+    recipe = recipe_of(a)
+    return recipe is not None and recipe == recipe_of(b) and recipe.several and a.split("-")[0] == b.split("-")[0]
 
 
 def folded(text):

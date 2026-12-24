@@ -13,9 +13,9 @@ from tiler.core.common import crs_label, parse_crs
 from tiler.core.fetch import size_text
 from tiler.core.graph import Graph, GraphError
 from tiler.core.templates import own_templates, templates_in
-from tiler.ui import countries, custom_region, greenland, svalbard, us_states
+from tiler.ui import countries, country_states, custom_region, greenland, svalbard, us_states
 from tiler.ui.project import ProjectError, check_name
-from tiler.ui.regions import COUNTRIES, US_STATES, find, path_to, recipe_of, recipes, world
+from tiler.ui.regions import COUNTRIES, STATES, US_STATES, find, path_to, recipe_of, recipes, together, world
 
 # Recipes for one region each: modules with NAME, CODES, fill(project, print_mm), download_bytes(), bytes_here() and about(left)
 REGIONS = {r.NAME: r for r in (greenland, svalbard)}
@@ -346,12 +346,18 @@ class NewProjectDialog(QDialog):
         return self.codes[0] if self.region == COUNTRIES else None
 
     @property
+    def provinces(self):
+        """ISO codes of the ticked states of another country than the US; none unless the project is for them."""
+        return self.codes if self.region == STATES else []
+
+    @property
     def around(self):
         """Does the map go on past the state line / the border?"""
-        return bool(self.states or self.country) and self.edge.currentIndex() == 1
+        return bool(self.states or self.country or self.provinces) and self.edge.currentIndex() == 1
 
     def _coastal(self):
-        return (us_states.on_a_coast(self.states) if self.states else countries.on_a_coast(self.country) if self.country else False)
+        return (us_states.on_a_coast(self.states) if self.states else countries.on_a_coast(self.country) if self.country
+                else country_states.on_a_coast(self.provinces) if self.provinces else False)
 
     @property
     def sea_mm(self):
@@ -368,14 +374,13 @@ class NewProjectDialog(QDialog):
             self.tree.scrollToItem(item)
 
     def _ticked(self, item):
-        """Places of one recipe at a time, and only one unless the recipe takes several: ticking another unticks the others."""
+        """Places of one recipe at a time, and only one unless the recipe takes several of a country: ticking another unticks the others."""
         if not item.ticked:
             self._update()
             return
-        recipe = recipe_of(item.code)
         self.tree.blockSignals(True)
         for other in self._pickable:
-            if other is not item and other.ticked and (recipe_of(other.code) != recipe or not recipe.several):
+            if other is not item and other.ticked and not together(item.code, other.code):
                 other.setCheckState(0, Qt.CheckState.Unchecked)
         self.tree.blockSignals(False)
         self._update()
@@ -419,14 +424,15 @@ class NewProjectDialog(QDialog):
     def _update(self):
         self.size.setEnabled(not (self.template and self._own_size))        # a template with a Frame Picker: the frame says
         kind, states, sea, around, country = self.kind.currentIndex(), self.states, self.sea_mm, self.around, self.country
+        provinces = self.provinces
         self.sea.setEnabled(self._coastal() and not around)
         self.places_part.setVisible(kind == REGION)
         self.mine_part.setVisible(kind == MINE)
         self.map_part.setVisible(kind in (REGION, CUSTOM, MINE))
         self._top_form.setRowVisible(self.file_part, kind == CUSTOM)
         for row in (self.edge, self.sea):
-            self.form.setRowVisible(row, bool(states or country))
-        word = "Country" if country else "State"
+            self.form.setRowVisible(row, bool(states or country or provinces))
+        word = "Country" if country else "Region" if provinces else "State"
         self.edge.setItemText(0, f"{word} line" if states else "Border")
         self.edge.setItemText(1, f"{word} + surroundings")
         if kind == MINE:
@@ -443,6 +449,9 @@ class NewProjectDialog(QDialog):
             self._suggest(countries.data()[country]["n"])
             left = max(0, countries.download_bytes() - countries.bytes_here())
             self.about.setText(countries.about(country, self.size.value(), left, around, sea))
+        elif provinces:
+            self._suggest(country_states.in_words(provinces))
+            self.about.setText(country_states.about(provinces, self.size.value(), sea, around))
         elif (region := REGIONS.get(self.region)):
             self._suggest(region.NAME)
             self.about.setText(region.about(max(0, region.download_bytes() - region.bytes_here())))
@@ -462,7 +471,7 @@ class NewProjectDialog(QDialog):
         else:
             self._suggest("")
             self.about.setText("Select a place. Recipes: " + "; ".join(f"{r.name} ({len(r.codes)})" if r.several or r.name == COUNTRIES else r.name for r in recipes())
-                               + ". Grey = no recipe. US states: multiple selection.")
+                               + ". Grey = no recipe. States and provinces: several of one country possible.")
         problem = ("No place selected" if kind == REGION and not self.codes
                    else "No template selected" if kind == MINE and not self.template
                    else self._custom_problem or ("No file selected" if not self.custom_path else "") if kind == CUSTOM else "")
