@@ -348,6 +348,18 @@ class GraphTab(QWidget):
                 g.set(node, key, value)
         self.change(act)
 
+    def _apply_box(self):
+        """A box drawn for the Frame Picker but not applied: a run takes it as it is on screen."""
+        if found := self.frame.take_draft(self.graph):
+            node, values = found
+
+            def act(g):
+                for key, value in values.items():
+                    g.set(node, key, value)
+            if self.change(act, panel=False):
+                self._say(f"{self.graph.label(node)}: box applied.\n")
+                QTimer.singleShot(0, self._show_panel)              # not now: it may be that panel's button that calls
+
     def _recentre(self, values, region):
         """Settings of several nodes, one step for Undo; then the region runs again, so the map shows it."""
         def act(g):
@@ -744,6 +756,7 @@ class GraphTab(QWidget):
         these of the node's; again: also if they are up to date."""
         if not self.graph or self.running or self._todo is not None:
             return
+        self._apply_box()
         self._todo = (to, find, tiles, again)
         if self._stale or self._check or self._soon.isActive() or self._files() != self._seen_files:       # its answer says what has to run
             if self._stale or not self._check:

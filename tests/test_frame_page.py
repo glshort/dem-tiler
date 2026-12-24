@@ -138,6 +138,52 @@ def test_the_box_on_the_map(tab):
     assert tab._state("border")[0] == "current" and (made["size_mm"], made["height_mm"]) == (50, 100)
 
 
+def test_a_run_applies_the_box(tab):
+    framed(tab)
+    page = tab.frame
+    assert "Fits the whole region" in page.caption.text()
+    x, y, wide = page.where()
+    page._dragged(x + 2000, y - 1000, wide / 2)
+    page._say()
+    assert "Fits the whole region" not in page.caption.text() and "Not applied" in page.caption.text()
+    tab.canvas.pick(["dem"])
+    settle(tab)
+    tab.canvas.pick(["border"])
+    ready(tab)
+    assert page.where() == pytest.approx((x + 2000, y - 1000, wide / 2)) and page.buttons["apply"].isEnabled()       # still there after another node
+
+    tab.canvas.pick(["print"])                                      # a run from anywhere takes it
+    steps = len(tab._undo)
+    tab.run("border")
+    settle(tab)
+    s = on_disk(tab).settings("border")
+    assert s["ground_width_km"] == pytest.approx(wide / 2000, abs=1e-3) and s["center"] and len(tab._undo) == steps + 1
+    assert tab._state("border")[0] == "current" and "box applied" in tab.log.toPlainText()
+    made = tab.graph.frame().terrain.bounds
+    assert made[2] - made[0] == pytest.approx(wide / 2, rel=1e-3) and (made[0] + made[2]) / 2 == pytest.approx(x + 2000, abs=2)
+    tab.canvas.pick(["border"])
+    ready(tab)
+    assert not page.buttons["apply"].isEnabled() and "Not applied" not in page.caption.text() and "Fits the whole region" not in page.caption.text()
+
+    page.fit_region()                                               # from the panel's own button, which is made anew by it
+    assert "Fits the whole region" in page.caption.text()
+    tab.panel.run.emit(False)
+    settle(tab)
+    assert "center" not in on_disk(tab).raw("border") and tab._state("border")[0] == "current"
+
+
+def test_a_run_leaves_a_box_that_was_overtaken(tab):
+    """The position was changed after the box was drawn, while another node was picked."""
+    framed(tab)
+    x, y, wide = tab.frame.where()
+    tab.frame._dragged(x, y, wide / 2)
+    tab.canvas.pick(["print"])
+    tab._apply("border", {"ground_width_km": 30.0})
+    tab.run("border")
+    settle(tab)
+    assert on_disk(tab).settings("border")["ground_width_km"] == 30 and tab.frame.draft is None and "box applied" not in tab.log.toPlainText()
+
+
 def test_neighbours_come_after_the_land(tab, monkeypatch):
     """They can be big (Canada's coast): the box and its buttons don't wait for them."""
     go = threading.Event()

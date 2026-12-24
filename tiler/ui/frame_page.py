@@ -1,5 +1,5 @@
 """Where a Frame Picker's box goes, on a map of the region: drag it, resize it by a corner; its proportions are those of the frame. Nothing changes in the
-graph before Apply. The land is read in a thread, from files that are there already; nothing is downloaded for it."""
+graph before Apply or the next run, which applies it. The land is read in a thread, from files that are there already; nothing is downloaded for it."""
 import json
 import math
 from concurrent.futures import ThreadPoolExecutor
@@ -353,14 +353,25 @@ class FramePage(QWidget):
         self._show()
 
     def apply(self):
-        if self.draft == "fit":
-            values = {"center": "", "ground_width_km": 0.0}
-        elif self.draft:
-            values = self._values(self.draft)
-        else:
-            return
+        if self.draft is not None:
+            self.apply_.emit(self.node, self._take())
+
+    def _take(self):
+        """The settings of the box on screen, which is a draft no longer."""
+        values = {"center": "", "ground_width_km": 0.0} if self.draft == "fit" else self._values(self.draft)
         self.draft, self._from = None, None
-        self.apply_.emit(self.node, values)
+        return values
+
+    def take_draft(self, graph):
+        """(node, {setting: value}) of a box not applied yet, for a run; None if there is none. Another node may be picked, so the graph may have changed
+        since the box was drawn: a position typed, undone or read from the file meanwhile wins, as in _show."""
+        if self.draft is None or self.graph.folder != graph.folder or self.node not in graph.ids or not getattr(graph.kind(self.node), "sizes_print", False):
+            return None
+        s = graph.settings(self.node)
+        if self._from is not None and (s["center"], s["ground_width_km"]) != self._from[:2]:
+            self.draft = None
+            return None
+        return self.node, self._take()
 
     def _values(self, at):
         x, y, wide = at
@@ -428,12 +439,14 @@ class FramePage(QWidget):
         yield f"Print: {two(*size.whole, 'g')} mm" + (f", terrain {two(*size.terrain, 'g')} mm" if size.rim else "") + self._tiles(size)
         if (tilt := self._tilt(x, y)) is not None and abs(tilt) >= 0.1:
             yield f"North tilts {abs(tilt):.1f}\u00b0 {'right' if tilt > 0 else 'left'} here"
+        if self.draft == "fit" or self.draft is None and not s.ground_width_km:
+            yield "Fits the whole region"
         if moving:
             return                                                  # the rest once it is let go
         if self.land.shape.intersection(shapely.box(x - wide / 2, y - high / 2, x + wide / 2, y + high / 2)).area < 1e-4 * wide * high:
             yield "No land of the region in the box"
         if self.draft is not None:
-            yield "Not applied"
+            yield "Not applied. The next run applies it"
 
     def _tiles(self, size):
         """How many tiles about, by the plate Print Settings made; nothing before it ran."""
