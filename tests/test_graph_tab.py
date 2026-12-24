@@ -574,6 +574,50 @@ def test_errors_stopping_and_changing_during_a_run(window):
     assert shown(tab)["border"] == ("current", "Up to date")
 
 
+def test_a_change_puts_all_behind_it_out_of_date_at_once(window):
+    """Without waiting for the check, which takes a process of its own; also during a run, when there is none."""
+    folder = window.projects_folder / "Made up"
+    make_project(folder)
+    synthetic_graph(folder, margin_mm=4.0)
+    window.open_project(folder)
+    tab = window.graph_tab
+    settle(tab)
+    tab.run("dem")
+    settle(tab)
+    g = tab.graph
+    done = {"dem"} | g.before("dem")
+    behind = {i for i in done if i == "border" or "border" in g.before(i)}
+    assert all(shown(tab)[i] == ("current", "Up to date") for i in done) and {"border", "dem"} <= behind and done - behind
+    answer = {"event": "status", "nodes": [dict(s) for s in tab.status.values()]}
+
+    def right():
+        return all(shown(tab)[i][0] == ("outdated" if i in behind else "current") for i in done)
+    tab._set("border", "margin_mm", 5.0)                            # no events are processed before the next line
+    assert right() and shown(tab)["dem"] == ("outdated", "Out of date"), shown(tab)
+    tab._got_status(answer)                                         # of a check that began before the change
+    tab._show_states()
+    assert right()
+    settle(tab)
+    assert right()                                                  # and the check says the same
+    tab.undo()
+    settle(tab)
+    tab._set("border", "margin_mm", 5.0)
+    tab.undo()
+    assert all(shown(tab)[i][0] == "current" for i in done)         # as it was: at once, too
+    settle(tab)
+
+    tab.run("region")                                               # up to date: once more
+    until(lambda: tab.running, "the run")
+    tab._set("border", "margin_mm", 5.0)
+    assert all(shown(tab)[i][0] == "outdated" for i in behind)
+    seen = []
+    tab.ran.connect(lambda: seen.append({i: shown(tab)[i][0] for i in behind}))
+    until(lambda: seen, "the end of the run")
+    assert set(seen[0].values()) == {"outdated"}
+    settle(tab)
+    assert right()
+
+
 def test_one_node_stopped_and_progress(window):
     folder = window.projects_folder / "Made up"
     make_project(folder)

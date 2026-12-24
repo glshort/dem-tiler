@@ -405,6 +405,24 @@ class Graph:
                 look += self.deps(i, muting)
         return found
 
+    def wiring(self):
+        """{id: (what its own result depends on, that and what only the nodes after it read)}, of the graph alone, no file is looked at. For behind()."""
+        out = {}
+        for i in self.ids:
+            kind = self.kind(i)
+            found = self.settings(i) if kind else {k: v for k, v in self.raw(i).items() if k not in OWN_KEYS}
+            passed = {k: found[k] for k in found if kind and k in kind.for_others and k not in kind.in_params}
+            own = repr((self._raw(i).get("type"), self.muted(i), self.links(i), self.deps(i), {k: v for k, v in found.items() if k not in passed}))
+            out[i] = own, own + repr(passed)
+        return out
+
+    def behind(self, was):
+        """The nodes a change may have put out of date since wiring() gave `was`: those changed, and all that depends on them. At once, without looking at
+        any file; the runner's status() says it for certain: a node may not mind the change."""
+        now = self.wiring()
+        changed = {i for i in now if i not in was or now[i][1] != was[i][1]}
+        return {i for i in now if i not in was or now[i][0] != was[i][0] or self._before(i, True) & changed}
+
     def order(self):
         """All ids, every node after those it depends on; nodes in or behind a loop come last."""
         out, left = [], self.ids

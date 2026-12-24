@@ -62,6 +62,7 @@ class Node:
     purpose = ""                   # what its sources are used for, for the citations
     pages = False                  # its result is a text to read, not a map
     for_others = ()                # settings only the nodes after it read (a layer's filament): they don't put its own result out of date
+    in_params = ()                 # those of them that params() reads as well: they do
     builds_tiles = False           # has a list of tiles to pick from (Build Tiles, the outputs): --tiles, the tile page
     sizes_print = False            # makes the frame and sets the print size itself (Frame Picker): Print Settings' own then counts for nothing
     suits = {}                     # {node type: {setting: value}}: what goes well with it, set in nodes left at their default when it is swapped in (Graph.swap)

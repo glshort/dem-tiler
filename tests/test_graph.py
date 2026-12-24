@@ -629,6 +629,33 @@ def test_refusal_says_why_and_changes_nothing(tmp_path):
     assert g.refusal("dem", "border", "outline") and g.text == before
 
 
+def test_what_a_change_puts_behind(tmp_path):
+    """behind(): from the graph alone, before anything has run."""
+    make_project(tmp_path)
+    g = synthetic_graph(tmp_path)
+    was = g.wiring()
+    for i in g.ids:
+        assert was[i][0] in was[i][1]
+    assert g.behind(was) == set()
+    g.move("border", 500, 500)
+    g.set("border", "label", "Edge")
+    assert g.behind(was) == set()
+    for i in g.ids:                                                 # whatever changes: itself and all that depends on it, by the frame or by a noodle
+        other = Graph(g.folder, g.text)
+        other._raw(i)
+        other.doc["nodes"][i]["muted"] = True
+        other._forget()
+        assert other.behind(was) >= {i} | {n for n in g.ids if i in g.before(n)}, i
+    behind = {n for n in g.ids if "border" in g.before(n)}
+    assert any(g.kind(n).needs_frame and not any("border" in x for x in g.links(n).values()) for n in behind)      # there are some without a noodle to it
+    key = next(s.key for s in g.kind("border").settings if s.kind == "number" and g.settings("border")[s.key] is not None)
+    old = g.settings("border")[key]
+    g.set("border", key, old + 3)
+    assert g.behind(was) == {"border"} | behind
+    g.set("border", key, old)                                       # as it was: at once nothing is
+    assert g.behind(was) == set()
+
+
 def test_what_a_graph_remembers_is_never_stale(tmp_path):
     """Its answers are kept until the next change: after each one they are those of the same file read anew."""
     g = basics(tmp_path, 200)

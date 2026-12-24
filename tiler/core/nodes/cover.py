@@ -253,7 +253,7 @@ class CoverLayer(Node):
     inputs = (In("data", "dataset.cover"), In("extents", "mask", many=True))
     was = {"extents": "land"}
     others = ("debug.gpkg", "cover.tif")
-    for_others = ("filament", "classes")                    # the classes are in params()
+    for_others, in_params = ("filament", "classes"), ("classes",)
     notes = ("classes_from",)                               # the source its classes were filled in from; none: they are the user's own
 
     @staticmethod

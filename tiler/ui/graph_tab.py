@@ -1,7 +1,8 @@
 """The Graph tab: a node project on a canvas, with a side panel for the picked node, a map of what it made, and the runs.
 
 Every change is saved at once and can be undone. What is allowed, what is wrong and what is up to date the core says: Graph right away, and
-`python -m tiler.core.graph <folder> --status` a moment later. A run is the same command, in a process of its own; it works on the graph as it was
+`python -m tiler.core.graph <folder> --status` a moment later; until then, and during a run, what depends on a change counts as out of date
+(Graph.behind). A run is the same command, in a process of its own; it works on the graph as it was
 when the run started, so the graph can be changed meanwhile."""
 import time
 from pathlib import Path
@@ -58,6 +59,7 @@ class GraphTab(QWidget):
         self.trouble = {}                                           # {id: {"text", "seen"}} of nodes that failed, until something about them changes
         self._undo, self._redo, self._last = [], [], (None, 0.0)    # texts of the graph; (what the last change was, when)
         self._check, self._run_, self._todo, self._stale = None, None, None, True
+        self._checked, self._late = None, set()                     # Graph.wiring() that the states in status are about; ids that later changes put out of date
         self._look, self._looked = None, {}                         # the process that asks for the state of each tile; {node: what it was asked about}
         self._page = 0                                              # (file, its stamp) of the text on screen
         self._queue, self._doing, self._labels = [], {}, {}         # ids of the run still to come; {id: (text, share)} of those running
@@ -149,6 +151,7 @@ class GraphTab(QWidget):
         graph = Graph.load(project.folder) if project else None
         self.stop()
         self.graph, self.status, self.trouble, self._stale = graph, {}, {}, True
+        self._checked, self._late = None, set()
         self._undo, self._redo, self._last, self._seen_files = [], [], (None, 0.0), None
         self.watch.want(None, [])
         self.log.clear()
@@ -167,6 +170,7 @@ class GraphTab(QWidget):
         for known in (self.status, self.trouble):
             for i in [i for i in known if i not in self.problems]:
                 del known[i]
+        self._late = self.graph.behind(self._checked) if self.graph and self._checked is not None else set()
         self.canvas.show_graph(self.graph)
         self._show_states()
 
@@ -336,8 +340,12 @@ class GraphTab(QWidget):
 
     def _fill(self):
         """Classes the data's provider gives, written into the layers without any. No step for Undo: it would be done again at once."""
+        before = self.graph.wiring() if self.graph and self._checked is not None else {}
         if self.graph and (filled := fill_classes(self.graph)):
             self._save()
+            if before:                                              # puts nothing out of date
+                now = self.graph.wiring()
+                self._checked |= {i: now[i] for i in filled if self._checked.get(i) == before[i]}
             if self.panel and self.panel.id in filled:
                 QTimer.singleShot(0, self._show_panel)              # not now: it may be that panel's field that calls
 
@@ -505,6 +513,8 @@ class GraphTab(QWidget):
             return "problem", f"Error: {self.trouble[i]['text']}", None
         if status is None or status["state"] in ("problem", "off") and not status.get("by_hand") and self._stale:
             return "", "Checking...", None
+        if i in self._late and status["state"] == "current":
+            return "outdated", "Out of date", None
         return "waiting" if status.get("by_hand") else status["state"], capital(status["text"]), None
 
     def _group_state(self, group_id):
@@ -677,9 +687,10 @@ class GraphTab(QWidget):
             self._check = None
 
     def _got_status(self, event):
-        if event["event"] != "status":
+        if event["event"] != "status" or self._stale:               # changed while it looked: this is about the graph before, and it looks again
             return
         self.status = {s["node"]: s for s in event["nodes"] if s["node"] in self.graph.ids}
+        self._checked, self._late = self.graph.wiring(), set()
         for i, trouble in list(self.trouble.items()):
             now = [self.status.get(i, {}).get(k) for k in ("state", "text", "sig")]
             now += [self.status.get(d, {}).get("state") for d in self.graph.order() if d in self.graph.before(i)]
