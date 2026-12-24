@@ -113,6 +113,7 @@ class Config:
     TARGET_CELL_M (mesh cell the print size and nozzle call for); SEA_Z (model height of sea level: BASE_MM, and RAISE_MM if set);
     BELOW_SEA_LAYER_PROFILE [(z, layer height), ...]; GLACIER_FILAMENT; PAINT (PaintLayers, in order; the unmapped colour goes over them);
     PAINT_ORDERED (that order was picked: a graph); PAINT_SLOTS (filament slots painting may use);
+    FILAMENTS (only of an output node: the slots its files keep, see filaments.py);
     IGNORED_KEYS (UNUSED_KEYS found in the file)."""
 
     def __init__(self, values):
@@ -316,4 +317,7 @@ def make_config(v, path):
                            for key, path, filament, name, material, cut in _PROJECT_LAYERS if v[path])
     v["PAINT_SLOTS"] = ({v["LAND_BASE_FILAMENT"], *(la.filament for la in v["PAINT"])} | ({v["UNMAPPED_FILAMENT"]} if v["UNMAPPED_PATH"] else set())
                         | (set() if v["PAINT_ORDERED"] else {v["SURFACE_WATER_FILAMENT"], v["GLACIER_FILAMENT"]})) - {None}
+    if "FILAMENTS" in v:
+        from tiler.core import filaments
+        v["FILAMENTS"] = filaments.used_slots(Config(v))
     return Config(v)

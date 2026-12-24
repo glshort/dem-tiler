@@ -139,7 +139,7 @@ def agree(cfg, tag="tile_03"):
     tile = tile_preview.read_tile(cfg, tag)
     slots = {"BAMBU_SEA_FILAMENT": cfg.BAMBU_SEA_FILAMENT, "LAND_BASE_FILAMENT": cfg.LAND_BASE_FILAMENT, "UNMAPPED_FILAMENT": cfg.UNMAPPED_FILAMENT,
              **{la.key: la.filament for la in cfg.PAINT}}
-    at, code = seen_from_above(cfg, tag, {build_tiles.paint_code(s): s for s in slots.values()})
+    at, code = seen_from_above(cfg, tag, {build_tiles.paint_code(cfg.FILAMENTS.index(s) + 1): s for s in slots.values() if s in cfg.FILAMENTS})
     rows, cols = tile.material.shape
     c, r = np.clip((at[:, 0] / tile.pixel_mm).astype(int), 0, cols - 1), np.clip(rows - 1 - (at[:, 1] / tile.pixel_mm).astype(int), 0, rows - 1)
     shown = np.array([slots.get(m, 0) for m in tile.materials])[tile.material[r, c]]
@@ -242,7 +242,7 @@ def test_citations_and_info(tmp_path):
                           ("lakes.gpkg", "lakes and rivers"), ("glaciers.gpkg", "glaciers"), ("neighbour.gpkg", "neighbouring land")):
         assert f"**{what}**, for {purpose}." in text, (what, text)
     order = next(ln for ln in text.splitlines() if ln.startswith("Painted in this order"))
-    assert "bare land, all vegetation, forest, surface water, glaciers, neighbouring land." in order and "| 8 |" in text and "cropland and pasture" not in text
+    assert "bare land, all vegetation, forest, surface water, glaciers, neighbouring land." in order and "| 6 |" in text and "| 8 |" not in text and "cropland and pasture" not in text
     assert "0 of" in run("tiler.core.graph", tmp_path, "--to", "page")
 
     g.connect("ice", "paint", "layers", 0)
@@ -250,7 +250,7 @@ def test_citations_and_info(tmp_path):
     g.save()
     run("tiler.core.graph", tmp_path, "--to", "page")
     text = (tmp_path / "interim" / "page" / "info.md").read_text(encoding="utf-8")
-    assert "bare land, glaciers, all vegetation, forest, surface water, neighbouring land." in text and "| 9 |" in text
+    assert "bare land, glaciers, all vegetation, forest, surface water, neighbouring land." in text and "| 6 |" in text and "| 9 |" not in text
     g.remove("build")
     assert g.problems("page") == ["there is no Build Tiles node to describe"]
 

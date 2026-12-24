@@ -80,7 +80,7 @@ class GraphTileView(TileView):
             cfg = g.kind(node).config(g.ctx(node))
         except (OSError, KeyError, ValueError, SystemExit) as e:    # a node before it has to run first
             return str(e)
-        left_out = (NOT_READ - READ_FOR.get(tag, set())) | {"PAINT", "CONFIG_PATH"}
+        left_out = (NOT_READ - READ_FOR.get(tag, set())) | {"PAINT", "CONFIG_PATH", "FILAMENTS"}
         values = {k: str(v) for k, v in vars(cfg).items() if k not in left_out}
         layers = [(la.key, la.path, la.in_unmapped) for la in cfg.PAINT]
         files = [*(getattr(cfg, k) for k in PATH_KEYS if getattr(cfg, k)), *(path for _, path, _ in layers)]

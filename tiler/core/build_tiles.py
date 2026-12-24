@@ -43,7 +43,7 @@ from typing import NamedTuple
 
 from tiler.core import common
 from tiler.core.common import KEYS, LAYOUT, crs_label, file_bytes_id, map_extent_m, vector_id
-from tiler.core import relief
+from tiler.core import filaments, relief
 from tiler.core.config import IN_UNMAPPED, SLICERS, UNMAPPED_CUT
 from tiler.core.layout import (BULLNOSE_ANGLE_DEG, bowtie_pockets, key_shapes, load_bowties, _rot_bounds, _rot_cs, _tpl_values, best_plate_angle, bullnose_levels, dual_zone_x,
                                grid_clip_box, load_mount_points, load_outline, mount_circles, template_bed_size, tile_areas, tower_box,
@@ -1084,7 +1084,7 @@ def _assembly_object_xml(oid, tile_id, mod_id=None, inlay_id=None):
             '</components></object>\n')
 
 
-def _bambu_multipart_cfg(cfg, oid, name, ext, tile_id=1, mod_id=None, inlay_id=None):
+def _bambu_multipart_cfg(cfg, oid, name, ext, tile_id=1, mod_id=None, inlay_id=None, mark_ext=None):
     """model_settings.config <object> for tile (+ marks inlay) (+ modifier) parts (part ids = component object ids)."""
     from xml.sax.saxutils import quoteattr
     ident = "1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"
@@ -1099,7 +1099,7 @@ def _bambu_multipart_cfg(cfg, oid, name, ext, tile_id=1, mod_id=None, inlay_id=N
         out += (f'  <part id="{inlay_id}" subtype="normal_part">\n'
                 f'   <metadata key="name" value="marks"/>\n'
                 f'   <metadata key="matrix" value="{ident}"/>\n'
-                f'   <metadata key="extruder" value="{cfg.MARK_FILAMENT}"/>\n'
+                f'   <metadata key="extruder" value="{mark_ext or cfg.MARK_FILAMENT}"/>\n'
                 f'  </part>\n')
     if mod_id:
         out += (f'  <part id="{mod_id}" subtype="modifier_part">\n'
@@ -1265,7 +1265,7 @@ def write_keys_project(cfg, path, groups):
     bed_w, bed_d, key_plates = _plates_of_keys(cfg, groups, cfg.BAMBU_TEMPLATE_3MF)
     plates = [dict(name="dovetail_keys" if len(key_plates) == 1 else f"dovetail_keys_{i + 1}", items=items)
               for i, items in enumerate(key_plates)]
-    write_plates(cfg, path, plates, bed_w, bed_d, bar_label=None)
+    write_plates(cfg, path, plates, bed_w, bed_d, bar_label=None, slots=(cfg.BAMBU_SEA_FILAMENT,))
     return len(plates)
 
 
@@ -1401,12 +1401,13 @@ def find_prime_tower_spot(cfg, footprints, bed_w, bed_d, label, w, d, clearance,
     return x, y, dx, dy
 
 
-def write_bambu_project(cfg, path, plates, bed_w, bed_d, template=None, profile=True, tower=True, bar_label="Writing plates"):
+def write_bambu_project(cfg, path, plates, bed_w, bed_d, template=None, profile=True, tower=True, bar_label="Writing plates", slots=None):
     """plates = [dict(name, items=[dict(name, load()->(V, F, is_tile|None), place=(x, y)|None)])]. is_tile True = a tile (dual-nozzle zone, layer ranges, modifier).
     Streams one multi-plate Bambu-style 3MF; each item is its own object on its own plate (place None = centred).
     template = project 3MF to take the settings from (None = BAMBU_TEMPLATE_3MF); profile = write the variable layer height
     profile; tower = autoplace the prime tower. The mounting templates pass profile=False, tower=False.
-    bar_label None = no progress bar (single-tile projects, written inside the tile workers)."""
+    bar_label None = no progress bar (single-tile projects, written inside the tile workers).
+    slots = the filaments it uses, if fewer than the map (keys, layout). An output node's files have only those, in slots 1, 2, 3, ... (filaments.py)."""
     import zipfile
     from xml.sax.saxutils import quoteattr
     n = len(plates)
@@ -1414,6 +1415,11 @@ def write_bambu_project(cfg, path, plates, bed_w, bed_d, template=None, profile=
     tpl_raw = read_template_raw(cfg, template)                     # global settings (prime tower, printer, filaments, ...) come from the template
     tpl = parse_template_settings(tpl_raw)
     plate_meta = read_template_plate_meta(cfg, template)
+    used = getattr(cfg, "FILAMENTS", None) and not filaments.is_mixed(tpl) and (slots or cfg.FILAMENTS)      # else every slot stays where it is
+    new = (lambda slot: used.index(slot) + 1) if used else (lambda slot: slot)
+    all_tpl = tpl
+    if used and tpl:
+        plate_meta, tpl = filaments.compact_plate(plate_meta, tpl, used), filaments.compact(tpl, used)
     tower_size = tower_box(cfg, tpl) if tower else None
     tower_on = tower_size is not None
     tower_w, tower_d, tower_brim = tower_size or (None, None, None)
@@ -1471,7 +1477,8 @@ def write_bambu_project(cfg, path, plates, bed_w, bed_d, template=None, profile=
                     if paint is not None:
                         used_paint.update(cfg.PAINT_SLOTS)
                     for a in range(0, len(F), CH):                 # as Python numbers a mesh takes about eight times the room
-                        w(_triangle_lines(F[a:a + CH].tolist(), None if paint is None else paint[a:a + CH], paint_attr) + "\n")
+                        some = None if paint is None else paint[a:a + CH]
+                        w(_triangle_lines(F[a:a + CH].tolist(), filaments.recode(some, used) if used and some is not None else some, paint_attr) + "\n")
                     ranges, nv, nf = [(0, len(F) - 1)], len(V), len(F)
                     for Ve, Fe in extra:
                         w(_triangle_lines((np.asarray(Fe) + nv).tolist()) + "\n")
@@ -1535,14 +1542,14 @@ def write_bambu_project(cfg, path, plates, bed_w, bed_d, template=None, profile=
                     if prusa:
                         vols = [(*ranges[0], it["name"], "ModelPart", 0, ())]
                         if inlay is not None:
-                            vols.append((*ranges[1], "marks", "ModelPart", cfg.MARK_FILAMENT, ()))
+                            vols.append((*ranges[1], "marks", "ModelPart", new(cfg.MARK_FILAMENT), ()))
                         if with_mod:
                             vols.append((*ranges[-1], "land_top_surface", "ParameterModifier", 0, _prusa_modifier_settings(cfg)))
-                        objs_cfg.append(_prusa_object_cfg(cfg, oid, it["name"], _tile_extruder(cfg) if tile_obj else cfg.BAMBU_SEA_FILAMENT, vols))
+                        objs_cfg.append(_prusa_object_cfg(cfg, oid, it["name"], new(_tile_extruder(cfg) if tile_obj else cfg.BAMBU_SEA_FILAMENT), vols))
                     elif multi:
-                        objs_cfg.append(_bambu_multipart_cfg(cfg, oid, it["name"], _tile_extruder(cfg), mesh_id, mod_id, inlay_id))
+                        objs_cfg.append(_bambu_multipart_cfg(cfg, oid, it["name"], new(_tile_extruder(cfg)), mesh_id, mod_id, inlay_id, inlay_id and new(cfg.MARK_FILAMENT)))
                     else:
-                        ext = cfg.BAMBU_SEA_FILAMENT                  # keys / templates stay single colour
+                        ext = new(cfg.BAMBU_SEA_FILAMENT)             # keys / templates stay single colour
                         objs_cfg.append(f' <object id="{oid}">\n  <metadata key="name" value={quoteattr(it["name"])}/>\n'
                                         f'  <metadata key="extruder" value="{ext}"/>\n </object>')
                     inst.append(f'  <model_instance>\n   <metadata key="object_id" value="{oid}"/>\n'
@@ -1585,25 +1592,27 @@ def write_bambu_project(cfg, path, plates, bed_w, bed_d, template=None, profile=
             z.writestr("Metadata/Slic3r_PE_layer_heights_profile.txt" if prusa else "Metadata/layer_heights_profile.txt", layer_profile_text(cfg, obj_heights))
         if prusa:                                         # no settings: PrusaSlicer uses those picked in it; the wipe tower goes where we found room
             conf = layout.read_prusa_config(getattr(cfg, "PRUSA_CONFIG", None))
+            painted = used_paint & set(used or used_paint)
             if len(tower_xy) == 1 and has_tile:            # one bed, with colours to change (keys alone print in one)
                 x, y = tower_xy[0]
                 z.writestr("Metadata/Prusa_Slicer_wipe_tower_information.xml", '<?xml version="1.0" encoding="utf-8"?>\n'
                            f'<wipe_tower_information bed_idx="0" position_x="{x:.2f}" position_y="{y:.2f}" rotation_deg="0"/>\n')
                 detail(f"  wipe tower ({tower_w:g} mm wide, " + ("from the PrusaSlicer config" if conf else "PrusaSlicer's default assumed") + ") placed clear of the tile")
-            if used_paint and (tools := layout.prusa_tools(conf)) and (need := max(used_paint | {cfg.BAMBU_SEA_FILAMENT})) > tools:
+            if used_paint and (tools := layout.prusa_tools(conf)) and (need := max(map(new, painted | {cfg.BAMBU_SEA_FILAMENT}))) > tools:
                 warn(f"painting uses tools up to {need}, but the PrusaSlicer config has {tools}. Use fewer colours, or a printer with more tools "
-                     f"(tool {cfg.BAMBU_SEA_FILAMENT} = sea, tools {sorted(used_paint)} = painted, tool {cfg.LAND_BASE_FILAMENT} = stone).")
+                     f"(tool {new(cfg.BAMBU_SEA_FILAMENT)} = sea, tools {sorted(map(new, painted))} = painted, tool {new(cfg.LAND_BASE_FILAMENT)} = stone).")
         elif tpl_raw is not None:
             out = tpl_raw                                 # default: the template's settings byte for byte
             if used_paint and tpl:                        # colours come from the template; just check it has enough filament slots
-                cols = tpl.get("filament_colour")
-                need = max(used_paint | {cfg.BAMBU_SEA_FILAMENT})
+                cols = all_tpl.get("filament_colour")
+                need = max(used_paint & set(used or used_paint) | {cfg.BAMBU_SEA_FILAMENT})
                 if not (isinstance(cols, list) and len(cols) >= need):
                     warn(f"painting uses filament slots up to {need}, but the template has "
                          f"{len(cols) if isinstance(cols, list) else 'no'} filaments. Add filaments in Studio and re-save the template "
                          f"(slot {cfg.BAMBU_SEA_FILAMENT} = sea, slots {sorted(used_paint)} = painted, slot {cfg.LAND_BASE_FILAMENT} = stone).")
-            if tower_xy and tpl:                          # only the tower position changes; every other setting is kept
-                import json
+            if tpl is not all_tpl:
+                out = json.dumps(tpl, indent=4, ensure_ascii=False).encode("utf-8")
+            if tower_xy and tpl:                          # beside the filaments only the tower position changes; every other setting is kept
                 tpl["wipe_tower_x"] = [f"{x:.2f}" for x, _ in tower_xy]      # one entry per plate
                 tpl["wipe_tower_y"] = [f"{y:.2f}" for _, y in tower_xy]
                 out = json.dumps(tpl, indent=4, ensure_ascii=False).encode("utf-8")
@@ -1685,7 +1694,7 @@ def build_templates(cfg, job, ov, pockets, key_groups, path):
         for i, items in enumerate(key_plates):
             plates.append(dict(name="template_keys" if len(key_plates) == 1 else f"template_keys_{i + 1}", items=items))
         n_key_plates, n_tpl_keys = len(key_plates), sum(c for _, _, c in key_groups)
-    write_plates(cfg, path, plates, bed_w, bed_d, template=tpl_path, profile=False, tower=False, bar_label="Templates")
+    write_plates(cfg, path, plates, bed_w, bed_d, template=tpl_path, profile=False, tower=False, bar_label="Templates", slots=(cfg.BAMBU_SEA_FILAMENT,))
     if n_tpl_keys:
         detail(f"  {n_tpl_keys} template keys ({cfg.TEMPLATES_HEIGHT_MM:g} mm thick) on {n_key_plates} extra plate(s)")
     detail(f"  templates: {cfg.TEMPLATES_HEIGHT_MM:g} mm tall, {n_cut} bow-tie cut-outs, {n_holes} mounting holes, {n_marks} ID/arrow cut-outs (all through)")
@@ -2645,7 +2654,12 @@ def plate_fit_signature(cfg):
     return repr(("plate-fit-v2-any-angle", file_bytes_id(tpl) if tpl else None, cfg.BAMBU_APP_VERSION, cfg.BED_W_MM, cfg.BED_D_MM,
                  cfg.DUAL_W_MM, cfg.DUAL_D_MM, cfg.DUAL_X_MM, cfg.PRIME_TOWER_AUTOPLACE, cfg.PRIME_TOWER_DEPTH_MM, cfg.PRIME_TOWER_GAP_MM, cfg.PRIME_TOWER_CORNER,
                  cfg.TILE_SHIFT_FOR_TOWER, cfg.TILE_SHIFT_STEP_MM, cfg.ROTATE_FOR_BALANCE, cfg.ROTATE_MIN_GAIN_MM, cfg.PLATE_MARGIN_MM)
-                + layout.exclude_tag(parse_template_settings(read_template_raw(cfg))) + slicer_tag(cfg) + prusa_config_tag(cfg))
+                + layout.exclude_tag(parse_template_settings(read_template_raw(cfg))) + slicer_tag(cfg) + prusa_config_tag(cfg) + filaments_tag(cfg))
+
+
+def filaments_tag(cfg):
+    """For signatures: the slots an output node's files leave out or move (filaments.py)."""
+    return ("filaments-v1", cfg.FILAMENTS) if getattr(cfg, "FILAMENTS", None) else ()
 
 
 def prusa_config_tag(cfg):
@@ -2753,7 +2767,7 @@ def keys_signature(cfg):
     return hashlib.sha256(repr((
         "keys-v1", {k: vector_id(p) for k, p in keys_files(cfg).items()}, file_bytes_id(tpl) if tpl and os.path.exists(tpl) else None, cfg.DOVETAIL_HEIGHT_MM,
         cfg.DOVETAIL_HEIGHT_CLEARANCE_MM, cfg.SCALE, cfg.CRS.to_wkt(), cfg.BED_W_MM, cfg.BED_D_MM, cfg.PLATE_MARGIN_MM, cfg.KEYS_SPACING_MM,
-        cfg.BAMBU_SEA_FILAMENT, cfg.BAMBU_APP_VERSION) + layout.exclude_tag(parse_template_settings(read_template_raw(cfg))) + slicer_tag(cfg)).encode("utf-8", "replace")).hexdigest()
+        cfg.BAMBU_SEA_FILAMENT, cfg.BAMBU_APP_VERSION) + layout.exclude_tag(parse_template_settings(read_template_raw(cfg))) + slicer_tag(cfg) + filaments_tag(cfg)[:1]).encode("utf-8", "replace")).hexdigest()
 
 
 def _keys_status(cfg, record):
@@ -2852,6 +2866,8 @@ def write_files(cfg, meshes, tiles=None, rebuild=False):
         check_replaceable(output_path(cfg, KEYS))
     wanted = list(job.grid.index) if tiles is None else pick_tiles(job, [t for t in tiles if t not in (KEYS, LAYOUT)])
     info(f"Writing {SLICERS.get(cfg.SLICER, cfg.SLICER)} files into {os.path.basename(cfg.OUTPUT_FOLDER)}")
+    if moved := filaments.in_words(getattr(cfg, "FILAMENTS", None) or ()):
+        info(f"  only the {len(cfg.FILAMENTS)} filaments the map uses: {moved}")
     record, fit = TileRecord(cfg), plate_fit_signature(cfg)
     _ready_folder(cfg, record)
     keep = cfg.RESUME and not (rebuild and tiles is not None)

@@ -50,7 +50,7 @@ class Info(Node):
         node = g.tiles_node()
         tiles = g.ctx(node)
         listed = {ds.path: ds.info for ds in fetch.listed_datasets(ctx.project) or []}
-        return {"build": g.kind(node).params(tiles), "crs": crs_label(tiles.crs), "region": self._region(ctx), "border": g.settings(g.frames()[0]),
+        return {"build": g.kind(node).params(tiles), "slots": "as in the files", "crs": crs_label(tiles.crs), "region": self._region(ctx), "border": g.settings(g.frames()[0]),
                 "files": {k: content_id(tiles.inputs[k]) for k in ("heights", "grid", "paint")}, "has": sorted(k for k, v in tiles.inputs.items() if v),
                 "uses": [(purpose, plan and content_id(plan), [Path(f).name for f in files]) for purpose, plan, files in self._uses(ctx)], "listed": listed}
 

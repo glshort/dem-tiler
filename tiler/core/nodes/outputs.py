@@ -108,7 +108,8 @@ class SlicerOutput(Node):
 
 class Bambu3MF(SlicerOutput):
     type, label = "bambu_3mf", "Bambu 3MF"
-    about = "Bambu Studio projects: one per tile, ready to slice, plus connector keys and layout sheets. Pick files in the list to write only those."
+    about = ("Bambu Studio projects: one per tile, ready to slice, plus connector keys and layout sheets. Only the filaments the map uses, moved up into slots 1, 2, 3... "
+             "Pick files in the list to write only those.")
     slicer, folder_name = "bambu", "tiles/bambu"
     settings = (
         Setting("printer", "Printer", "choice", "Its plate size and template", default=AS_PRINT, choices=(AS_PRINT, *BY_NAME), texts=("As Print Settings", *BY_NAME)),
@@ -158,6 +159,7 @@ class Bambu3MF(SlicerOutput):
 class Prusa3MF(SlicerOutput):
     type, label = "prusa_3mf", "Prusa 3MF"
     about = ("PrusaSlicer projects: one per tile, painted, with the profile picked in PrusaSlicer; keys and layout as a file per plate. "
+             "The map's filaments are tools 1, 2, 3... "
              "Pick files in the list to write only those.")
     slicer, folder_name = "prusa", "tiles/prusa"
     settings = (
@@ -194,6 +196,12 @@ class Prusa3MF(SlicerOutput):
                 "BAMBU_TEMPLATE_3MF": None, "TEMPLATES_BAMBU_TEMPLATE_3MF": None, **({"PRUSA_CONFIG": str(conf)} if conf else {})}
 
     def colours(self, ctx):
-        """The filament colours of its PrusaSlicer config, in tool order; [] without one."""
+        """The filament colours of its PrusaSlicer config, by the graph's slots once those the map uses are known, else in tool order; [] without one."""
         conf = self.config_file(ctx)
-        return prusa_colours(read_prusa_config(conf)) if conf and conf.is_file() else []
+        tools = prusa_colours(read_prusa_config(conf)) if conf and conf.is_file() else []
+        try:
+            used = self.config(ctx).FILAMENTS if tools else ()
+        except (OSError, KeyError, ValueError, AttributeError, SystemExit):              # a node before it has to run first
+            return tools
+        by_slot = dict(zip(used, tools))
+        return [by_slot.get(s, "#808080") for s in range(1, max(used, default=0) + 1)]

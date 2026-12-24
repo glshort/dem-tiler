@@ -7,7 +7,7 @@ import datetime
 import math
 from pathlib import Path
 
-from tiler.core import fetch, sources
+from tiler.core import fetch, filaments, sources
 from tiler.core.config import _PROJECT_LAYERS, SLICERS
 
 REPOSITORY = "https://github.com/glshort/dem-tiler"
@@ -38,7 +38,7 @@ PAINTS = (("BAMBU_SEA_FILAMENT", "", "", "the sea and the solid base under the m
 # A few plain colour names: the nearest one describes a filament colour in words
 NAMES = {"white": "#FFFFFF", "off-white": "#F2EEE3", "cream": "#E8DBB7", "sand": "#D2B98B", "beige": "#C8B9A6", "light grey": "#BBBBBB",
          "grey": "#888888", "dark grey": "#4A4A4A", "black": "#111111", "brown": "#7A5230", "tan": "#B08A5A", "red": "#C0302B",
-         "orange": "#E8792B", "yellow": "#F2D21B", "olive green": "#68724D", "light green": "#8DC26F", "green": "#3A8F3A",
+         "orange": "#E8792B", "yellow": "#F2D21B", "olive green": "#68724D", "yellow-green": "#BFDD85", "light green": "#8DC26F", "green": "#3A8F3A",
          "dark green": "#22624F", "teal": "#1F8A8A", "light blue": "#7FB8E6", "blue": "#0078BF", "dark blue": "#0163A6", "navy": "#1B2A5C",
          "purple": "#6B3FA0", "pink": "#E68FB0"}
 
@@ -197,10 +197,11 @@ def facts(C, cfg, tiles=None, heights=None, template=None, dem_plan=None, cover_
         short.setdefault(slot, [])
         if word:
             short[slot].append(word)
-    colour_rows = []
-    for slot in sorted(paints):
+    colour_rows, used = [], filaments.used_slots(cfg)
+    number = (lambda slot: slot) if filaments.is_mixed(template) else (lambda slot: used.index(slot) + 1)          # as in the slicer files
+    for slot in sorted(set(paints) & set(used)):
         hex_ = str(colours[slot - 1])[:7] if 0 < slot <= len(colours) else ""
-        colour_rows.append({"slot": slot, "hex": hex_, "name": colour_name(hex_) if hex_ else "", "filament": str(kinds[slot - 1]) if 0 < slot <= len(kinds) else "",
+        colour_rows.append({"slot": number(slot), "hex": hex_, "name": colour_name(hex_) if hex_ else "", "filament": str(kinds[slot - 1]) if 0 < slot <= len(kinds) else "",
                             "shows": paints[slot], "short": short[slot]})
 
     return {

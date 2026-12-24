@@ -96,7 +96,7 @@ class BuildTiles(Node):
              "BAMBU_SEA_FILAMENT": colours.sea, "LAND_BASE_FILAMENT": colours.land, "UNMAPPED_FILAMENT": colours.unmapped,
              # the project file's own slots for its layers: a graph's are in PAINT
              **{k: None for k in ("SURFACE_WATER_FILAMENT", "SURFACE_ICE_FILAMENT", "ALL_VEG_FILAMENT", "FOREST_FILAMENT", "CROPS_FILAMENT")},
-             "PAINT": layers, "OUTPUT_FORMAT": "mesh", **(plate or {})}
+             "PAINT": layers, "OUTPUT_FORMAT": "mesh", **({"FILAMENTS": None, **plate} if plate else {})}
         if workers:
             v["N_WORKERS"] = workers
         for key in ("BAMBU_TEMPLATE_3MF", "TEMPLATES_BAMBU_TEMPLATE_3MF"):
