@@ -3,9 +3,9 @@ name: tests
 
 on:
   push:
-    paths-ignore: ["**.md"]
+    paths-ignore: ["**.md", "docs/**"]
   pull_request:
-    paths-ignore: ["**.md"]
+    paths-ignore: ["**.md", "docs/**"]
   workflow_dispatch:                  # "Run workflow" button on the Actions page
 
 permissions:

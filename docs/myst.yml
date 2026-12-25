@@ -1,0 +1,59 @@
+# The docs site, built with MyST (https://mystmd.org). Preview: `myst start` in this folder.
+version: 1
+project:
+  title: DEM Tiler
+  description: Turns elevation and map data for anywhere on Earth into colour 3D-printed map tiles.
+  github: https://github.com/glshort/dem-tiler
+  license: CC0-1.0
+  toc:
+    - file: index.md
+    - title: Get started
+      children:
+        - file: install.md
+        - file: first-map.md
+    - title: Background
+      children:
+        - file: background/maps.md
+        - file: background/printing.md
+    - title: How it works
+      children:
+        - file: concepts/graph.md
+        - file: concepts/scale.md
+        - file: concepts/heights.md
+    - title: Guides
+      children:
+        - file: guides/regions.md
+        - file: guides/framed-map.md
+        - file: guides/colours.md
+        - file: guides/tiles-and-mounting.md
+        - file: guides/slicing.md
+        - file: guides/editing-by-hand.md
+        - file: guides/reuse.md
+    - title: Node reference
+      children:
+        - file: reference/map.md
+        - file: reference/data-sources.md
+        - file: reference/layers.md
+        - file: reference/filters.md
+        - file: reference/terrain.md
+        - file: reference/tiles.md
+        - file: reference/outputs.md
+    - file: data-sources.md
+    - file: troubleshooting.md
+    - file: developers.md
+    - file: glossary.md
+site:
+  template: book-theme
+  options:
+    logo_text: DEM Tiler
+    folders: true
+  nav:
+    - title: Get started
+      url: /install
+    - title: First map
+      url: /first-map
+    - title: Glossary
+      url: /glossary
+  actions:
+    - title: GitHub
+      url: https://github.com/glshort/dem-tiler

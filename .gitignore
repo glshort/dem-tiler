@@ -244,9 +244,3 @@ __marimo__/
 !/assets/*.3mf
 !/assets/printers/*.3mf
 *.stl
-
-# Claude Code: notes and local settings stay on this computer
-CLAUDE.md
-CLAUDE.local.md
-.claude/
-.mcp.json
